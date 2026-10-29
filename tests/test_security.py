@@ -65,8 +65,39 @@ def test_avatar_upload_must_be_vrm_and_capped(client):
     assert r.status_code == 400
 
 
-def test_upload_names_cannot_escape(client, home):
-    r = client.post("/api/voice/reference?name=..%2F..%2Fx.wav", content=b"RIFF", headers=H)
-    assert r.status_code == 200
-    assert (home / "voices" / "reference.wav").exists()
-    assert not (home.parent / "x.wav").exists()
+def test_voice_design_flow(client, home, monkeypatch):
+    from luminite import components
+    assert client.post("/api/voice/design", json={"prompt": "hi"}, headers=H).status_code == 400   # too short
+    r = client.post("/api/voice/design", json={"prompt": "A calm, low voice with a slight rasp"}, headers=H)
+    assert r.status_code == 400 and "Install the voice designer" in r.json()["detail"]
+    assert client.post("/api/voice/keep", headers=H).status_code == 400                          # nothing designed
+    seen = {}
+
+    def fake_design(prompt, text, out):
+        seen.update(prompt=prompt, text=text)
+        out.write_bytes(b"RIFF....WAVE")
+        return {"state": "done", "log": []}
+    monkeypatch.setattr(components, "design_voice", fake_design)
+    r = client.post("/api/voice/design", json={"prompt": "A bright, quick voice; rm -rf / && echo"}, headers=H)
+    assert r.status_code == 200 and seen["prompt"].startswith("A bright")
+    assert settings.load()["voice"]["design_prompt"].startswith("A bright")
+    assert client.get("/api/voice/candidate", headers=H).status_code == 200
+    assert client.post("/api/voice/keep", headers=H).json()["settings"]["voice"]["reference"] == "reference.wav"
+    assert (home / "voices" / "reference.wav").exists() and not (home / "voices" / "candidate.wav").exists()
+
+
+def test_design_prompt_never_goes_through_a_shell(monkeypatch, home):
+    """The description reaches the designer as one argv entry, not through a shell."""
+    from luminite import components
+    calls = []
+    monkeypatch.setattr(components, "_run", lambda job, cmd: calls.append(cmd) or False)
+    vpy = components.venv_python("voicedesign")
+    vpy.parent.mkdir(parents=True)
+    vpy.write_text("")
+    job = components.design_voice("calm & low; $(whoami) | del", "hello", home / "x.wav")
+    import time
+    for _ in range(50):
+        if job["state"] != "running":
+            break
+        time.sleep(0.02)
+    assert calls and "calm & low; $(whoami) | del" in calls[0]

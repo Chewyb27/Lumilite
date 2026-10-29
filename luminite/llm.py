@@ -1,4 +1,4 @@
-"""Her brain: one OpenAI-compatible chat client for every provider.
+"""The companion's brain: one OpenAI-compatible chat client for every provider.
 
 NVIDIA NIM (default), any OpenAI-compatible endpoint, Ollama and llama.cpp's server all speak
 POST {base_url}/chat/completions with the same streaming and tool-call shapes, so there is one client.

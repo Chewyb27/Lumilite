@@ -1,4 +1,4 @@
-"""Live mind events: everything she thinks or does, as a small rolling feed for the mind map.
+"""Live mind events: everything the companion thinks or does, as a small rolling feed for the mind map.
 
 The same contract as Lumi's server/process/mind_events.py, so the vendored mind_map.js renders it unchanged:
 GET /api/mind/events?since=<id> returns what happened after <id>; the map animates each one.
@@ -8,11 +8,11 @@ GET /api/mind/events?since=<id> returns what happened after <id>; the map animat
   form     a new memory / knowledge entry
   thought  the one-line private thought before a reply (source="reply"), or an idle one
   tool     a tool call, start and end
-  speak    her voice, start and end;  hear  a chat or Discord message arriving
-  stream   her reply streaming in, in batches (how many characters, never the text)
+  speak    the voice, start and end;  hear  a chat or Discord message arriving
+  stream   the reply streaming in, in batches (how many characters, never the text)
   agent    Hermes' own events
 
-Never carries what anyone SAID: no message or reply text -- only names, ids, sizes and her own thought lines.
+Never carries what anyone SAID: no message or reply text -- only names, ids, sizes and the companion's own thought lines.
 """
 
 from __future__ import annotations
@@ -115,7 +115,7 @@ def reset() -> None:
 
 
 # ---------------------------------------------------------------- service calls
-# Hosts she talks to, by name and category (the map's outer ring). Loopback calls to our own server are skipped.
+# Hosts the companion talks to, by name and category (the map's outer ring). Loopback calls to our own server are skipped.
 def _service_for(url: str) -> tuple[str, str] | None:
     host = (urlsplit(url).hostname or "").lower()
     port = urlsplit(url).port

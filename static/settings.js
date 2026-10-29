@@ -31,12 +31,12 @@ const TABS = [
     el.innerHTML = `
       <h3>Lumi-Nite ${esc(st.version)}</h3>
       <p class="lead">A small, shareable Lumi for coding. MIT licensed; every dependency is permissive (see THIRD_PARTY.md).
-        Her mind map renderer, persona, private thoughts, mood and personality sheet come from Lumi herself.</p>
+        The mind map renderer, persona, private thoughts, mood and personality sheet come from Lumi's own code.</p>
       <p class="hint">Your data lives in your Lumi-Nite folder (%APPDATA%\\LumiNite); keys live in Windows Credential Manager.</p>
       <div class="row"><button class="again">Run setup again</button><button class="danger clear">Clear the conversation</button></div>`;
     el.querySelector(".again").addEventListener("click", () => { close(); openSetup(); });
     el.querySelector(".clear").addEventListener("click", async () => {
-      if (!confirm("Clear the conversation? Her memories, journal and personality stay.")) return;
+      if (!confirm("Clear the conversation? Memories, journal and personality stay.")) return;
       await post("/api/history/clear");
       ui.loadHistory();
       toast("Conversation cleared.");

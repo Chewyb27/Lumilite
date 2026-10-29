@@ -1,4 +1,4 @@
-// Talking to her local server. Every /api call carries this window's token (handed over in the URL fragment at
+// Talking to the local server. Every /api call carries this window's token (handed over in the URL fragment at
 // launch, then moved out of the address bar); see luminite/server.py for why.
 
 let token = "";

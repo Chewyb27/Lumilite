@@ -20,6 +20,7 @@ $pyiArgs = @(
     "--name", "Lumi-Nite", "--noconfirm", "--onedir", "--windowed",
     "--add-data", "static;static",
     "--add-data", "luminite/chatterbox_server.py;luminite",
+    "--add-data", "luminite/voice_design.py;luminite",
     "--add-data", "LICENSE;.",
     "--add-data", "THIRD_PARTY.md;.",
     "--hidden-import", "uvicorn.logging",

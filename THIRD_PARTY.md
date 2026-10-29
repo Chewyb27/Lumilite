@@ -39,6 +39,7 @@ bundled; the mind map uses a pure-Python layout without it.
 | --- | --- | --- |
 | discord.py | MIT | Discord bot mode |
 | chatterbox-tts (Resemble AI) | MIT (code **and** weights) | Default local voice; runs in its own venv with PyTorch (BSD-3-Clause) |
+| qwen-tts + Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign (Alibaba Qwen) | Apache-2.0 (code **and** weights) | Voice design: turns the user's written description into the one sample Chatterbox clones; its own venv |
 
 ## Used only if the user opts in, never bundled
 
@@ -70,6 +71,7 @@ registration from its own docs, Fish Audio's public API URL). Riko's prompts, pi
 ## What we deliberately do not use
 
 - Anything from the riko_project lineage.
-- Copyleft libraries, even at build time where avoidable.
+- Copyleft libraries, even at build time where avoidable (the designed voice sample is written with Python's own
+  `wave` module rather than soundfile, whose bundled libsndfile is LGPL).
 - Bundled model weights, voices or avatars of any kind: the user brings their own (and the UI asks them to use only
   voices and models they have the rights to).

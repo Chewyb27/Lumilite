@@ -1,10 +1,10 @@
-"""Discord: she can sit in a server as a bot, and chat with other people's Lumis there.
+"""Discord: the companion can sit in a server as a bot, and chat with other people's Lumis there.
 
 Safety, in order of importance:
-  * Discord turns get NO tools, NO workspace, NO private chat history and NO secret memories -- only her
+  * Discord turns get NO tools, NO workspace, NO private chat history and NO secret memories -- only their
     personality and non-secret memories. What arrives from Discord is just chat text.
   * Every outgoing message passes guard.check(); a possible leak is redacted or the message is dropped.
-  * She only talks in the channels the user listed, only when mentioned or replied to.
+  * The bot only talks in the channels the user listed, only when mentioned or replied to.
   * Lumi-to-Lumi: replies to other bots only if talk_to_lumis is on, and at most max_lumi_turns bot-to-bot replies
     in a row per channel (a human speaking resets it), so two Lumis can't loop forever.
 The token lives in the credential store. discord.py is an optional component (components.py).
@@ -123,7 +123,7 @@ def start() -> dict:
     d = settings.load()["discord"]
     ids = {int(c) for c in d.get("channel_ids") or [] if str(c).strip().isdigit()}
     if not ids:
-        raise RuntimeError("List at least one channel id for her to talk in.")
+        raise RuntimeError("List at least one channel id to talk in.")
     _state["error"] = ""
     t = threading.Thread(target=_run, args=(token, ids, bool(d.get("talk_to_lumis", True)),
                                             int(d.get("max_lumi_turns") or 4)), daemon=True, name="discord")

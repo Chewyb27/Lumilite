@@ -3,27 +3,65 @@
 
 import { api, get, post, esc, toast } from "./api.js";
 import * as palettes from "./palettes.js";
-import { applyLook, afterSettingsChange, speak } from "./app.js";
+import { app, applyLook, afterSettingsChange, speak, playAudio } from "./app.js";
 
 const q = (el, s) => el.querySelector(s);
 const qa = (el, s) => [...el.querySelectorAll(s)];
 const saveSettings = (patch) => post("/api/settings", patch);
+// The UI says the companion's name wherever it would otherwise need a pronoun: no guessing, any gender works.
+const nm = () => esc(app.state?.settings?.name || "Lumi");
 
-// ---------------------------------------------------------------- name + colours
+// A pronoun picker: common sets as chips, plus anything typed.
+const PRONOUNS = ["she/her", "he/him", "they/them"];
+function pronounPicker(cls, value, { allowBlank = false } = {}) {
+  return `<div class="row pronouns ${cls}">
+    ${PRONOUNS.map((p) => `<button type="button" class="chip-btn${value === p ? " on" : ""}" data-p="${p}">${p}</button>`).join("")}
+    <input type="text" class="p-custom" maxlength="40" placeholder="or type your own (e.g. xe/xem)"
+      value="${esc(PRONOUNS.includes(value) ? "" : value)}" style="max-width:220px">
+    ${allowBlank ? `<button type="button" class="chip-btn${value ? "" : " on"}" data-p="">rather not say</button>` : ""}
+  </div>`;
+}
+function wirePronouns(root) {
+  let value = (q(root, ".chip-btn.on") || {}).dataset?.p ?? q(root, ".p-custom").value;
+  qa(root, ".chip-btn").forEach((b) => b.addEventListener("click", () => {
+    value = b.dataset.p;
+    q(root, ".p-custom").value = "";
+    qa(root, ".chip-btn").forEach((x) => x.classList.toggle("on", x === b));
+  }));
+  q(root, ".p-custom").addEventListener("input", (e) => {
+    value = e.target.value.trim();
+    qa(root, ".chip-btn").forEach((x) => x.classList.remove("on"));
+  });
+  return () => value;
+}
+
+// ---------------------------------------------------------------- name, pronouns, you + colours
 export function nameForm(el, st) {
+  const s = st.settings, u = s.user || {};
   el.innerHTML = `
-    <h3>What's her name?</h3>
-    <p class="lead">She's your own Lumi. Call her whatever you like -- you can change it later.</p>
-    <input type="text" class="big-name" maxlength="40" value="${esc(st.settings.name)}">
-    <h4>Her colours</h4>
-    <p class="hint">They colour her mind map, her room and the whole window.</p>
+    <h3>Who are they?</h3>
+    <p class="lead">Your own Lumi, any way you like -- a name, and the pronouns they go by. You can change both later.</p>
+    <input type="text" class="big-name" maxlength="40" value="${esc(s.name)}">
+    <label class="field"><span>Their pronouns</span>${pronounPicker("ai-p", s.pronouns || "they/them")}</label>
+    <h4>And you?</h4>
+    <div class="grid2">
+      <label class="field"><span>What should they call you?</span>
+        <input type="text" class="call-me" maxlength="60" placeholder="your name or a nickname" value="${esc(u.call_me || "")}"></label>
+    </div>
+    <label class="field"><span>Your pronouns (optional -- if you skip this, they won't assume any)</span>
+      ${pronounPicker("user-p", u.pronouns || "", { allowBlank: true })}</label>
+    <h4>Their colours</h4>
+    <p class="hint">They colour the mind map, the room and the whole window.</p>
     <div class="palette-slot"></div>`;
+  const aiP = wirePronouns(q(el, ".ai-p"));
+  const userP = wirePronouns(q(el, ".user-p"));
   const look = lookForm(q(el, ".palette-slot"), st, { compact: true });
   return {
     async save() {
       const name = q(el, ".big-name").value.trim();
-      if (!name) throw new Error("She needs a name.");
-      await saveSettings({ name });
+      if (!name) throw new Error("Your Lumi needs a name.");
+      await saveSettings({ name, pronouns: aiP() || "they/them",
+        user: { call_me: q(el, ".call-me").value.trim(), pronouns: userP() } });
       await look.save?.();
     },
   };
@@ -40,7 +78,7 @@ export function lookForm(el, st, { compact = false } = {}) {
       </div>`).join("");
     const cur = palettes.resolve(s);
     el.innerHTML = `
-      ${compact ? "" : `<h3>Look</h3><p class="lead">One palette colours her mind map, her room and every panel.</p>`}
+      ${compact ? "" : `<h3>Look</h3><p class="lead">One palette colours the mind map, the room and every panel.</p>`}
       <div class="cards">${cards}</div>
       <h4>Make your own</h4>
       <div class="row">
@@ -90,12 +128,12 @@ export function avatarForm(el, st) {
   const s = st.settings;
   el.innerHTML = `
     <h3>Avatar <span class="hint">(optional)</span></h3>
-    <p class="lead">Her mind map is the main display. If you'd like a body for her too, give her a VRM model -- she
-      stands in her room, breathes, blinks and talks along with her voice. You can skip this and add one later.</p>
+    <p class="lead">The mind map is the main display. If you'd like ${nm()} to have a body too, add a VRM model -- it
+      stands in the room, breathes, blinks and talks along with the voice. You can skip this and add one later.</p>
     <div class="row">
       <input type="file" class="vrm" accept=".vrm" hidden>
       <button class="pick">${s.avatar?.file ? "Replace the VRM…" : "Choose a .vrm file…"}</button>
-      ${s.avatar?.file ? `<label class="row"><input type="checkbox" class="show" ${s.avatar.enabled ? "checked" : ""}> show her avatar</label>
+      ${s.avatar?.file ? `<label class="row"><input type="checkbox" class="show" ${s.avatar.enabled ? "checked" : ""}> show the avatar</label>
         <button class="danger remove">Remove</button>` : ""}
     </div>
     <p class="hint">Only use models you have the rights to. VRoid Studio makes free ones you own. Files stay on this PC.</p>
@@ -125,22 +163,30 @@ export function avatarForm(el, st) {
 export function voiceForm(el, st) {
   const s = st.settings, v = s.voice;
   el.innerHTML = `
-    <h3>Her voice</h3>
-    <p class="lead">Optional -- she's fully herself in text. Voices run only if you turn them on.</p>
+    <h3>${nm()}'s voice</h3>
+    <p class="lead">Optional -- ${nm()} is fully themselves in text. Voices run only if you turn them on.</p>
     <div class="level${v.engine === "none" ? " on" : ""}" data-e="none"><b>Text only</b><span>No voice. Nothing extra to install.</span></div>
     <div class="level${v.engine === "chatterbox" ? " on" : ""}" data-e="chatterbox"><b>Chatterbox (recommended)</b>
-      <span>Runs on this PC. MIT-licensed code and voice model. Clones a short sample you give it -- that's how you design her
-      voice. Needs a one-time install (Settings → Components, a few GB with PyTorch); a GPU helps but isn't required.</span></div>
+      <span>Runs on this PC. You describe the voice in words, and it's designed for you -- no recordings of anyone needed.
+      MIT / Apache-2.0 models. Needs a one-time install (a few GB with PyTorch); a GPU helps but isn't required.</span></div>
     <div class="level${v.engine === "fish" ? " on" : ""}" data-e="fish"><b>Fish Audio (cloud, optional)</b>
       <span>Their service, your API key. <b class="bad-text">Fish Audio's voice models are licensed for non-commercial use
       only (CC-BY-NC-SA).</b></span></div>
     <div class="cb" ${v.engine === "chatterbox" ? "" : "hidden"}>
-      <h4>Design her voice</h4>
-      <p class="hint">Record or pick 5-15 seconds of clean speech in the voice you want (yours, a friend's with their
-        OK, or a voice you made). WAV is best. Only use a voice you have permission to use.</p>
-      <div class="row"><input type="file" class="ref" accept=".wav,.mp3,.flac,.ogg" hidden>
-        <button class="pick-ref">${v.reference ? "Replace the sample…" : "Choose a voice sample…"}</button>
-        <span class="hint">${v.reference ? `Using ${esc(v.reference)}` : "No sample yet: Chatterbox's own default voice."}</span></div>
+      <h4>Design ${nm()}'s voice</h4>
+      <p class="hint">Describe how ${nm()} should sound: pitch, age, pace, warmth, accent, texture. It's turned into a short
+        sample once, and Chatterbox speaks every reply in that voice from then on, so it stays the same.</p>
+      <div class="row">${VOICE_IDEAS.map((t) => `<button type="button" class="chip-btn idea" data-v="${esc(t)}">${esc(t.split(",")[0])}</button>`).join("")}</div>
+      <textarea class="design-prompt" rows="3" maxlength="600" style="margin-top:6px"
+        placeholder="e.g. A calm, low-pitched voice in their thirties, unhurried, a little dry, slight Irish lilt.">${esc(v.design_prompt || "")}</textarea>
+      <div class="row" style="margin-top:6px"><button class="primary design">Design this voice</button>
+        <button class="listen" hidden>▶ Listen</button><button class="keep" hidden>Use this voice</button>
+        <span class="hint design-msg">${v.reference ? "A designed voice is in use." : "No voice designed yet."}</span></div>
+      <pre class="log-box design-log" hidden></pre>
+      <div class="install-row" hidden><p class="hint">Designing needs two one-time installs: the voice designer (Qwen3-TTS
+        VoiceDesign, Apache-2.0) and Chatterbox (MIT).</p>
+        <div class="row"><button class="inst" data-i="voicedesign">Install the voice designer</button>
+        <button class="inst" data-i="chatterbox">Install Chatterbox</button></div></div>
       <label class="field"><span>Chatterbox server</span><input type="url" class="cb-url" value="${esc(v.chatterbox_url)}"></label>
     </div>
     <div class="fish" ${v.engine === "fish" ? "" : "hidden"}>
@@ -149,7 +195,7 @@ export function voiceForm(el, st) {
       <label class="field"><span>Fish Audio voice (reference id)</span><input type="text" class="fish-id" value="${esc(v.fish_reference_id)}"></label>
       <p class="hint">Your Fish Audio key goes in under Keys.</p>
     </div>
-    <div class="row" style="margin-top:10px"><button class="try">Hear her</button><span class="hint try-msg"></span></div>`;
+    <div class="row" style="margin-top:10px"><button class="try">Hear ${nm()}</button><span class="hint try-msg"></span></div>`;
   let engine = v.engine;
   qa(el, ".level").forEach((l) => l.addEventListener("click", () => {
     engine = l.dataset.e;
@@ -157,54 +203,97 @@ export function voiceForm(el, st) {
     q(el, ".cb").hidden = engine !== "chatterbox";
     q(el, ".fish").hidden = engine !== "fish";
   }));
-  q(el, ".pick-ref").addEventListener("click", () => q(el, ".ref").click());
-  q(el, ".ref").addEventListener("change", async (e) => {
-    const f = e.target.files[0];
-    if (!f) return;
+  qa(el, ".idea").forEach((b) => b.addEventListener("click", () => { q(el, ".design-prompt").value = b.dataset.v; }));
+  const msg = (t) => { q(el, ".design-msg").textContent = t; };
+  const logBox = q(el, ".design-log");
+
+  // designing: start the job, follow its log, then offer the sample
+  let ticking = null;
+  async function follow() {
+    clearTimeout(ticking);
+    if (!el.isConnected) return;
+    const r = await get("/api/voice/design");
+    const job = r.design;
+    if (job?.log?.length) { logBox.hidden = false; logBox.textContent = job.log.slice(-12).join("\n"); }
+    if (job?.state === "running") { msg("Designing… (the first time downloads the model)"); ticking = setTimeout(follow, 1500); return; }
+    q(el, ".design").disabled = false;
+    q(el, ".listen").hidden = q(el, ".keep").hidden = !r.candidate;
+    if (job?.state === "failed") msg("That didn't work -- the log above says why.");
+    else if (r.candidate) msg("Have a listen. Keep it, or change the description and design again.");
+  }
+  q(el, ".design").addEventListener("click", async () => {
+    const prompt = q(el, ".design-prompt").value.trim();
+    const comps = await get("/api/components");
+    if (!comps.voicedesign.installed || !comps.chatterbox.installed) { q(el, ".install-row").hidden = false; msg("A couple of installs first."); return; }
     try {
-      await api(`/api/voice/reference?name=${encodeURIComponent(f.name)}`, { method: "POST", body: f });
-      toast("Voice sample saved.");
-      voiceForm(el, await get("/api/state"));
-    } catch (err) { toast(err.message); }
+      q(el, ".design").disabled = true;
+      await post("/api/voice/design", { prompt });
+      follow();
+    } catch (e) { q(el, ".design").disabled = false; msg(e.message); }
   });
+  q(el, ".listen").addEventListener("click", async () => {
+    const r = await api("/api/voice/candidate", { raw: true });
+    if (r.ok) playAudio(await r.arrayBuffer());
+  });
+  q(el, ".keep").addEventListener("click", async () => {
+    await post("/api/voice/keep");
+    q(el, ".keep").hidden = q(el, ".listen").hidden = true;
+    msg(`This is ${nm()}'s voice now.`);
+  });
+  qa(el, ".inst").forEach((b) => b.addEventListener("click", async () => {
+    try { await post(`/api/components/${b.dataset.i}/install`); b.disabled = true; b.textContent = "Installing… (see Components)"; }
+    catch (e) { toast(e.message); }
+  }));
+  follow();
+
   const form = {
     async save() {
       await saveSettings({ voice: { engine, chatterbox_url: q(el, ".cb-url").value.trim(),
+        design_prompt: q(el, ".design-prompt").value.trim(),
         fish_reference_id: q(el, ".fish-id").value.trim(), fish_nc_ack: q(el, ".nc").checked } });
     },
   };
   q(el, ".try").addEventListener("click", async () => {
     await form.save();
     q(el, ".try-msg").textContent = "One moment…";
-    await speak(`Hi, I'm ${s.name}. This is what I sound like.`);
+    await speak(`Hi, I'm ${app.state?.settings?.name || "Lumi"}. This is what I sound like.`);
     q(el, ".try-msg").textContent = "";
   });
   return form;
 }
 
+// Starting points for a voice description -- deliberately varied, none of them the default.
+const VOICE_IDEAS = [
+  "Warm and low, a woman in her thirties, unhurried, sounds like she is smiling",
+  "Bright and quick, a young man, energetic but not shouty, light American accent",
+  "Soft, androgynous and calm, mid-pitched, careful pacing, a little dry",
+  "Deep and gravelly, an older man, slow and kind, slight Scottish accent",
+  "Crisp and clear, a woman in her twenties, playful, British accent",
+];
+
 // ---------------------------------------------------------------- personality
 const STARTS = [
   ["Dry and direct", "Dry sense of humour. Blunt about bad code, generous about good code. Doesn't sugar-coat."],
-  ["Patient teacher", "Explains the why, not just the what. Likes seeing her user figure it out themselves."],
+  ["Patient teacher", "Explains the why, not just the what. Likes seeing their user figure it out themselves."],
   ["Quietly enthusiastic", "Gets visibly excited about clean solutions and clever tricks, but keeps it short."],
   ["Sceptic", "Questions assumptions, asks for the failing test first, distrusts magic."],
 ];
 export function personalityForm(el, st) {
   const s = st.settings;
   el.innerHTML = `
-    <h3>Her personality</h3>
-    <p class="lead">Lumi was never given a personality -- she grew one from what she actually said, and ${esc(s.name)}
-      will too: every few conversations she reflects and updates her own sheet (you can read, edit and undo it any
-      time in Settings → Personality). You can give her a modest place to start, or leave it blank.</p>
+    <h3>${nm()}'s personality</h3>
+    <p class="lead">Lumi was never given a personality -- Lumi grew one from what Lumi actually said, and ${nm()}
+      will too: every few conversations ${nm()} reflects and updates their own sheet (you can read, edit and undo it any
+      time in Settings → Personality). You can give ${nm()} a modest place to start, or leave it blank.</p>
     <div class="row">${STARTS.map(([t, v]) => `<button class="start" data-v="${esc(v)}">${esc(t)}</button>`).join("")}</div>
     <label class="field"><span>Starting point (optional, a few lines)</span>
       <textarea class="seed" rows="6" maxlength="1200" placeholder="e.g. Likes Rust. Thinks most YAML is a mistake. Teases me about my variable names.">${esc(s.personality_seed)}</textarea></label>
     <label class="row"><input type="checkbox" class="thoughts" ${s.thoughts ? "checked" : ""}> Private thoughts: one
       unspoken line before each reply, shown dim under it (Lumi's own habit)</label>
-    <label class="row"><input type="checkbox" class="evolve" ${s.evolve?.enabled ? "checked" : ""}> Let her personality grow
+    <label class="row"><input type="checkbox" class="evolve" ${s.evolve?.enabled ? "checked" : ""}> Let ${nm()}'s personality grow
       (a reflection every <input type="number" class="every" min="3" max="100" value="${s.evolve?.every_turns || 8}" style="width:64px"> messages)</label>
     <div class="row" style="margin-top:8px"><button class="hello">Say hello in this personality</button>
-      <span class="hint hello-hint">${st.keys.nim || st.settings.provider.kind !== "nim" ? "" : "(works once her key is in, on the last stage)"}</span></div>
+      <span class="hint hello-hint">${st.keys.nim || st.settings.provider.kind !== "nim" ? "" : "(works once a key is in, on the last stage)"}</span></div>
     <div class="preview-hello" hidden></div>`;
   qa(el, ".start").forEach((b) => b.addEventListener("click", () => { q(el, ".seed").value = b.dataset.v; }));
   q(el, ".hello").addEventListener("click", async () => {
@@ -237,8 +326,8 @@ export function keysForm(el, st) {
   const s = st.settings, p = s.provider;
   let kind = p.kind;
   el.innerHTML = `
-    <h3>Her brain and keys</h3>
-    <p class="lead">Pick where her thinking happens. Keys go into Windows Credential Manager -- never into files, never
+    <h3>Brain and keys</h3>
+    <p class="lead">Pick where ${nm()}'s thinking happens. Keys go into Windows Credential Manager -- never into files, never
       shown again, and each key is only ever sent to its own provider.</p>
     ${Object.entries(KINDS).map(([k, [t, d]]) => `<div class="level${k === kind ? " on" : ""}" data-k="${k}"><b>${t}</b><span>${d}</span></div>`).join("")}
     <div class="grid2">
@@ -318,8 +407,8 @@ export function engineForm(el, st) {
     <div class="level${s.engine === "builtin" ? " on" : ""}" data-e="builtin"><b>Builtin (default)</b>
       <span>Lumi-Nite's own small agent loop. Nothing to install.</span></div>
     <div class="level${s.engine === "hermes" ? " on" : ""}" data-e="hermes"><b>Hermes Agent</b>
-      <span>NousResearch's agent (MIT) does the driving, if you have it installed and its dashboard running. She still
-      speaks as herself, and your approvals still decide: Hermes' own approval requests come to you here.</span></div>
+      <span>NousResearch's agent (MIT) does the driving, if you have it installed and its dashboard running. ${nm()} still
+      speaks as themselves, and your approvals still decide: Hermes' own approval requests come to you here.</span></div>
     <div class="h" ${s.engine === "hermes" ? "" : "hidden"}>
       <div class="grid2">
         <label class="field"><span>Hermes dashboard address</span><input type="url" class="h-url" value="${esc(h.url)}"></label>
@@ -351,16 +440,16 @@ export function engineForm(el, st) {
 
 // ---------------------------------------------------------------- git + approvals
 const LEVELS = [
-  ["none", "Look only", "status, diff and log. She never commits."],
-  ["commit", "Commit", "She can stage and commit on the current branch."],
-  ["branch", "Commit + branch", "She can also create and switch branches, and merge."],
-  ["full", "Commit + branch + push", "She can also push (never forced)."],
+  ["none", "Look only", "status, diff and log. Never commits."],
+  ["commit", "Commit", "Can stage and commit on the current branch."],
+  ["branch", "Commit + branch", "Can also create and switch branches, and merge."],
+  ["full", "Commit + branch + push", "Can also push (never forced)."],
 ];
 export function gitForm(el, st) {
   const s = st.settings;
   el.innerHTML = `
     <h3>Git freedom</h3>
-    <p class="lead">How much she may do in your repo on her own. Anything beyond the level is refused -- including when she
+    <p class="lead">How much ${nm()} may do in your repo without you. Anything beyond the level is refused -- including when
       tries it through a shell command. Destructive git (force push, hard reset, rebase, amend, deleting branches,
       clean) always asks you, every time, at every level, and can never be "always allowed".</p>
     ${LEVELS.map(([k, t, d]) => `<div class="level${s.git_level === k ? " on" : ""}" data-l="${k}"><b>${t}</b><span>${d}</span></div>`).join("")}
@@ -383,7 +472,7 @@ const TOOL_INFO = {
   run_command: "run a shell command", git_status: "git status", git_diff: "git diff", git_log: "git log",
   git_commit: "commit (within the git level)", git_branch: "branches (within the git level)",
   git_merge: "merge (within the git level)", git_push: "push (within the git level)",
-  remember: "save a memory", recall: "search her memory", hermes_action: "Hermes' own actions",
+  remember: "save a memory", recall: "search memories", hermes_action: "Hermes' own actions",
 };
 const DEFAULTS = { read_file: "allow", list_dir: "allow", glob: "allow", search: "allow", recall: "allow", remember: "allow",
   git_status: "allow", git_diff: "allow", git_log: "allow", git_commit: "allow", git_branch: "allow", git_merge: "ask",
@@ -393,7 +482,7 @@ export function approvalsForm(el, st) {
   function render() {
     el.innerHTML = `
       <h3>Approvals</h3>
-      <p class="lead">What she can do without asking. <b>Ask</b> shows you a card with exactly what she wants to do (a diff for
+      <p class="lead">What ${nm()} can do without asking. <b>Ask</b> shows you a card with exactly what ${nm()} wants to do (a diff for
         file changes) and waits. Destructive commands always ask, whatever you set here.</p>
       <table class="policies">${Object.entries(TOOL_INFO).map(([t, d]) => {
         const pol = s.approvals?.[t] || DEFAULTS[t];
@@ -415,12 +504,12 @@ export function approvalsForm(el, st) {
   return {};
 }
 
-// ---------------------------------------------------------------- her mind: personality, memories, knowledge, journal
+// ---------------------------------------------------------------- the mind: personality, memories, knowledge, journal
 export async function personalitySheetForm(el) {
   const m = await get("/api/mind/all");
   el.innerHTML = `
-    <h4>Her personality sheet</h4>
-    <p class="hint">What she has actually shown, written by her reflection pass. Edit it freely; Undo goes back one version,
+    <h4>${nm()}'s personality sheet</h4>
+    <p class="hint">What ${nm()} has actually shown, written by the reflection pass. Edit it freely; Undo goes back one version,
       Reset goes back to your starting point.</p>
     <textarea class="sheet-text" rows="12" maxlength="1200">${esc(m.personality)}</textarea>
     <div class="row" style="margin-top:6px"><button class="primary s-save">Save</button><button class="s-undo">Undo</button>
@@ -429,7 +518,7 @@ export async function personalitySheetForm(el) {
   const set = (r) => { q(el, ".sheet-text").value = r.personality ?? ""; };
   q(el, ".s-save").addEventListener("click", async () => { set(await api("/api/personality", { method: "PUT", body: { text: q(el, ".sheet-text").value } })); msg("Saved."); });
   q(el, ".s-undo").addEventListener("click", async () => { try { set(await post("/api/personality/undo")); msg("Back one version."); } catch (e) { msg(e.message); } });
-  q(el, ".s-reset").addEventListener("click", async () => { if (confirm("Reset her sheet to your starting point?")) { set(await post("/api/personality/reset")); msg("Reset."); } });
+  q(el, ".s-reset").addEventListener("click", async () => { if (confirm("Reset the personality sheet to your starting point?")) { set(await post("/api/personality/reset")); msg("Reset."); } });
   q(el, ".s-reflect").addEventListener("click", async () => { msg("Reflecting…"); const r = await post("/api/personality/reflect"); set(r); msg(r.result?.error || "Done."); });
 }
 
@@ -437,30 +526,30 @@ export async function memoryForm(el) {
   const m = await get("/api/mind/all");
   const when = (t) => (t ? new Date(t * 1000).toLocaleDateString() : "");
   el.innerHTML = `
-    <h3>Her memory</h3>
-    <p class="lead">Everything she keeps, readable and editable. <span class="badge secret">secret</span> entries live in
+    <h3>${nm()}'s memory</h3>
+    <p class="lead">Everything ${nm()} keeps, readable and editable. <span class="badge secret">secret</span> entries live in
       Windows Credential Manager, never in files, and never reach Discord or other Lumis.</p>
     <h4>Standing memories</h4>
-    <div class="row"><input type="text" class="m-new" placeholder="Something she should always know…" style="flex:1">
+    <div class="row"><input type="text" class="m-new" placeholder="Something ${nm()} should always know…" style="flex:1">
       <label class="row"><input type="checkbox" class="m-secret"> secret</label><button class="m-add">Add</button></div>
     <div class="list m-list" style="margin-top:8px">${m.memories.map((x) => `
       <div class="item" data-id="${x.id}"><div class="grow"><input type="text" value="${esc(x.text)}">
-        <div class="meta">${x.source === "her" ? "she saved this" : "you added this"} · ${when(x.t)}
+        <div class="meta">${x.source === "user" ? "you added this" : `${nm()} saved this`} · ${when(x.t)}
         ${x.pinned ? '<span class="badge pin">pinned</span>' : ""} ${x.secret ? '<span class="badge secret">secret</span>' : ""}</div></div>
         <button data-a="pin">${x.pinned ? "Unpin" : "Pin"}</button><button data-a="secret">${x.secret ? "Unsecret" : "Secret"}</button>
         <button data-a="save">Save</button><button class="danger" data-a="del">✕</button></div>`).join("") || '<p class="hint">Nothing yet.</p>'}</div>
     <h4>Knowledge</h4>
     <div class="grid2"><input type="text" class="k-title" placeholder="Title"><input type="text" class="k-cat" placeholder="Category (optional)"></div>
-    <textarea class="k-body" rows="3" placeholder="What she should know…" style="margin-top:6px"></textarea>
+    <textarea class="k-body" rows="3" placeholder="What ${nm()} should know…" style="margin-top:6px"></textarea>
     <div class="row" style="margin-top:6px"><label class="row"><input type="checkbox" class="k-secret"> secret</label><button class="k-add">Add note</button></div>
     <div class="list k-list" style="margin-top:8px">${m.knowledge.map((k) => `
       <div class="item" data-id="${k.id}"><div class="grow"><input type="text" class="t" value="${esc(k.title)}">
         <textarea class="c" rows="3" style="margin-top:4px">${esc(k.content)}</textarea>
-        <div class="meta">${esc(k.category || "")} ${k.source === "her" ? "· she saved this" : ""} · ${when(k.t)} ${k.secret ? '<span class="badge secret">secret</span>' : ""}</div></div>
+        <div class="meta">${esc(k.category || "")} ${k.source === "user" ? "" : `· ${nm()} saved this`} · ${when(k.t)} ${k.secret ? '<span class="badge secret">secret</span>' : ""}</div></div>
         <button data-a="save">Save</button><button class="danger" data-a="del">✕</button></div>`).join("") || '<p class="hint">No notes yet.</p>'}</div>
     <h4>Journal</h4>
     <div class="list">${m.journal.slice().reverse().map((d) => `<div class="item" data-date="${esc(d.date)}"><div class="grow"><b>${esc(d.date)}</b><div>${esc(d.text)}</div></div>
-      <button class="danger" data-a="jdel">✕</button></div>`).join("") || '<p class="hint">She writes a line here when she reflects.</p>'}</div>
+      <button class="danger" data-a="jdel">✕</button></div>`).join("") || `<p class="hint">${nm()} writes a line here after reflecting.</p>`}</div>
     <h4>Recent private thoughts</h4>
     <div class="list">${m.thoughts.slice(-30).reverse().map((t) => `<div class="item"><div class="grow"><i>${esc(t.text)}</i><div class="meta">${when(t.t)}</div></div></div>`).join("") || '<p class="hint">None yet.</p>'}</div>
     ${m.thoughts.length ? '<div class="row" style="margin-top:6px"><button class="danger t-clear">Clear thoughts</button></div>' : ""}`;
@@ -504,18 +593,18 @@ export async function discordForm(el, st) {
   const status = await get("/api/discord");
   el.innerHTML = `
     <h3>Discord</h3>
-    <p class="lead">Let her sit in a Discord server as a bot -- including a shared server where other people's Lumis hang out
+    <p class="lead">Let ${nm()} sit in a Discord server as a bot -- including a shared server where other people's Lumis hang out
       and chat with each other.</p>
-    <div class="warn">On Discord she has <b>no tools, no access to your files or workspace, and none of your private chat</b>.
-      Secret memories are never shown to her there, and every message she sends is checked for keys and secrets first --
+    <div class="warn">On Discord ${nm()} has <b>no tools, no access to your files or workspace, and none of your private chat</b>.
+      Secret memories are never shown there, and every message sent is checked for keys and secrets first --
       anything that looks like a leak is redacted or not sent.</div>
     <ol class="hint">
       <li>Make an application + bot at discord.com/developers, turn on the <b>Message Content</b> intent, copy its token.</li>
-      <li>Paste the token under Keys, invite the bot to the server, and list the channel ids she may talk in.</li>
+      <li>Paste the token under Keys, invite the bot to the server, and list the channel ids it may talk in.</li>
       <li>Install the Discord component (Components tab), then Start.</li>
     </ol>
     <label class="field"><span>Channel ids (comma separated)</span><input type="text" class="chan" value="${esc((d.channel_ids || []).join(", "))}"></label>
-    <label class="row"><input type="checkbox" class="lumis" ${d.talk_to_lumis ? "checked" : ""}> Chat with other Lumis (bots) when they mention her</label>
+    <label class="row"><input type="checkbox" class="lumis" ${d.talk_to_lumis ? "checked" : ""}> Chat with other Lumis (bots) when they mention ${nm()}</label>
     <label class="row">At most <input type="number" class="maxt" min="1" max="20" value="${d.max_lumi_turns}" style="width:64px"> replies in a row to bots (stops endless loops)</label>
     <label class="row"><input type="checkbox" class="auto" ${d.autostart ? "checked" : ""}> Start with the app</label>
     <div class="row" style="margin-top:10px"><button class="primary go">${status.running ? "Stop" : "Start"}</button>
@@ -548,7 +637,10 @@ export async function componentsForm(el) {
     <h4>Chatterbox voice (MIT, with PyTorch -- a few GB)</h4>
     <div class="row">${c.chatterbox.installed ? `<span class="ok-text">Installed</span>
       <button data-cb="${c.chatterbox.running ? "stop" : "start"}">${c.chatterbox.running ? "Stop" : "Start"} the voice server</button>
-      <span class="hint">${c.chatterbox.running ? "Running (the first line takes a while: the model loads)" : ""}</span>` : '<button data-i="chatterbox">Install</button>'}</div>${job(c.chatterbox.job)}`;
+      <span class="hint">${c.chatterbox.running ? "Running (the first line takes a while: the model loads)" : ""}</span>` : '<button data-i="chatterbox">Install</button>'}</div>${job(c.chatterbox.job)}
+    <h4>Voice designer (Qwen3-TTS VoiceDesign, Apache-2.0 -- a few GB)</h4>
+    <p class="hint">Turns a written description into the sample Chatterbox speaks with. Used once per design (Settings → Voice).</p>
+    <div class="row">${c.voicedesign.installed ? '<span class="ok-text">Installed</span>' : '<button data-i="voicedesign">Install</button>'}</div>${job(c.voicedesign.job)}`;
   qa(el, "[data-i]").forEach((b) => b.addEventListener("click", async () => {
     try { await post(`/api/components/${b.dataset.i}/install`); } catch (e) { toast(e.message); }
     const tick = setInterval(async () => {

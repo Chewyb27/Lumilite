@@ -1,6 +1,6 @@
 """Where Lumi-Nite keeps things.
 
-Everything she owns lives under one data folder -- %APPDATA%/LumiNite on Windows, ~/.luminite elsewhere -- so a
+Everything the companion owns lives under one data folder -- %APPDATA%/LumiNite on Windows, ~/.luminite elsewhere -- so a
 user can open it, read it, back it up or delete it. Secrets never live here (see keystore.py).
 
     <data>/settings.json        the companion: name, setup stages, provider, engine, git level, palette ...

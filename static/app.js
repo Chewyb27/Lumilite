@@ -1,5 +1,6 @@
-// Lumi-Nite's window: her room and the chat on the left, her mind map on the right (Lumi's split screen, with the
-// mind map as the main display). Setup runs first if she hasn't been made yet.
+// Lumi-Nite's window: the room and the chat on the left, the mind map on the right (Lumi's split screen, with the
+// mind map as the main display). Setup runs first if the companion hasn't been made yet. The UI never needs a
+// pronoun for the companion: it says their name (any gender works).
 
 import { marked } from "marked";
 import { api, get, post, stream, esc, toast, hasToken } from "./api.js";
@@ -11,8 +12,9 @@ import { openSettings } from "./settings.js";
 
 const $ = (s) => document.querySelector(s);
 export const app = { state: null, room: null, map: null, palette: null };
+const aiName = () => app.state?.settings?.name || "Lumi";
 
-// ---------------------------------------------------------------- audio (her voice -> visualizer + mind map)
+// ---------------------------------------------------------------- audio (the voice -> visualizer + mind map)
 let audioCtx = null, analyser = null, speakingNow = 0;
 function ensureAudio() {
   if (!audioCtx) {
@@ -34,23 +36,28 @@ export async function speak(text) {
   try {
     while (speakQueue.length) {
       const r = await api("/api/tts", { method: "POST", body: { text: speakQueue.shift() }, raw: true });
-      if (!r.ok) { let e = ""; try { e = (await r.json()).error; } catch { /* */ } toast(e || "Her voice isn't available."); break; }
-      const ctx = ensureAudio();
-      const buf = await ctx.decodeAudioData(await r.arrayBuffer());
-      await new Promise((done) => {
-        const src = ctx.createBufferSource();
-        src.buffer = buf;
-        src.connect(analyser);
-        speakingNow++;
-        src.onended = () => { speakingNow--; done(); };
-        src.start();
-      });
+      if (!r.ok) { let e = ""; try { e = (await r.json()).error; } catch { /* */ } toast(e || "The voice isn't available."); break; }
+      await playAudio(await r.arrayBuffer());
     }
   } catch (e) {
     toast(`Voice: ${e.message || e}`);
   } finally {
     speakBusy = false;
   }
+}
+// Play audio through the analyser, so the visualizer ring and the mind map move with it.
+export async function playAudio(arrayBuffer) {
+  const ctx = ensureAudio();
+  if (ctx.state === "suspended") await ctx.resume();
+  const buf = await ctx.decodeAudioData(arrayBuffer);
+  await new Promise((done) => {
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(analyser);
+    speakingNow++;
+    src.onended = () => { speakingNow--; done(); };
+    src.start();
+  });
 }
 const liveAnalyser = () => (speakingNow > 0 ? analyser : null);
 
@@ -124,12 +131,12 @@ export async function refresh() {
   const st = await get("/api/state");
   app.state = st;
   const s = st.settings;
-  $(".her-name").textContent = s.name;
+  $(".ai-name").textContent = s.name;
   document.title = `${s.name} · Lumi-Nite`;
   $(".mood-line").textContent = st.mood?.line || "";
   const ws = st.workspace;
   $(".ws-name").textContent = ws.path ? `${ws.path.split(/[\\/]/).pop()}${ws.git ? "" : " (no git)"}` : "No workspace";
-  $(".ws").title = ws.path || "Pick the folder she works in";
+  $(".ws").title = ws.path || `Pick the folder ${s.name} works in`;
   const eng = $(".engine-chip");
   eng.textContent = s.engine === "hermes" ? "Hermes" : "builtin agent";
   eng.classList.toggle("on", s.engine === "hermes");
@@ -145,7 +152,7 @@ export async function refresh() {
 const log = $(".log");
 function scrollDown() { log.scrollTop = log.scrollHeight; }
 function md(text) { return window.DOMPurify.sanitize(marked.parse(String(text || ""), { breaks: true })); }
-// Links in her replies never navigate this window (it holds the API token): they open in the system browser.
+// Links in replies never navigate this window (it holds the API token): they open in the system browser.
 window.DOMPurify.addHook("afterSanitizeAttributes", (node) => {
   if (node.tagName === "A") { node.setAttribute("target", "_blank"); node.setAttribute("rel", "noopener noreferrer"); }
 });
@@ -159,7 +166,7 @@ log.addEventListener("click", (e) => {
 function addMsg(role, text, thought) {
   const el = document.createElement("div");
   el.className = `msg ${role}`;
-  if (role === "her") el.innerHTML = md(text); else el.textContent = text;
+  if (role === "ai") el.innerHTML = md(text); else el.textContent = text;
   if (thought) {
     const t = document.createElement("div");
     t.className = "thought";
@@ -189,7 +196,7 @@ function addApproval(req) {
   const el = document.createElement("div");
   el.className = `approval${req.dangerous ? " dangerous" : ""}`;
   el.innerHTML = `
-    <h4>${req.dangerous ? "⚠ Destructive -- she has to ask every time" : "She'd like to"} · ${esc(req.tool)}</h4>
+    <h4>${req.dangerous ? `⚠ Destructive -- ${esc(aiName())} has to ask every time` : `${esc(aiName())} would like to`} · ${esc(req.tool)}</h4>
     <div class="what">${esc(req.summary)}</div>
     ${req.detail && req.detail !== req.summary ? `<pre>${colourDiff(req.detail)}</pre>` : ""}
     <div class="row">
@@ -227,12 +234,12 @@ async function send(text) {
       switch (ev.type) {
         case "text":
           said += ev.text;
-          if (!bubble) bubble = addMsg("her", "");
+          if (!bubble) bubble = addMsg("ai", "");
           bubble.innerHTML = md(said);
           scrollDown();
           break;
         case "thought": {
-          if (!bubble) bubble = addMsg("her", said);
+          if (!bubble) bubble = addMsg("ai", said);
           const t = document.createElement("div");
           t.className = "thought";
           t.textContent = ev.text;
@@ -285,12 +292,12 @@ async function loadHistory() {
   const { history } = await get("/api/history");
   log.innerHTML = "";
   if (!history.length) {
-    log.innerHTML = `<div class="empty">Say hi. She works in the folder you pick up top, and asks before she changes anything.</div>`;
+    log.innerHTML = `<div class="empty">Say hi to ${esc(aiName())}. They work in the folder you pick up top, and ask before changing anything.</div>`;
     return;
   }
   for (const m of history.slice(-60)) {
     if (m.role === "user") addMsg("user", m.content);
-    else if (m.role === "assistant") addMsg("her", m.content, m.thought);
+    else if (m.role === "assistant") addMsg("ai", m.content, m.thought);
   }
   // a turn still waiting on you (the window reloaded mid-turn): its approvals come back
   try { for (const req of (await get("/api/approvals")).pending) addApproval(req); } catch { /* none */ }
@@ -319,7 +326,7 @@ function dragBars() {
 async function pickWorkspace() {
   let path = "";
   if (window.pywebview?.api?.pick_folder) path = await window.pywebview.api.pick_folder();
-  else path = prompt("Folder for her to work in:", app.state?.settings.workspace || "") || "";
+  else path = prompt(`Folder for ${aiName()} to work in:`, app.state?.settings.workspace || "") || "";
   if (!path) return;
   try { await post("/api/workspace", { path }); await refresh(); toast("Workspace set."); }
   catch (e) { toast(e.message); }

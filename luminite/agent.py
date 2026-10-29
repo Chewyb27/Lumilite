@@ -1,12 +1,12 @@
-"""One turn with her: the builtin engine, and the shared turn wrapper both engines run inside.
+"""One turn with your companion: the builtin engine, and the shared turn wrapper both engines run inside.
 
-A turn: the user's message arrives (hear) -> she recalls what's related (recall) -> the model answers, streaming,
-with tools (stream / tool) -> her private thought is split off (thought) -> the reply is saved -> every few turns a
-reflection pass updates her personality sheet, journal and mood in the background.
+A turn: the user's message arrives (hear) -> related memories are recalled (recall) -> the model answers, streaming,
+with tools (stream / tool) -> the private thought is split off (thought) -> the reply is saved -> every few turns a
+reflection pass updates the personality sheet, journal and mood in the background.
 
 UI events (sent to the chat as server-sent events):
   {"type": "text", "text"}                      reply text as it streams (thought already removed)
-  {"type": "thought", "text"}                   her private thought for this reply
+  {"type": "thought", "text"}                   the private thought for this reply
   {"type": "tool", "phase": "start", "name", "summary"} / {"phase": "end", "name", "ok", "output"}
   {"type": "approval", ...request}              an approval card (answered via POST /api/approvals/<id>)
   {"type": "done", "reply"} / {"type": "error", "message"}
@@ -45,9 +45,9 @@ def _past(limit: int = HISTORY_TURNS) -> list[dict]:
 
 
 def run_turn(text: str, emit, engine: str | None = None) -> str:
-    """Run one turn, calling emit(event) as things happen. Returns her reply. One turn at a time."""
+    """Run one turn, calling emit(event) as things happen. Returns the reply. One turn at a time."""
     if not _turn_lock.acquire(blocking=False):
-        raise Busy("She's still on the last message.")
+        raise Busy("Still working on the last message.")
     _cancel.clear()
     try:
         s = settings.load()

@@ -1,9 +1,9 @@
-// Her room: Lumi's default no-environment look -- the circular floor grid and the ring of audio-visualizer bars --
-// ported from Lumi's app.js ("Environment: floor grid + circular audio-visualizer wall"), with her optional VRM
+// The room: Lumi's default no-environment look -- the circular floor grid and the ring of audio-visualizer bars --
+// ported from Lumi's app.js ("Environment: floor grid + circular audio-visualizer wall"), with the optional VRM
 // avatar standing in the middle. Same behaviour as Lumi's:
-//   grid   dull idle colour; a slow sine wave rolls outward while she's thinking; a ripple flashes out from the
+//   grid   dull idle colour; a slow sine wave rolls outward while thinking; a ripple flashes out from the
 //          centre when something happens (a tool runs); a green ripple when a reply has finished
-//   ring   48 bars, height from what's actually playing (her voice through the analyser); gentle sway when quiet
+//   ring   48 bars, height from what's actually playing (the voice through the analyser); gentle sway when quiet
 // Colours come from the palette (palettes.roomColors) instead of Lumi's fixed grey/blue/gold/green.
 
 import * as THREE from "three";
@@ -184,7 +184,7 @@ export function createRoom(canvas, { colors, getAnalyser }) {
       if (p < 1) visColor.lerp(rippleColor, (1 - p) * 0.85);
     }
     for (const b of bars) b.material.color.copy(visColor);
-    // the avatar: breathing, a little sway, blinking, lips from her voice
+    // the avatar: breathing, a little sway, blinking, lips from the voice
     if (vrm) {
       mixerT += delta;
       const hum = vrm.humanoid;

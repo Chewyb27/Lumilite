@@ -1,4 +1,4 @@
-"""Her coding tools. Every path is locked to the workspace; every call goes through approvals.manager first.
+"""The companion's coding tools. Every path is locked to the workspace; every call goes through approvals.manager first.
 
 Each tool is (schema, runner, gate). gate(args, ctx) -> dict(summary, detail, key, dangerous, refuse) describes the
 call for the approval card; runner(args, ctx) -> str does it. ctx carries workspace and settings.
@@ -199,9 +199,9 @@ def git_push(a, ctx):
 
 def remember(a, ctx):
     if a.get("title"):
-        e = mind_store.add_knowledge(a["title"], a["text"], a.get("category", ""), source="her")
+        e = mind_store.add_knowledge(a["title"], a["text"], a.get("category", ""), source="companion")
         return f"Saved a note: {e['title']}"
-    mind_store.add_memory(a["text"], source="her")
+    mind_store.add_memory(a["text"], source="companion")
     return "Remembered."
 
 

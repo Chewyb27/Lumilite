@@ -1,12 +1,12 @@
 """Data for the mind map: the same shapes Lumi's server/process/mind_viz.py serves, so the vendored renderer draws
-her mind exactly as it draws Lumi's.
+the companion's mind exactly as it draws Lumi's.
 
   GET /api/mind/nodes   every memory as a star: {rev, nodes, links, groups, processes, process_links, services, traits}
-  GET /api/mind/graph   her mood and what she's doing now (cheap; polled every 5 s)
+  GET /api/mind/graph   the mood and what is happening now (cheap; polled every 5 s)
 
 Where a star sits is the meaning map (ported from Lumi's _meaning_map): every memory's text becomes a TF-IDF
 vector, each links to the few it is most like, a small 3D force layout turns the links into positions, and the
-distance from the core is how important it is to her. Tightly linked groups become named constellations. Uses
+distance from the core is how important it is. Tightly linked groups become named constellations. Uses
 numpy when it is installed; otherwise a pure-Python version of the same layout with a smaller step budget.
 """
 
@@ -29,26 +29,26 @@ CORE_SPHERE_MAX = 26
 RECALL_WEIGHT = 0.3
 _KIND_IMPORTANCE = {"memory": (0.9, 0.0), "self": (0.8, 0.05), "thought": (0.3, 0.25), "journal": (0.25, 0.25),
                     "kb": (0.3, 0.2)}
-_KIND_NAMES = {"kb": "Things she knows", "memory": "Standing memories", "journal": "Journal days",
+_KIND_NAMES = {"kb": "Things known", "memory": "Standing memories", "journal": "Journal days",
                "thought": "Thoughts"}
-_STOP = mind_store._STOP | {"user", "she", "her", "they", "them", "its", "also", "just", "like", "one", "file", "code"}
+_STOP = mind_store._STOP | {"user", "they", "them", "its", "also", "just", "like", "one", "file", "code"}
 _SELF_TITLE = re.compile(r"^(i\b|i'm\b|i've\b|my\b|me\b|how i\b|how my\b|what i\b|where i\b|who i\b|why i\b)", re.I)
 
-# Her processes -- Lumi-Nite's modules -- and who calls whom (the crystals inside the core sphere).
+# The processes -- Lumi-Nite's modules -- and who calls whom (the crystals inside the core sphere).
 PROCESSES = [
     ("server", "luminite/server.py", "the local API: the window, chat, settings"),
     ("agent", "luminite/agent.py", "a turn: recall, think, use tools, reply"),
-    ("llm", "luminite/llm.py", "her model client (NIM, OpenAI-compatible, Ollama, llama.cpp)"),
-    ("persona", "luminite/persona.py", "who she is: prompt, private thoughts, personality sheet"),
-    ("inner_state", "luminite/inner_state.py", "her mood and needs"),
+    ("llm", "luminite/llm.py", "the model client (NIM, OpenAI-compatible, Ollama, llama.cpp)"),
+    ("persona", "luminite/persona.py", "who the companion is: prompt, private thoughts, personality sheet"),
+    ("inner_state", "luminite/inner_state.py", "mood and needs"),
     ("mind_store", "luminite/mind_store.py", "memories, knowledge, journal, thoughts"),
-    ("tools", "luminite/tools.py", "her coding tools, locked to the workspace"),
+    ("tools", "luminite/tools.py", "coding tools, locked to the workspace"),
     ("approvals", "luminite/approvals.py", "the user's say over every tool call"),
     ("gitdrv", "luminite/gitdrv.py", "git, within the freedom level"),
-    ("hermes", "luminite/hermes.py", "the bridge to Hermes, when it is her engine"),
-    ("tts", "luminite/tts.py", "her voice"),
+    ("hermes", "luminite/hermes.py", "the bridge to Hermes, when it is the engine"),
+    ("tts", "luminite/tts.py", "the voice"),
     ("discord_bot", "luminite/discord_bot.py", "Discord, and the other Lumis"),
-    ("guard", "luminite/guard.py", "keeps secrets out of anything she sends out"),
+    ("guard", "luminite/guard.py", "keeps secrets out of anything sent out"),
     ("events", "luminite/events.py", "this map's live event feed"),
 ]
 PROCESS_LINKS = [("server", "agent"), ("agent", "llm"), ("agent", "persona"), ("agent", "mind_store"),
@@ -260,7 +260,7 @@ def _groups(S: list, links: list, bonded: set) -> tuple[list, list]:
             member[m] = len(groups)
         g = {"centre": centre, "count": len(members)}
         if sum(1 for m in members if m in bonded) * 2 > len(members):
-            g["name"] = "Herself"
+            g["name"] = "Self"
         groups.append(g)
     return groups, member
 
@@ -281,7 +281,7 @@ def _name_group(raw: list, members: list, texts: list) -> str:
 
 
 def _traits(limit: int) -> list:
-    """Short traits from her personality sheet, a fair share from each heading (Lumi's _personality_traits)."""
+    """Short traits from the personality sheet, a fair share from each heading (Lumi's _personality_traits)."""
     text = persona.load_sheet() or (settings.load().get("personality_seed") or "")
     sections, current = [], None
     for raw in text.splitlines():
@@ -324,12 +324,12 @@ def _services() -> list:
     p = s["provider"]
     where = "cloud" if p["kind"] in ("nim", "openai") else "PC"
     names = {"nim": "NVIDIA NIM", "openai": "OpenAI-compatible", "ollama": "Ollama", "llamacpp": "llama.cpp"}
-    out = [(names[p["kind"]], "Thinking models", where, "llm", f"her model: {p.get('model') or '(not set)'}")]
+    out = [(names[p["kind"]], "Thinking models", where, "llm", f"the model: {p.get('model') or '(not set)'}")]
     v = s["voice"]["engine"]
     if v == "chatterbox":
-        out.append(("Chatterbox", "Voice", "PC", "tts", "her local voice (Chatterbox, MIT)"))
+        out.append(("Chatterbox", "Voice", "PC", "tts", "the local voice (Chatterbox, MIT)"))
     elif v == "fish":
-        out.append(("Fish Audio", "Voice", "cloud", "tts", "her voice, from Fish Audio"))
+        out.append(("Fish Audio", "Voice", "cloud", "tts", "the voice, from Fish Audio"))
     if s["engine"] == "hermes":
         out.append(("Hermes", "Agent", "PC", "hermes", "Hermes Agent, doing the work"))
     out.append(("Discord", "Media & social", "cloud", "discord_bot", "Discord, and the other Lumis"))
@@ -376,7 +376,7 @@ def nodes() -> dict:
     out["rev"] = hashlib.sha1((rev + "|" + "|".join(t["id"] for t in traits) + "|"
                                + "|".join(s["name"] for s in services)).encode()).hexdigest()[:12]
     if not raw:
-        # the renderer only builds once there is a star: her core sphere of traits is enough of a mind to show
+        # the renderer only builds once there is a star: the core sphere of traits is enough of a mind to show
         out["nodes"] = [{"id": "self:name", "store": "kb", "label": settings.load()["name"],
                          "detail": "Nothing remembered yet -- this fills in as you work together.",
                          "importance": 0.6, "pos": [0.0, 1.6, 0.0], "grp": -1, "recalls": 0}]

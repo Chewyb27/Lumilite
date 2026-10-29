@@ -75,7 +75,7 @@ def test_handshake_persona_and_approved_action():
         assert methods[:3] == ["client.capabilities", "session.create", "prompt.submit"]
         assert gw.seen[0]["params"] == {"server_requests": True}
         assert "tok123" in gw.tokens[0]
-        assert "You are Lumi" in gw.seen[2]["params"]["text"]           # she speaks as herself
+        assert "You are Lumi" in gw.seen[2]["params"]["text"]           # the companion speaks as themselves
         asked = [e for e in out if isinstance(e, dict) and e.get("tool") == "hermes_action"]
         assert asked and asked[0]["dangerous"]                          # rm -rf: always asked, never "always"
         assert gw.answers[0]["result"] == {"choice": "once"}

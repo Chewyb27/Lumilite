@@ -28,6 +28,8 @@ PROVIDER_DEFAULTS = {
 
 DEFAULTS = {
     "name": "Lumi",
+    "pronouns": "they/them",                # the companion's pronouns: she/her, he/him, they/them, or anything else
+    "user": {"call_me": "", "pronouns": ""},  # what the companion calls the user, and the user's pronouns
     "setup_done": [],                       # stages the user has been through
     "provider": {"kind": "nim", **PROVIDER_DEFAULTS["nim"]},
     "openai_key_host": "",                  # the host the OpenAI-compatible key was saved for (llm.key_for)
@@ -39,7 +41,7 @@ DEFAULTS = {
     "always_allow": [],                     # exact "tool:pattern" keys the user said "always" to
     "workspace": "",
     "recent_workspaces": [],
-    "voice": {"engine": "none", "chatterbox_url": "http://127.0.0.1:8004", "reference": "",
+    "voice": {"engine": "none", "chatterbox_url": "http://127.0.0.1:8004", "reference": "", "design_prompt": "",
               "fish_reference_id": "", "fish_model": "s1", "autoplay": True, "fish_nc_ack": False},
     "avatar": {"file": "", "enabled": False},
     "palette": "lumi",
@@ -101,6 +103,12 @@ def _validate(s: dict) -> None:
     name = str(s.get("name") or "").strip()
     if not name or len(name) > 40:
         raise ValueError("name must be 1-40 characters")
+    if len(str(s.get("pronouns") or "")) > 40 or len(str(s["user"].get("pronouns") or "")) > 40:
+        raise ValueError("pronouns must be at most 40 characters")
+    if len(str(s["user"].get("call_me") or "")) > 60:
+        raise ValueError("what to call you must be at most 60 characters")
+    if len(str(s["voice"].get("design_prompt") or "")) > 600:
+        raise ValueError("the voice description must be at most 600 characters")
 
 
 def update(patch: dict) -> dict:

@@ -5,7 +5,7 @@
   branch  + create / switch branches, merge
   full    + push
 
-The level decides what she may do at all; the approval policy (approvals.py) still applies on top, and anything
+The level decides what the companion may do at all; the approval policy (approvals.py) still applies on top, and anything
 destructive (force push, hard reset, amend, deleting branches, history rewrites) is never offered as a tool and is
 always asked if it comes through run_command. Git runs as a plain subprocess of the system's git, in the workspace.
 """

@@ -28,7 +28,6 @@ from . import (APP_NAME, __version__, agent, approvals, components, discord_bot,
 
 TOKEN = pysecrets.token_urlsafe(32)
 MAX_AVATAR = 100 * 1024 * 1024
-MAX_VOICE = 20 * 1024 * 1024
 
 app = FastAPI(title=APP_NAME, docs_url=None, redoc_url=None, openapi_url=None)
 _allowed_hosts: set[str] = set()
@@ -361,10 +360,10 @@ def reflect():
 
 @app.post("/api/personality/preview")
 async def preview_personality(request: Request):
-    """Setup's personality stage: let her say hello in the personality being designed (no history, no tools)."""
+    """Setup's personality stage: let the companion say hello in the personality being designed (no history, no tools)."""
     b = await _json(request)
-    s = {**settings.load(), "personality_seed": str(b.get("seed") or "")[:1200], "name": str(b.get("name") or "Lumi")[:40]}
-    system = persona.BASE_PROMPT.format(name=s["name"]) + (
+    s = {**settings.load(), "personality_seed": str(b.get("seed") or "")[:1200]}
+    system = persona.BASE_PROMPT.format(name=s["name"]) + "\n\n" + persona.identity(s) + (
         "\n\nYour personality (stay consistent with it):\n" + s["personality_seed"] if s["personality_seed"] else "")
     try:
         out = llm.from_settings(s).stream([{"role": "system", "content": system},
@@ -421,17 +420,48 @@ def delete_avatar():
     return {"ok": True}
 
 
-@app.post("/api/voice/reference")
-async def upload_voice(request: Request, name: str = "voice.wav"):
-    _safe_name(name, (".wav", ".mp3", ".flac", ".ogg"))
-    data = await _read_capped(request, MAX_VOICE)
-    ext = Path(name).suffix.lower()
-    target = paths.sub("voices") / f"reference{ext}"
-    for old in paths.sub("voices").glob("reference.*"):
-        old.unlink(missing_ok=True)
-    target.write_bytes(data)
-    settings.update({"voice": {"reference": target.name}})
-    return {"ok": True, "reference": target.name}
+# ---- voice design: a written description -> one sample clip (voice_design.py) -> Chatterbox's reference
+SAMPLE_TEXT = ("Hi, it's {name}. I'm really looking forward to working on your code with you. "
+               "Let's see what we can build together today.")
+
+
+def _candidate() -> Path:
+    return paths.sub("voices") / "candidate.wav"
+
+
+@app.post("/api/voice/design")
+async def design_voice(request: Request):
+    prompt = " ".join(str((await _json(request)).get("prompt") or "").split())
+    if not 8 <= len(prompt) <= 600:
+        _bad("Describe the voice in a sentence or two (8-600 characters).")
+    s = settings.update({"voice": {"design_prompt": prompt}})
+    try:
+        components.design_voice(prompt, SAMPLE_TEXT.format(name=s["name"]), _candidate())
+    except RuntimeError as e:
+        _bad(str(e))
+    return {"design": components.status()["design"]}
+
+
+@app.get("/api/voice/design")
+def design_status():
+    return {"design": components.status()["design"], "candidate": _candidate().is_file(),
+            "reference": bool(tts.reference_path(settings.load()))}
+
+
+@app.get("/api/voice/candidate")
+def voice_candidate():
+    if not _candidate().is_file():
+        _bad("no designed voice yet", 404)
+    return FileResponse(_candidate(), media_type="audio/wav")
+
+
+@app.post("/api/voice/keep")
+def keep_voice():
+    """Use the designed sample as the voice from now on."""
+    if not _candidate().is_file():
+        _bad("Design a voice first.")
+    _candidate().replace(paths.sub("voices") / "reference.wav")
+    return {"settings": settings.update({"voice": {"reference": "reference.wav"}})}
 
 
 @app.post("/api/tts")

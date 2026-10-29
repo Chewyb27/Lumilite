@@ -1,14 +1,14 @@
-"""Her memory: plain JSON files under <data>/mind/, every one readable and editable by the user (Settings -> Mind).
+"""The companion's memory: plain JSON files under <data>/mind/, every one readable and editable by the user (Settings -> Mind).
 
-  memories.json    standing memories: short facts she keeps about the user and herself ({id, text, pinned, secret})
-  knowledge.json   her knowledge base: titled notes ({id, title, content, category, secret})
+  memories.json    standing memories: short facts the companion keeps about the user and themselves ({id, text, pinned, secret})
+  knowledge.json   the knowledge base: titled notes ({id, title, content, category, secret})
   journal.json     one recap per day, written by the reflection pass
-  thoughts.json    the private one-line thoughts before her replies (most recent THOUGHTS_KEEP)
+  thoughts.json    the private one-line thoughts before each reply (most recent THOUGHTS_KEEP)
   history.json     the conversation (most recent HISTORY_KEEP turns)
 
 Secret entries: the user can mark a memory or note secret. Its text then lives in the OS credential store
 (keystore "memory.<id>"), never on disk, never in Discord / cross-Lumi context (guard.py), and is scrubbed from
-anything she sends out. Locally she still knows it.
+anything sent out. Locally the companion still knows it.
 
 Mind-map node ids: "mem:<id>", "kb:<id>", "journal:<date>", "thought:<id>" -- recall events use the same ids.
 """
@@ -230,7 +230,7 @@ def clear_history() -> None:
 
 # ---------------------------------------------------------------- recall
 _STOP = set("""a an the and or but if then so to of in on at by for with from as is are was were be been being it its
-this that these those i you he she we they me my your our their them his her what which who whom how why when where
+this that these those i you he she we they me my your our their them him his her hers what which who whom how why when where
 do does did done have has had not no yes can could would should will just about into over than too very also there
 here some any all more most much many get got make made like want need know think really one two lot thing things
 please lumi okay ok hey hi""".split())
@@ -242,7 +242,7 @@ def _terms(text: str) -> set:
 
 def recall(query: str, limit: int = 6, include_secret: bool = True) -> list[dict]:
     """The memories and notes most related to query (word overlap, pinned memories always first). Emits one recall
-    event per store, so the map lights the stars she used."""
+    event per store, so the map lights the stars that were used."""
     q = _terms(query)
     out = []
     mems = memories()

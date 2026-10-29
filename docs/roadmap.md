@@ -16,10 +16,14 @@
 - [x] Memory and knowledge management UI; secret entries kept in the credential store
 - [x] Lumi's mind map (vendored renderer) fed by Lumi-shaped nodes/graph/events, meaning map with optional numpy
 - [x] Lumi's no-environment room: floor grid shader + 48-bar visualizer ring, thinking wave and ripples; VRM avatar
-      with breathing, blinking and lip sync from her voice
+      with breathing, blinking and lip sync from the voice
 - [x] Palettes: five presets + custom, driving the UI, room and mind map
-- [x] Staged setup (name & colours, avatar, voice, personality with a live hello, keys with a connection test)
-- [x] Voice: Chatterbox local server (installed on demand in its own venv) and Fish Audio (non-commercial gate)
+- [x] Staged setup (name, pronouns, what to call you & colours, avatar, voice, personality with a live hello, keys
+      with a connection test)
+- [x] Gender-neutral throughout: the companion's pronouns and the user's pronouns are chosen, never assumed; the UI
+      uses the companion's name instead of pronouns; Discord prompts never say who the user is
+- [x] Voice designed from a written description: Qwen3-TTS VoiceDesign renders one sample (own venv), Chatterbox
+      speaks every reply in it; Fish Audio as an opt-in (non-commercial gate)
 - [x] Discord bot with cross-Lumi chat, loop cap and the secret guard
 - [x] Optional components installer (no admin rights)
 - [x] PyInstaller build script (tests gate the build)
@@ -36,7 +40,8 @@
 
 - A real NIM / Ollama model through a full coding session.
 - A real Hermes install (protocol tested against a fake gateway built from Lumi's client).
-- Chatterbox install and synthesis (PyTorch download), Fish Audio with a real key.
+- Chatterbox and the voice designer: install, model downloads, a designed voice end to end (the design job and
+  endpoints are tested with the model faked). Fish Audio with a real key.
 - A VRM avatar on a real GPU; the packaged exe on a clean Windows machine.
 - Discord against a real server, and two Lumi-Nites talking.
 

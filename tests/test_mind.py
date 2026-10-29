@@ -96,3 +96,31 @@ def test_mind_map_layout_without_numpy(monkeypatch):
         mind_store.add_memory(f"memory about python testing number {i}")
     d = mindviz.nodes()
     assert len(d["nodes"]) == 5 and all(abs(c) < 10 for n in d["nodes"] for c in n["pos"])
+
+
+def test_identity_uses_chosen_pronouns_and_never_assumes():
+    s = {"name": "Kai", "pronouns": "he/him", "user": {"call_me": "Sam", "pronouns": "she/her"},
+         "git_level": "commit", "voice": {"engine": "none"}}
+    p = persona.system_prompt(s)
+    assert "Your pronouns are he/him" in p and "Call your user Sam" in p and "user's pronouns are she/her" in p
+    s["user"] = {"call_me": "", "pronouns": ""}
+    s["pronouns"] = ""
+    p = persona.system_prompt(s)
+    assert "Your pronouns are they/them" in p and "don't assume any" in p
+
+
+def test_discord_prompt_keeps_the_user_anonymous():
+    s = {"name": "Kai", "pronouns": "xe/xem", "user": {"call_me": "Sam", "pronouns": "she/her"},
+         "git_level": "commit", "voice": {"engine": "none"}}
+    p = persona.system_prompt(s, for_discord=True, with_tools=False)
+    assert "xe/xem" in p and "Sam" not in p and "she/her" not in p
+
+
+def test_sheet_prompt_is_written_with_the_companions_pronouns():
+    seen = []
+    s = {"name": "Kai", "pronouns": "he/him", "user": {"call_me": "Sam"}}
+    persona.evolve(s, [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hey"}],
+                   lambda prompt: seen.append(prompt) or "{}")
+    assert "pronouns: he/him" in seen[0] and "Sam: hi" in seen[0]
+    import re
+    assert not re.search(r"\b(she|her|herself)\b", persona.SHEET_PROMPT)

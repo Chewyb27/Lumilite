@@ -1,14 +1,16 @@
-"""Who she is: the system prompt, her private thoughts, and her personality sheet.
+"""Who the companion is: the system prompt, private thoughts, and the personality sheet.
 
 Kept as close to Lumi as the job allows:
-  * BASE_PROMPT is Lumi's own persona prompt (character_config.yaml presets.default), with her name made the
-    user's choice. Like Lumi, she has no assigned traits: the personality stage only gives a modest optional seed,
-    and the sheet then grows from what she actually says.
+  * BASE_PROMPT is Lumi's own persona prompt (character_config.yaml presets.default), with the name made the
+    user's choice. Like Lumi, the companion has no assigned traits: the personality stage only gives a modest
+    optional seed, and the sheet then grows from what the companion actually says.
+  * The companion can be any gender. The user picks the companion's pronouns, their own pronouns and what they want
+    to be called; the prompts state those instead of assuming anything.
   * THOUGHTS_ADDENDUM is Lumi's thoughts.PROMPT_ADDENDUM: one private sentence in <think>...</think> before every
     reply, captured, never spoken, shown dim under the reply and on the mind map.
   * SHEET_PROMPT is Lumi's PERSONALITY_SHEET_PROMPT (context_store.py), minus the other characters, plus a one-line
     journal entry. It also returns a mood read that inner_state blends in.
-What is new is the job: she works in a repository with tools, under the user's approvals and git level.
+What is new is the job: the companion works in a repository with tools, under the user's approvals and git level.
 """
 
 from __future__ import annotations
@@ -55,25 +57,27 @@ THOUGHTS_ADDENDUM = (
 )
 
 SHEET_PROMPT = (
-    "You keep the personality sheet for {name}, an AI character, so she stays herself across conversations. Record "
-    "only what she has actually shown in what she said, and only in concrete terms a friend would remember:\n"
-    "Opinions & stances: named positions she has taken (on code, tools, ideas, plans), with a few words of why.\n"
-    "Picks: specific named favourites she has committed to (a language, a library, a game, a song...).\n"
-    "Can't stand: specific things that annoy her.\n"
-    "Running bits: jokes, nicknames, recurring complaints or callbacks she keeps coming back to.\n"
-    "With people: how she actually treats her user (teases, argues with, defers to...), with a concrete example.\n"
-    "Wants: things she has said she wants or is working towards.\n\n"
-    "Rules: short bullet lines under those headings. Keep everything that's already there unless she clearly "
+    "You keep the personality sheet for {name}, an AI character (pronouns: {pronouns}), so {name} stays the same "
+    "character across conversations. Record only what {name} has actually shown in what {name} said, and only in "
+    "concrete terms a friend would remember:\n"
+    "Opinions & stances: named positions {name} has taken (on code, tools, ideas, plans), with a few words of why.\n"
+    "Picks: specific named favourites {name} has committed to (a language, a library, a game, a song...).\n"
+    "Can't stand: specific things that annoy {name}.\n"
+    "Running bits: jokes, nicknames, recurring complaints or callbacks {name} keeps coming back to.\n"
+    "With people: how {name} actually treats the user (teases, argues with, defers to...), with a concrete example.\n"
+    "Wants: things {name} has said they want or are working towards.\n\n"
+    "Rules: short bullet lines under those headings, written about {name} with {name}'s own pronouns. Keep everything "
+    "that's already there unless {name} clearly "
     "contradicted it (then replace it and note the change). Never add moods, aesthetics, sensory imagery, generic "
-    "virtues (warm, curious, friendly), descriptions of her speaking style or restatements of how she's supposed to "
+    "virtues (warm, curious, friendly), descriptions of {name}'s speaking style or restatements of how {name} is supposed to "
     "behave -- only things with a specific subject. Skip anything the user said, and anything that only appeared "
     "once in passing. If nothing new and concrete showed up, return the sheet unchanged. Under {limit} characters "
     "total.\n\n"
     "Current sheet:\n{current}\n\nNew messages:\n{transcript}\n\n"
     'Respond with ONLY JSON: {{"personality": "the full updated sheet", '
-    '"journal": "one or two plain sentences, in her voice, on what happened in these messages", '
+    '"journal": "one or two plain sentences, in {name}\'s own voice, on what happened in these messages", '
     '"mood": {{"valence": -1..1 (sad..happy), "activation": 0..1 (calm..wired), "energy": 0..1 (drained..fresh), '
-    '"social": 0..1 (how met her need for company is), "curiosity": 0..1, "creative": 0..1}}}} -- '
+    '"social": 0..1 (how met the need for company is), "curiosity": 0..1, "creative": 0..1}}}} -- '
     '"mood" is how this exchange left {name} feeling, judged only from what was actually said in it. '
     'Omit "mood" entirely when the exchange is too thin to judge.'
 )
@@ -110,7 +114,7 @@ def undo_sheet() -> str:
 
 
 def reset_sheet(seed: str) -> str:
-    """Back to what setup gave her: the user's seed (or nothing -- she grows her own)."""
+    """Back to what setup gave: the user's seed (or nothing -- the companion grows their own)."""
     save_sheet(seed or "", keep_undo=True)
     return load_sheet()
 
@@ -174,9 +178,9 @@ class ThoughtStream:
 # ---------------------------------------------------------------- the system prompt
 def system_prompt(settings: dict, workspace: str = "", recalled: list | None = None, for_discord: bool = False,
                   with_tools: bool = True) -> str:
-    """Her whole system prompt for one turn. for_discord: nothing secret, no workspace."""
+    """The whole system prompt for one turn. for_discord: nothing secret, no workspace, nothing about who the user is."""
     name = settings.get("name") or "Lumi"
-    parts = [BASE_PROMPT.format(name=name)]
+    parts = [BASE_PROMPT.format(name=name), identity(settings, for_discord)]
     if with_tools and not for_discord:
         parts.append(WORK_PROMPT.format(git_level=_git_level_words(settings.get("git_level", "commit"))))
     if workspace and not for_discord:
@@ -207,6 +211,26 @@ def system_prompt(settings: dict, workspace: str = "", recalled: list | None = N
     return prompt
 
 
+def pronouns(settings: dict) -> str:
+    return str(settings.get("pronouns") or "").strip() or "they/them"
+
+
+def identity(settings: dict, for_discord: bool = False) -> str:
+    """Who is who: the companion's pronouns, and (never on Discord) what to call the user and the user's pronouns.
+    Nothing is assumed: an unset user pronoun means "don't guess"."""
+    lines = [f"[WHO IS WHO]\nYour pronouns are {pronouns(settings)}; when anyone refers to you, those are right."]
+    user = settings.get("user") or {}
+    if for_discord:
+        lines.append("Keep who your user is to yourself here: no name, no details.")
+        return "\n".join(lines)
+    call_me = str(user.get("call_me") or "").strip()
+    their = str(user.get("pronouns") or "").strip()
+    lines.append(f"Call your user {call_me}." if call_me else "Your user hasn't said what to be called; no nickname.")
+    lines.append(f"Your user's pronouns are {their}." if their
+                 else "Your user hasn't shared pronouns: don't assume any -- use their name or they/them.")
+    return "\n".join(lines)
+
+
 def _git_level_words(level: str) -> str:
     return {"none": "none -- you may look (status, diff, log) but not commit",
             "commit": "commit -- you may stage and commit, not branch or push",
@@ -223,13 +247,14 @@ def evolve(settings: dict, recent: list[dict], call_json) -> dict:
     if not current:
         seed = (settings.get("personality_seed") or "").strip()
         current = "(not written yet" + (" -- seed from this description:)\n" + seed if seed else ")")
-    transcript = "\n".join(f"{'user' if m['role'] == 'user' else name}: {str(m.get('content', ''))[:300]}"
+    user = str((settings.get("user") or {}).get("call_me") or "").strip() or "user"
+    transcript = "\n".join(f"{user if m['role'] == 'user' else name}: {str(m.get('content', ''))[:300]}"
                            for m in recent[-20:] if m.get("role") in ("user", "assistant") and m.get("content"))
     if not transcript:
         return {}
     try:
-        raw = call_json(SHEET_PROMPT.format(name=name, limit=PERSONALITY_MAX_CHARS - 200, current=current,
-                                            transcript=transcript))
+        raw = call_json(SHEET_PROMPT.format(name=name, pronouns=pronouns(settings), limit=PERSONALITY_MAX_CHARS - 200,
+                                            current=current, transcript=transcript))
         start, end = raw.find("{"), raw.rfind("}")
         parsed = json.loads(raw[start:end + 1])
     except Exception as e:   # noqa: BLE001

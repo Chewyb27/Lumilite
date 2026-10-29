@@ -1,8 +1,9 @@
-"""Her voice. Optional: text-only is a first-class mode and nothing else depends on this.
+"""The companion's voice. Optional: text-only is a first-class mode and nothing else depends on this.
 
   chatterbox  (default when voice is on) Resemble AI's Chatterbox -- MIT code AND weights. Runs as a local server
               (chatterbox_server.py) in its own venv that the user installs from Settings -> Voice; it pulls
-              PyTorch, so it never ships in the app. Clones the reference clip the user designed at setup.
+              PyTorch, so it never ships in the app. Clones the sample clip designed from the user's written
+              description (voice_design.py); the user never records or uploads anyone's voice.
   fish        Fish Audio's cloud API, user-opted. Their weights are CC-BY-NC-SA (non-commercial); the UI says so at
               the point of choice and needs an explicit acknowledgement before it is used.
 """
@@ -51,10 +52,10 @@ def synthesize(text: str, s: dict | None = None) -> tuple[bytes, str]:
 
 
 def _chatterbox(text, v, ref) -> tuple[bytes, str]:
+    if not ref:
+        raise TTSError("Design a voice first (Settings -> Voice): describe it, listen, keep it.")
     url = (v.get("chatterbox_url") or "").rstrip("/")
-    body = {"text": text, "temperature": 0.85}
-    if ref:
-        body["reference_b64"] = base64.b64encode(ref.read_bytes()).decode()
+    body = {"text": text, "temperature": 0.85, "reference_b64": base64.b64encode(ref.read_bytes()).decode()}
     try:
         r = httpx.post(f"{url}/tts", json=body, timeout=120)
     except httpx.HTTPError:

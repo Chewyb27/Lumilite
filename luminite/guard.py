@@ -1,9 +1,9 @@
-"""Keeps secrets out of anything she sends to other people (Discord, other Lumis).
+"""Keeps secrets out of anything the companion sends to other people (Discord, other Lumis).
 
 Two layers:
   1. exclusion -- secret memories/notes never enter a Discord prompt at all (persona.system_prompt(for_discord=True),
      mind_store.recall(include_secret=False)), and Discord turns get no tools, no workspace and no history from the
-     private chat. She can't leak what she was never shown.
+     private chat. Nothing can leak that was never shown.
   2. outbound check -- every message is checked before it leaves: stored API keys/tokens, anything that looks like a
      credential, and secret memories (verbatim, or a run of their words). A hit is redacted; if anything about the
      check fails, the message is blocked rather than sent (fail safe).

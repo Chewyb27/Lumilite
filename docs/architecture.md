@@ -27,7 +27,7 @@ Lumi-Nite.exe
 ## A turn
 
 `agent.run_turn`: the message arrives (`hear` event) -> mood nudge -> `mind_store.recall` pulls related memories (a
-`recall` event lights those stars) -> `persona.system_prompt` builds Lumi's persona + work rules + what she knows +
+`recall` event lights those stars) -> `persona.system_prompt` builds Lumi's persona + who is who (pronouns, what to call the user) + work rules + what is known +
 mood line + the private-thought instruction -> the engine runs:
 
 - **builtin**: stream from the model with tool schemas; a `ThoughtStream` strips the leading `<think>` block live so
@@ -35,11 +35,11 @@ mood line + the private-thought instruction -> the engine runs:
   `approvals.manager.check` (may block on the user) -> run. Up to 24 tool rounds.
 - **hermes**: connect (token scrape or password login + ws-ticket), wait for `gateway.ready`, send
   `client.capabilities {server_requests: true}`, `session.create`, optional `config.set model`, `prompt.submit`
-  with her persona as a preamble. Hermes' `srq-approval` requests go through the same approval manager; `sudo`,
+  with the persona as a preamble. Hermes' `srq-approval` requests go through the same approval manager; `sudo`,
   `secret`, `vault.*` and `connection` requests are refused.
 
 Then the thought is stored (and shown dim under the reply), the reply saved, and every N turns a background
-reflection (`persona.evolve`, Lumi's sheet prompt) rewrites her personality sheet (guarded against shrinking a real
+reflection (`persona.evolve`, Lumi's sheet prompt) rewrites the personality sheet (guarded against shrinking a real
 sheet), writes a journal line and blends a mood read into `inner_state`.
 
 The UI receives the turn as server-sent events: `text`, `thought`, `tool`, `approval`, `done`, `error`.
@@ -51,8 +51,8 @@ a guard for a brand-new companion). It is fed exactly as in Lumi:
 
 - `/api/mind/nodes` (every 15 s, and after each turn): memories, knowledge, journal days and thoughts as stars;
   positions from Lumi's meaning map (TF-IDF similarity -> links -> 3D force layout, distance = importance);
-  constellations named by their shared words (Lumi uses a model call; Lumi-Nite names them for free); her traits from
-  the personality sheet on the core sphere; her modules as process crystals; her services (model, voice, Hermes,
+  constellations named by their shared words (Lumi uses a model call; Lumi-Nite names them for free); traits from
+  the personality sheet on the core sphere; the app's modules as process crystals; the services (model, voice, Hermes,
   Discord) around them.
 - `/api/mind/graph` (every 5 s): mood (core colour), and the mood line.
 - `/api/mind/events` (every 1 s): `hear`, `recall`, `form`, `thought`, `tool`, `stream`, `speak`, `svc` (every

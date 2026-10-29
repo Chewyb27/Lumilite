@@ -50,7 +50,7 @@ export async function openSetup(startAt = 0) {
     await afterSettingsChange();
     if (closing || to >= STAGES.length) {
       if (!st.setup_complete) {
-        toast("She needs a name and a working brain (the Keys stage) before you can start.");
+        toast("Your Lumi needs a name and a working brain (the Keys stage) before you can start.");
         i = st.settings.setup_done.includes("name") ? STAGES.length - 1 : 0;
         return show();
       }

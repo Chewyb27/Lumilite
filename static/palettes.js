@@ -1,4 +1,4 @@
-// Palettes: one set of colours drives the whole UI (CSS variables), her room (grid + visualizer) and her mind map.
+// Palettes: one set of colours drives the whole UI (CSS variables), the room (grid + visualizer) and the mind map.
 // "Lumi" is Lumi's own colours, exactly -- the mind map gets no overrides at all for it.
 
 export const PRESETS = {
@@ -43,7 +43,7 @@ export function roomColors(p) {
   return { bg: p.bg, idle: mix(p.bg, p.text, 0.28), thinking: p.accent, ripple: p.warm, done: p.ok };
 }
 
-// The mind map's PALETTE overrides (see mind_map.js). None for Lumi: her map stays exactly hers.
+// The mind map's PALETTE overrides (see mind_map.js). None for the Lumi palette: the map keeps Lumi's own colours exactly.
 export function mindPalette(p) {
   if (p.id === "lumi") return {};
   const a = p.accent, b = p.accent2, w = "#ffffff";

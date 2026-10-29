@@ -1,4 +1,4 @@
-"""The Hermes engine: Hermes Agent (NousResearch, MIT) drives the work; she stays herself and the user's approvals
+"""The Hermes engine: Hermes Agent (NousResearch, MIT) drives the work; the companion stays themselves and the user's approvals
 stay in charge.
 
 Same TUI-gateway protocol Lumi's own bridge uses (server/process/hermes_ws_bridge.py + hermes_tui_gateway_client.js):
@@ -10,10 +10,10 @@ Same TUI-gateway protocol Lumi's own bridge uses (server/process/hermes_ws_bridg
                tool.complete / message.complete / status / error
   srq-approval routed through OUR approval manager (the user's policies and danger rules apply); Hermes is only ever
                told "once" or "never" -- "always" is remembered on our side, scoped, never handed to Hermes
-  srq-sudo / secret / vault.* / connection / anything else: refused. She never hands credentials to an agent.
-  srq-clarify: answered empty (she asks the user herself in her reply).
+  srq-sudo / secret / vault.* / connection / anything else: refused. Credentials are never handed to an agent.
+  srq-clarify: answered empty (the companion asks the user directly in the reply).
 
-Her personality goes in as a preamble on the session's first prompt, so the agent speaks as her.
+The companion's personality goes in as a preamble on the session's first prompt, so the agent speaks as them.
 We integrate Hermes; we never bundle or redistribute it.
 """
 
@@ -223,7 +223,7 @@ def run(text: str, s: dict, recalled: list, emit, cancel: threading.Event):
             except HermesError:
                 pass
         preamble = persona.system_prompt(s, s.get("workspace") or "", recalled, with_tools=False)
-        prompt = (f"[WHO YOU ARE -- speak as her throughout]\n{preamble}\n\n"
+        prompt = (f"[WHO YOU ARE -- speak as this character throughout]\n{preamble}\n\n"
                   f"[WORKSPACE] {s.get('workspace') or '(none)'}\n\n[YOUR USER SAYS]\n{text}")
         events.emit("agent", type="prompt")
         gw.rpc("prompt.submit", {"session_id": state["session"], "text": prompt})

@@ -1,4 +1,4 @@
-"""Start Lumi-Nite: the local API on a random loopback port, then her native window (pywebview -> WebView2).
+"""Start Lumi-Nite: the local API on a random loopback port, then the native window (pywebview -> WebView2).
 
     python -m luminite.main            the app
     python -m luminite.main --serve    API + UI only, URL printed (development in a normal browser)

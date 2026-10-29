@@ -1,40 +1,41 @@
-// Lumi's mind as constellations around her core -- vendored from Lumi (server/static/mind_map.js), Chewyb27's
-// own renderer, so Lumi-Nite's mind map works the same as hers. Lumi-Nite changes, kept small and marked "Lumi-Nite":
+// A mind as constellations around its core -- vendored from Lumi (server/static/mind_map.js), Chewyb27's
+// own renderer, so Lumi-Nite's mind map works the same as Lumi's. Lumi-Nite changes, kept small and marked "Lumi-Nite":
 //   * procsFor names Lumi-Nite's modules instead of Lumi's
 //   * opts.palette is merged over PALETTE (and opts.palette.bg over BG), so the user's palette colours the map
 //   * the legend lists only the kinds of star Lumi-Nite has
 //   * destroy() stops the frame loop and frees the renderer (the palette can change live)
 //   * coreSphere copes with fewer than two points (a brand-new companion)
+//   * neutral wording throughout (the companion can be any gender); the self-knowledge constellation is "Self"
 //
 // Everything on it means something:
-//   the core      the present moment: colour = her mood, brightness = her energy,
-//                 breathing = how busy she is right now
+//   the core      the present moment: colour = the mood, brightness = the energy,
+//                 breathing = how busy the companion is right now
 //   position      what a memory is about: alike memories sit together, so each
 //                 constellation is a real topic (named by what it's about: mind_viz._named_groups)
-//   distance      how important it is to her: standing memories, herself and the
-//                 people she cares about at the heart; what she recalls often drifts
+//   distance      how important it is to the companion: standing memories, the self-knowledge and the
+//                 people the companion cares about at the heart; what the companion recalls often drifts
 //                 inward over time; songs and videos watched together at the edge
 //   size, glow    importance too
 //   lines         each memory to the ones it is most like
-//   bright stars  memories she is recalling right now
-//   pale links    associations: memories she recalled together (remembered per screen)
-//   outer ring    the services she talks to; calls travel out (blue) and answers
+//   bright stars  memories the companion is recalling right now
+//   pale links    associations: memories the companion recalled together (remembered per screen)
+//   outer ring    the services the companion talks to; calls travel out (blue) and answers
 //                 come back (amber). Faint ones are just health checks.
-//   grey cloud    idle attention: when she acts, the core beams to one of these
+//   grey cloud    idle attention: when the companion acts, the core beams to one of these
 //                 stars and it flies to the job; a new one fades in a few seconds later
-//   ripples       her voice going out (pink); sound or a message coming in (cyan)
-//   core sphere   her standing memories and personality traits on a slowly turning geodesic
+//   ripples       the voice going out (pink); sound or a message coming in (cyan)
+//   core sphere   the standing memories and personality traits on a slowly turning geodesic
 //                 sphere around the core (it follows the personality sheet as it changes); it
-//                 breathes with her core and swells when one of them is used. Her self-knowledge
+//                 breathes with the core and swells when one of them is used. The self-knowledge
 //                 sits just outside it
-//   crystals      inside it, her main processes (the files that do the work), sized by how
+//   crystals      inside it, the main processes (the files that do the work), sized by how
 //                 many others call them and linked by who calls whom in the code; outside it,
-//                 the services she uses, in constellations by job facing the processes that use
+//                 the services the companion uses, in constellations by job facing the processes that use
 //                 them and coloured by where they run (cloud / PC / laptop / Pi). A live event
 //                 lights what did the work. The Aa button hides or shows all the names.
 //
 // createMindMap(host, { threeUrl, mode: "card" | "overlay", onClose, onMeta, voiceLevel })
-//   voiceLevel  optional () => 0..1, her voice's loudness this frame (Lumi's UI passes its lip sync level)
+//   voiceLevel  optional () => 0..1, the voice's loudness this frame (Lumi's UI passes its lip sync level)
 //   onSplit     optional: adds a split-screen button to the overlay's controls and calls this when it's pressed
 //   card     a card on a page; click/tap it for full screen with an orbit camera
 //   overlay  already full screen inside host; the close button calls onClose
@@ -45,11 +46,11 @@
 const BG = 0x080b10;
 
 // ---------------------------------------------------------------- palette
-// Each colour means one kind of thing. Her own colours -- blues, a little teal, white -- carry what is closest to
-// her; what is further from her (songs, videos, people) is allowed to wander off them. kb: knowledge stars take a
+// Each colour means one kind of thing. Lumi's own colours -- blues, a little teal, white -- carry what is closest to
+// the companion; what is further from the companion (songs, videos, people) is allowed to wander off them. kb: knowledge stars take a
 // hue per constellation from [centre, range, saturation, lightness].
-// Her own colours: silver-white with sky-blue ends (her hair), teal, deep blue. The sphere of standing memories and
-// traits is white like its lattice, her self-knowledge bright sky blue just outside it, her processes teal inside
+// Lumi's own colours: silver-white with sky-blue ends (Lumi's hair), teal, deep blue. The sphere of standing memories and
+// traits is white like its lattice, the self-knowledge bright sky blue just outside it, the processes teal inside
 // it, everything else sky blue and blue, deepening to dark blue out at the edge (people stay gold).
 const PALETTE = {
   store: { memory: 0xffffff, journal: 0x8fb4ff, thought: 0xbfeaff, idea: 0x5fe3cf, conversation: 0x3ea8ff,
@@ -58,7 +59,7 @@ const PALETTE = {
   where: { cloud: 0x9fd4ff, PC: 0xb39bff, laptop: 0xffc47a, Pi: 0x6fe8b0 },
   label: "rgba(176,224,255,.82)",
 };
-const OUT_COLOR = 0x6fc8ff;      // leaving her
+const OUT_COLOR = 0x6fc8ff;      // leaving the companion
 const IN_COLOR = 0xffb86b;       // coming back / arriving
 const IDLE_COLOR = 0xc8ccd4;     // the idle cloud: light grey
 const CAT_COLOR = {
@@ -80,36 +81,36 @@ const POOL_INNER = 0.45;
 // Idle stars nearer the camera than the centre fade out: gone this far in front of it, whole again this close.
 const POOL_NEAR_HIDE = [2.6, 1.1];
 const POOL_GLOW = 0.46, POOL_SIZE = 0.034;
-// While she thinks (a model call is open) or talks, the cloud brightens and breathes deeper.
+// While the companion thinks (a model call is open) or talks, the cloud brightens and breathes deeper.
 const POOL_BUSY_GLOW = 0.9, POOL_BUSY_BREATH = 2.2;   // extra brightness / breathing depth at full stir
 const RESPAWN_S = [3, 6], FADE_IN_S = 1.8;
 const BEAM_S = 0.5, BEAM_LEAD_S = 0.22;               // the core's command beam, and when the star sets off
 
 // ---------------------------------------------------------------- the pipeline
-// When the server sends `processes` (mind_viz.pipeline): her standing memories and personality traits sit on a
+// When the server sends `processes` (mind_viz.pipeline): the standing memories and personality traits sit on a
 // geodesic sphere around the core -- as many points as there are of them, joined to their nearest neighbours -- and
-// her main processes (the files that do the work) float inside it as small turning crystals, linked by who calls
+// the main processes (the files that do the work) float inside it as small turning crystals, linked by who calls
 // whom in the code. A live event lights the process that did it and runs a pulse in along the link from whoever
 // was just active and calls it, so a chat reads: app -> llm_scr -> context_store / knowledge_base -> tts.
 const CORE_SPHERE_R = 0.9, PROC_R = 0.62;
 const CORE_SPHERE_SPIN = 0.05;   // radians a second: the sphere of memories and traits turns slowly (about 2 min a turn)
-// The sphere breathes with her core (same rhythm), and swells once when a standing memory or trait is in play.
+// The sphere breathes with the core (same rhythm), and swells once when a standing memory or trait is in play.
 const SHELL_BREATH = 0.022, SHELL_PULSE = 0.1;
-// While she talks (or sings) the sphere and the core follow her voice's loudness, like her lip sync: how much bigger at
+// While the companion talks (or sings) the sphere and the core follow the voice's loudness, like the lip sync: how much bigger at
 // full voice, and how fast they follow it up and settle back (seconds). Talking takes the sphere over from its breathing
 // and pulses (TALK_IN_S / TALK_OUT_S to hand over and back); speech rarely gets past ~0.5, so the level is lifted
 // (VOICE_GAIN) before it's used. The idle cloud breathes deeper with it (in and out) and brightens too.
 const SHELL_VOICE = 0.16, VOICE_ATTACK_S = 0.035, VOICE_RELEASE_S = 0.12, VOICE_GAIN = 1.8;
 const TALK_IN_S = 0.15, TALK_OUT_S = 0.7, TALK_HOLD_S = 0.35;
 const POOL_VOICE_DEPTH = 2.6, POOL_VOICE_GLOW = 1.1;
-// Its pattern also runs faster while she talks: up to this many times its resting speed (eased, so it never jumps).
+// Its pattern also runs faster while the companion talks: up to this many times its resting speed (eased, so it never jumps).
 const POOL_VOICE_SPEED = 3.5;
-// How warm a process stays while her room activity uses it (0..1 heat; a live event lights it to 1).
+// How warm a process stays while the room activity uses it (0..1 heat; a live event lights it to 1).
 const ACTIVITY_WARM = 0.28;
-const STREAM_COLOR = 0xbfeaff;   // her reply streaming in from the model   // below the 0.3 that brings a process's name forward, so names don't flicker
-// A faint glow in her colours filling the sphere: resting opacity, extra when it pulses, size (x its radius), colour.
+const STREAM_COLOR = 0xbfeaff;   // the reply streaming in from the model   // below the 0.3 that brings a process's name forward, so names don't flicker
+// A faint glow in the colours filling the sphere: resting opacity, extra when it pulses, size (x its radius), colour.
 const CORE_FILL = [0.2, 0.1, 2.25, 0x9fd6ff];
-// The people she knows each wear a soft glow of their own: opacity at rest, extra while recalled, size (x importance).
+// The people the companion knows each wear a soft glow of their own: opacity at rest, extra while recalled, size (x importance).
 const PERSON_GLOW = [0.24, 0.4, 0.7];
 // Its lattice is drawn as thin tubes (WebGL lines are always one pixel), so it can be thicker than the other lines.
 const LATTICE_R = 0.006, LATTICE_GLOW = 0.42;
@@ -123,14 +124,14 @@ const DEPTH_FADE = 3.6;
 const FADE_GLSL = `
   uniform vec2 uFade;   // where the fade starts (the centre's distance from the camera) and where it is complete
   float depthFade(float depth) { return 1.0 - clamp((depth - uFade.x) / (uFade.y - uFade.x), 0.0, 1.0); }`;
-// Her self-knowledge ("Herself") sits just outside the sphere, keeping its own shape.
+// The self-knowledge ("Self") sits just outside the sphere, keeping its own shape.
 const SELF_FROM_R = CORE_SPHERE_R * (1 + SHELL_PULSE + 3 * SHELL_BREATH) + 0.06, SELF_SPREAD = 0.55;   // clear of the sphere at its fullest swell
-// The services around her (mind_viz.SERVICES): constellations of crystals -- icosahedra, unlike the processes'
+// The services around the companion (mind_viz.SERVICES): constellations of crystals -- icosahedra, unlike the processes'
 // octahedra -- coloured by where they run. Each constellation sits just outside the sphere, facing the processes it
 // serves; every crystal is joined to the constellation's centre, and one line runs from the centre to each process.
 const SVC_R = CORE_SPHERE_R + 0.95;
 const SVC_HALO = [0.09, 0.22, 0.55];   // the glow at a constellation's centre: resting opacity, extra while in use, size
-// Lumi-Nite: her modules (luminite/*.py), as mindviz.PROCESSES names them.
+// Lumi-Nite: the modules (luminite/*.py), as mindviz.PROCESSES names them.
 function procsFor(e) {
   switch (e.kind) {
     case "svc":
@@ -171,7 +172,7 @@ function esc(value) {
 
 // The idle cloud's breathing: a smooth noise over the sphere, the same in the shader and here. The patches are a
 // few tens of degrees across, so neighbouring stars rise and fall together while the rest of the sphere does
-// something else. depth is 1 at rest and grows while she is thinking or talking.
+// something else. depth is 1 at rest and grows while the companion is thinking or talking.
 const POOL_BREATH = 0.085;
 const BREATH_DETAIL = 1.65;   // how fine the patches are (higher = smaller patches, more variety between neighbours)
 const BF = [4.6, 6.4, 8.9].map((f) => f * BREATH_DETAIL);
@@ -191,9 +192,9 @@ const BREATH_GLSL = `
 
 // Every memory star drifts a little: a smooth 3D vector field over space whose features are about one
 // constellation across (STAR_DRIFT_SCALE per unit), so stars near each other move together while the next
-// region over moves differently. amp grows a little while she thinks or talks.
+// region over moves differently. amp grows a little while the companion thinks or talks.
 const STAR_DRIFT = 0.018, STAR_DRIFT_SCALE = 2.0;   // stars 0.1 apart move nearly as one; 0.4 apart, quite differently
-// Near the core (what matters most to her) stars hold almost still; the drift builds up toward the edge.
+// Near the core (what matters most to the companion) stars hold almost still; the drift builds up toward the edge.
 const DRIFT_NEAR = 0.15, DRIFT_FROM_R = 0.4, DRIFT_FULL_R = 2.6;
 function driftAt(x, y, z, t, amp, out, k) {
   const f = STAR_DRIFT_SCALE;
@@ -261,7 +262,7 @@ function starMaterial(THREE) {
 const HALO_SIZE = 6, HALO_GLOW = 0.075, HALO_MAX_STAR = 0.09;
 // New memories wear a brighter, slightly wider aura: up to (1 + NEW_AURA) on the day they formed, fading over days.
 const NEW_AURA = 2.2, NEW_AURA_DAYS = 2.5;
-// Memories she has recalled often glow brighter: full extra at RECALL_BRIGHT_AT recalls (log scale).
+// Memories the companion has recalled often glow brighter: full extra at RECALL_BRIGHT_AT recalls (log scale).
 const RECALL_GLOW = 0.55, RECALL_BRIGHT_AT = 25;
 function haloMaterial(THREE) {
   return new THREE.ShaderMaterial({
@@ -306,7 +307,7 @@ function poolMaterial(THREE) {
         vColor = uColor;
         vGlow = aGlow * (0.75 + 0.25 * sin(dot(d, vec3(2.3, -1.7, 1.1)) * 3.0 + uTime * 0.4))
               * (1.0 + ${POOL_BUSY_GLOW.toFixed(2)} * uStir) * (1.0 + ${POOL_VOICE_GLOW.toFixed(2)} * uVoice);
-        // her voice deepens its breathing, in and out alike, syllable by syllable
+        // the voice deepens its breathing, in and out alike, syllable by syllable
         float depth = 1.0 + ${POOL_BUSY_BREATH.toFixed(2)} * uStir + ${POOL_VOICE_DEPTH.toFixed(2)} * uVoice;
         vec4 mv = modelViewMatrix * vec4(d * aRad * breathAt(d, uTime, depth), 1.0);
         // and the ones between the camera and the centre go: they'd only sit over everything else
@@ -344,7 +345,7 @@ function describe(e) {
     case "hear": return ["in", e.source === "speech" ? (e.phase === "start" ? "👂 hearing speech" : null)
       : `👂 ${e.source === "discord" ? "Discord message" : "chat message"} arrived`];
     case "agent":
-      if (e.type === "prompt") return ["out", "⇢ handed a task to her agent"];
+      if (e.type === "prompt") return ["out", "⇢ handed a task to the agent"];
       if (e.type === "tool.start") return ["in", `⚙ agent · ${e.name}`];
       if (e.type === "message.complete") return ["in", "⇠ agent replied"];
       return null;
@@ -354,14 +355,14 @@ function describe(e) {
 
 // ---------------------------------------------------------------- layout
 // Position is the meaning map from Lumi's server (mind_viz._meaning_map): a 3D
-// layout of how alike her memories are -- alike memories form a constellation (named
+// layout of how alike the memories are -- alike memories form a constellation (named
 // after its most central memory) -- where the distance from the core in the middle
-// is how important a memory is to her (mind_viz._importance).
+// is how important a memory is to the companion (mind_viz._importance).
 const LABEL_CHARS = 34;
 
 function norm3(a) { const l = Math.hypot(...a) || 1; return a.map((x) => x / l); }
 
-// How important a memory is to her (the server's importance score; older servers: a rough guess).
+// How important a memory is to the companion (the server's importance score; older servers: a rough guess).
 function presence(n) {
   if (n.importance !== undefined) return clamp01(n.importance);
   if (n.store === "memory") return 1;
@@ -440,7 +441,7 @@ const CSS = `
 .lb-state .lb-room { font-size: 9px; color: #9fb2c8; }
 .lb-state .lb-detail { font-size: 8.4px; color: #7f91a8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 @keyframes lb-beat { 50% { opacity: .45; } }
-/* narrow (a split screen, a phone): no legend; her state goes top left so it doesn't sit on the feed */
+/* narrow (a split screen, a phone): no legend; the state goes top left so it doesn't sit on the feed */
 .lumi-brain.full { container-type: size; }
 @container (max-width: 620px) {
   .lumi-brain.full .lb-legend { display: none; }
@@ -488,8 +489,8 @@ function legendKey(pal) {
   const s = pal.store;
   const item = (c, text) => `<span><i style="--c:${c}"></i>${text}</span>`;
   return [
-    item("#fff1c9", "core: now · colour is her mood, breathing is how busy she is"),
-    item(hex(s.memory), "standing memories"), item(hex(pal.trait), "personality traits"), item(hex(pal.self), "herself"),
+    item("#fff1c9", "core: now · colour is the mood, breathing is how busy the companion is"),
+    item(hex(s.memory), "standing memories"), item(hex(pal.trait), "personality traits"), item(hex(pal.self), "self-knowledge"),
     item(hex(pal.proc), "processes (files), lit when working"), item(kb, "knowledge"),
     item(hex(s.journal), "journal days"), item(hex(s.thought), "thoughts"), item("#c8ccd4", "idle attention"),
     `<span>services: ${Object.entries(pal.where).map(([w, c]) => `<i style="--c:${hex(c)}"></i>${w}`).join(" ")}</span>`,
@@ -529,11 +530,11 @@ export function createMindMap(host, opts = {}) {
       <div class="lb-legend" ${overlayMode ? "" : "hidden"}>
         <div class="lb-key">${legendKey(pal)}</div>
         <div class="lb-key">
-          <span>together: alike</span><span>closer to the core, bigger, brighter: more important to her</span>
+          <span>together: alike</span><span>closer to the core, bigger, brighter: more important to the companion</span>
           <span>lines: most alike</span><span>bright: being recalled now</span>
           <span>pale links: recalled together</span>
           <span><i style="--c:#6fc8ff"></i>call going out</span><span><i style="--c:#ffb86b"></i>answer coming in</span>
-          <span><i style="--c:#ff9fd2"></i>her voice</span><span><i style="--c:#7fe0ff"></i>something heard</span>
+          <span><i style="--c:#ff9fd2"></i>the voice</span><span><i style="--c:#7fe0ff"></i>something heard</span>
         </div>
         <em>drag to orbit · right-drag to pan · scroll, pinch, double-tap or ＋/－ to zoom · hover or tap a star · Esc to close</em>
       </div>
@@ -589,11 +590,11 @@ export function createMindMap(host, opts = {}) {
   let speaking = 0, hearing = 0, lastRipple = 0;
   // activity -> pulse
   let energy = 0, act = 0, phase = 0, flare = 0;
-  let stir = 0;                   // 0..1: how much she is thinking/talking right now (the idle cloud follows it)
+  let stir = 0;                   // 0..1: how much the companion is thinking/talking right now (the idle cloud follows it)
   let shellPulse = 0, shellScale = 1, shellLit = 0;   // the core sphere: a swell when a standing memory or trait is used
-  let voice = 0;                  // 0..1: how loud her voice is right now (opts.voiceLevel, the lip sync's level)
-  let talk = 0, voiceAt = -1e9;   // 0..1: how much her voice has taken the sphere over; when it was last heard
-  let poolTime = 0, poolSpeed = 1;  // the idle cloud's own clock: its noise runs faster while she talks
+  let voice = 0;                  // 0..1: how loud the voice is right now (opts.voiceLevel, the lip sync's level)
+  let talk = 0, voiceAt = -1e9;   // 0..1: how much the voice has taken the sphere over; when it was last heard
+  let poolTime = 0, poolSpeed = 1;  // the idle cloud's own clock: its noise runs faster while the companion talks
   const scheduled = [];
   let seenEventId = 0, seenLast = 0;
   const feed = [];
@@ -620,7 +621,7 @@ export function createMindMap(host, opts = {}) {
       renderer = new T.WebGLRenderer({ antialias: true, alpha: false, powerPreference: "low-power" });
     } catch (err) {
       failed = true;
-      stage.innerHTML = `<div class="lb-fail">This screen can't do WebGL, so her mind can't be drawn here.</div>`;
+      stage.innerHTML = `<div class="lb-fail">This screen can't do WebGL, so the mind can't be drawn here.</div>`;
       return;
     }
     renderer.setClearColor(bg, 1);
@@ -765,8 +766,8 @@ export function createMindMap(host, opts = {}) {
     if (pipelineMode) {
       for (const t of data.traits || []) nodes.push({ ...t, store: "trait", importance: 0.85, cluster: "Personality" });
     }
-    if (pipelineMode) {   // her self-knowledge, just outside the sphere: moved out along its own directions, keeping its shape
-      const self = (data.groups || []).findIndex((g) => g.name === "Herself");
+    if (pipelineMode) {   // the self-knowledge, just outside the sphere: moved out along its own directions, keeping its shape
+      const self = (data.groups || []).findIndex((g) => g.name === "Self");
       const members = nodes.filter((n) => self >= 0 && n.grp === self && Array.isArray(n.pos) && n.store !== "memory");
       const rMin = Math.min(...members.map((n) => Math.hypot(...n.pos)));
       for (const n of members) {
@@ -793,11 +794,11 @@ export function createMindMap(host, opts = {}) {
       pos.set(n.pos, n.i * 3);
       n.color = colorFor(n);
       col.set([n.color.r, n.color.g, n.color.b], n.i * 3);
-      // the more important a memory is to her, the bigger and brighter its star
+      // the more important a memory is to the companion, the bigger and brighter its star
       const imp = presence(n);
       n.baseSize = ({ memory: 0.16, person: 0.14, sitting: 0.06, moment: 0.08, trait: 0.1 }[n.store] ?? 0.1) * (0.55 + 0.6 * imp);
       n.rest = 0.32 + 0.75 * imp + (n.self ? 0.35 : 0);
-      // what she keeps coming back to shines brighter (the core sphere is recalled every turn, so not those)
+      // what the companion keeps coming back to shines brighter (the core sphere is recalled every turn, so not those)
       n.often = clamp01(Math.log1p(n.recalls || 0) / Math.log1p(RECALL_BRIGHT_AT));
       if (!n.onSphere && n.store !== "memory") { n.rest += RECALL_GLOW * n.often; n.baseSize *= 1 + 0.25 * n.often; }
       if (n.onSphere) { n.baseSize *= 1.3; n.rest += 0.25; }   // the sphere's nodes: a little bigger and brighter
@@ -825,7 +826,7 @@ export function createMindMap(host, opts = {}) {
     // lines: each memory to the ones it is most like (brighter = more alike); standing memories to the core
     linePairs = [];
     for (const [i, j, sim] of data.links || []) {
-      // her self-knowledge's own links draw brighter, like its stars
+      // the self-knowledge's own links draw brighter, like its stars
       if (nodes[i] && nodes[j]) linePairs.push({ a: nodes[i], b: nodes[j],
         base: (0.03 + 0.2 * clamp01((sim - 0.2) / 0.6)) * (nodes[i].self && nodes[j].self ? 2.2 : 1) });
     }
@@ -849,7 +850,7 @@ export function createMindMap(host, opts = {}) {
     }
     groupLabels = [...byName.entries()].map(([name, gs]) => {
       const el = document.createElement("div");
-      el.className = `lb-label group${name === "Herself" ? " self" : ""}`;
+      el.className = `lb-label group${name === "Self" ? " self" : ""}`;
       el.textContent = name;
       labelsEl.appendChild(el);
       const w = gs.reduce((t, g) => t + g.count, 0);
@@ -1013,10 +1014,10 @@ export function createMindMap(host, opts = {}) {
   }
 
   // Each constellation of services faces the processes it serves, just outside the sphere; constellations push each
-  // other (and Herself) apart, so they spread round the sphere instead of piling up on its busiest side.
+  // other (and Self) apart, so they spread round the sphere instead of piling up on its busiest side.
   function svcAnchors(groups) {
     const d = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
-    const self = nodes.filter((n) => n.group?.name === "Herself");
+    const self = nodes.filter((n) => n.group?.name === "Self");
     const selfAt = self.length ? norm3([0, 1, 2].map((k) => self.reduce((t, n) => t + n.pos[k], 0))) : null;
     const dirs = [...groups.entries()].map(([g, members]) => {
       const c = [0, 1, 2].map((k) => members.reduce((t, m) => t + (m.callerProc?.pos[k] ?? 0), 0));
@@ -1197,7 +1198,7 @@ export function createMindMap(host, opts = {}) {
       driftAt(n.pos[0], n.pos[1], n.pos[2], clock, n.onSphere ? 0 : amp * reach, drift, 0);
       const k = n.i * 3;
       // the sphere of memories and traits turns slowly about the vertical (its lattice follows: lines use starNow)
-      // and breathes: the whole sphere grows and shrinks a little with her core, more when it pulses
+      // and breathes: the whole sphere grows and shrinks a little with the core, more when it pulses
       const sc = n.onSphere ? shellScale : 1;
       const x = n.onSphere ? (n.pos[0] * cs - n.pos[2] * sn) * sc : n.pos[0];
       const z = n.onSphere ? (n.pos[0] * sn + n.pos[2] * cs) * sc : n.pos[2];
@@ -1276,7 +1277,7 @@ export function createMindMap(host, opts = {}) {
         const s = service(e.service, e.cat);
         const faint = e.cat === "probe";
         energy += faint ? 0.02 : 0.25;
-        if (s.crystal && s.callerProc) {   // one of her services: the call runs between it and the process using it
+        if (s.crystal && s.callerProc) {   // one of the services: the call runs between it and the process using it
           if (e.dir === "out") { s.open++; launch(s.callerProc.pos, s.pos, OUT_COLOR, { size: faint ? 0.035 : 0.07, lift: 0.1, via: s.via }); }
           else {
             s.open = Math.max(0, s.open - 1); s.glow = Math.max(s.glow, faint ? 0.3 : 1);
@@ -1315,9 +1316,9 @@ export function createMindMap(host, opts = {}) {
         if (n) { heat[n.i] = 1.6; dispatch(nowPos(n), pal.recall, { size: 0.1 }); if (n.onSphere) shellPulse = 1; }
         break;
       }
-      case "stream": {            // her reply streaming in: a quick spark from the model answering, in to her thinking
+      case "stream": {            // the reply streaming in: a quick spark from the model answering, in to the thinking
         energy += 0.04;
-        const pr = procByKey.get("llm");   // Lumi-Nite: her model client
+        const pr = procByKey.get("llm");   // Lumi-Nite: the model client
         let src = null;
         for (const sv of services.values()) if (sv.crystal && sv.callerProc === pr && sv.open > 0) src = sv;
         const to = pr ? pr.pos : CORE;
@@ -1327,10 +1328,10 @@ export function createMindMap(host, opts = {}) {
             { size: 0.03, dur: 0.55, lift: 0.02, glow: 0.9, via: src?.via }), k * 30);
         }
         if (src) src.glow = Math.max(src.glow, 0.7);
-        if (pr) pr.heat = Math.max(pr.heat, 0.8);   // her thinking stays lit while the reply comes in
+        if (pr) pr.heat = Math.max(pr.heat, 0.8);   // the thinking stays lit while the reply comes in
         break;
       }
-      case "activity": {          // she started something new in the room: the room-life process sends a wave out
+      case "activity": {          // the companion started something new in the room: the room-life process sends a wave out
         energy += 0.3;
         const pr = procByKey.get("activities");
         if (pr) for (let k = 0; k < 5; k++) setTimeout(() => dispatch(pr.pos, pal.recall, { size: 0.06, lift: 0.05 * k }), k * 90);
@@ -1380,8 +1381,8 @@ export function createMindMap(host, opts = {}) {
     }
   }
 
-  // Her state, bottom right: what she's doing this moment (from the live events: talking, listening, thinking, her
-  // agent at work) over what she's doing in the room, for how long, with whom, and what's on the TV.
+  // The state, bottom right: what the companion is doing this moment (from the live events: talking, listening, thinking, the
+  // agent at work) over what the companion is doing in the room, for how long, with whom, and what's on the TV.
   function renderState() {
     if (!full) return;
     const r = roomNow || {};
@@ -1390,13 +1391,13 @@ export function createMindMap(host, opts = {}) {
       : speaking || talk > 0.5 ? ["Talking", "#ff9fd2"]
       : hearing ? ["Listening", "#7fe0ff"]
       : thinkingNow ? ["Thinking", "#bfeaff"]
-      : busyAgent ? ["Working with her agent", "#8796ff"]
+      : busyAgent ? ["Working with the agent", "#8796ff"]
       : r.activity ? [cap(r.label || String(r.activity).replace(/_/g, " ")), "#6ec8ff"]
       : ["Idle", "#8d9aab"];
     const mins = r.started ? Math.max(0, Math.round((Date.now() / 1000 - r.started) / 60)) : null;
     const room = r.activity
       ? [doing.toLowerCase() === String(r.label || "").toLowerCase() ? "" : cap(r.label || r.activity),
-         r.arrived === false ? "on her way" : mins === null ? "" : mins < 1 ? "just started" : `for ${mins} min`,
+         r.arrived === false ? "on the way" : mins === null ? "" : mins < 1 ? "just started" : `for ${mins} min`,
          (r.with || []).length ? `with ${r.with.join(" & ")}` : ""].filter(Boolean).join(" · ")
       : "";
     const tv = r.tv && r.tv.title ? `${r.tv.playing === false ? "paused · " : "on the TV: "}${r.tv.title}${r.tv.channel ? ` — ${r.tv.channel}` : ""}` : "";
@@ -1431,7 +1432,7 @@ export function createMindMap(host, opts = {}) {
       if (graph.mood && !graph.mood.error) mood = graph.mood;
       const ag = d.activity || {};
       const room = graph.activity && graph.activity.activity ? String(graph.activity.activity).replace(/_/g, " ") : "";
-      moodEl.textContent = online ? (mood.line || "") : "her server isn't answering";
+      moodEl.textContent = online ? (mood.line || "") : "the server isn't answering";
       nowEl.textContent = [room && `in the room: ${room}`,
         ag.state === "tool" ? `agent: ${ag.tool}` : ag.state === "working" ? "agent working" : ""].filter(Boolean).join(" · ");
       roomNow = graph.activity && !graph.activity.error ? graph.activity : null;
@@ -1443,7 +1444,7 @@ export function createMindMap(host, opts = {}) {
     if (nd && nd.rev && nd.rev !== nodesRev && nd.nodes?.length) { nodesRev = nd.rev; buildStars(nd); }
     const ev = data.events;
     if (ev && ev.online) {
-      if (ev.last < seenLast) seenEventId = 0;     // her server restarted: ids began again
+      if (ev.last < seenLast) seenEventId = 0;     // the server restarted: ids began again
       seenLast = ev.last;
       const fresh = (ev.events || []).filter((e) => e.id > seenEventId);
       if (fresh.length) { seenEventId = fresh[fresh.length - 1].id; queue(fresh); }
@@ -1620,7 +1621,7 @@ export function createMindMap(host, opts = {}) {
     tipStar = n;
     const when = n.t ? new Date(n.t * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "";
     const kind = { kb: "knowledge", memory: "standing memory", journal: "journal day", thought: "thought", idea: "idea",
-      conversation: "conversation", moment: "part of a conversation", person: "someone she knows", song: "a song she sings",
+      conversation: "conversation", moment: "part of a conversation", person: "someone the companion knows", song: "a song the companion sings",
       video: "watched together", sitting: "one sitting of a video", game: "game night", topic: "talked about with Aria & Ciel",
       trait: `personality · ${n.section || "trait"}` }[n.store] || n.store;
     const bits = [kind, n.count > 1 ? `${n.count} notes` : "", when, n.group ? `near “${n.group.name}”` : ""].filter(Boolean);
@@ -1718,7 +1719,7 @@ export function createMindMap(host, opts = {}) {
     // the core sphere: breathes with that rhythm; a pulse swells it once (rises, then settles) and lights its lattice
     shellPulse *= Math.exp(-dt / 0.6);
     shellLit += (shellPulse - shellLit) * (1 - Math.exp(-dt / 0.25));
-    // her voice, like her lip sync: the sphere and the core swell and brighten with each syllable
+    // the voice, like the lip sync: the sphere and the core swell and brighten with each syllable
     const heard = Math.min(1, Math.max(0, opts.voiceLevel?.() || 0) * VOICE_GAIN);
     voice += (heard - voice) * (1 - Math.exp(-dt / (heard > voice ? VOICE_ATTACK_S : VOICE_RELEASE_S)));
     if (heard > 0.03) voiceAt = clock;
@@ -1745,7 +1746,7 @@ export function createMindMap(host, opts = {}) {
     coreHaze.scale.setScalar(2.1 * (1 + 0.5 * amp * breath));
     coreHaze.material.color.copy(moodCol);
     coreHaze.material.opacity = lit * (0.05 + 0.08 * act);
-    // the glow that fills the sphere: breathes and swells with it, a little brighter while she's busy or it pulses
+    // the glow that fills the sphere: breathes and swells with it, a little brighter while the companion is busy or it pulses
     coreFill.scale.setScalar(CORE_SPHERE_R * CORE_FILL[2] * shellScale);
     coreFill.material.opacity = lit * (CORE_FILL[0] + 0.05 * act + CORE_FILL[1] * shellLit + 0.14 * voice);
 
@@ -1758,14 +1759,14 @@ export function createMindMap(host, opts = {}) {
       r.m.material.opacity = Math.sin(Math.PI * t) * 0.14;
     }
 
-    // the idle cloud breathes in its shader, deeper and brighter while she thinks (a model call is open)
+    // the idle cloud breathes in its shader, deeper and brighter while the companion thinks (a model call is open)
     // or talks; it eases in quickly and settles slowly. Taken stars come back: a new one fades in elsewhere.
     let thinking = false;
     for (const sv of services.values()) if (sv.cat === "llm" && sv.open > 0) { thinking = true; break; }
     thinkingNow = thinking;
     const stirTarget = Math.max(speaking ? 1 : 0, thinking ? 0.8 : 0, Math.min(1, flare), act * 0.5);
     stir += (stirTarget - stir) * (1 - Math.exp(-dt / (stirTarget > stir ? 0.6 : 2.5)));
-    // its clock runs faster while she talks -- accumulated, so a change of speed never makes the pattern jump
+    // its clock runs faster while the companion talks -- accumulated, so a change of speed never makes the pattern jump
     poolSpeed += (1 + POOL_VOICE_SPEED * talk * Math.min(1, 0.4 + voice) - poolSpeed) * (1 - Math.exp(-dt / 0.4));
     poolTime += dt * poolSpeed;
     poolMat.uniforms.uTime.value = poolTime;
@@ -1819,7 +1820,7 @@ export function createMindMap(host, opts = {}) {
     }
     if (procs.length) {
       const k = Math.exp(-dt / 1.6), col = new T.Color(pal.proc);
-      // what she's doing in the room keeps its processes gently awake for as long as it lasts (room life, and the
+      // what the companion is doing in the room keeps its processes gently awake for as long as it lasts (room life, and the
       // TV's player while it's on), so an ongoing activity shows between its occasional calls
       const busy = roomNow && roomNow.activity && online ? (roomNow.activity === "tv" && roomNow.tv ? ["activities", "youtube_video"] : ["activities"]) : [];
       for (const pr of procs) {
@@ -1873,7 +1874,7 @@ export function createMindMap(host, opts = {}) {
         const soft = (n) => (n.onSphere ? 0.3 : 1);    // a recalled sphere star doesn't flood its links white
         const ha = heat[l.a.i] * soft(l.a), hb = l.b ? heat[l.b.i] * soft(l.b) : 0.4 * act;
         const c = l.a.color;
-        const imp = l.b ? (presence(l.a) + presence(l.b)) / 2 : presence(l.a);   // links of what matters to her draw brighter
+        const imp = l.b ? (presence(l.a) + presence(l.b)) / 2 : presence(l.a);   // links of what matters most draw brighter
         for (const [o, h] of [[0, ha], [3, hb]]) {
           const v = l.base * (0.25 + 0.9 * imp) + 0.9 * h;
           lc[j * 6 + o] = c.r * v; lc[j * 6 + o + 1] = c.g * v; lc[j * 6 + o + 2] = c.b * v;

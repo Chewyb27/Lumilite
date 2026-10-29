@@ -1,7 +1,7 @@
 """The approval system: every tool call passes here before it runs, whichever engine asked.
 
 Order of checks for one call:
-  1. hard refusal  -- things she may never do (git beyond the user's level, paths outside the workspace)
+  1. hard refusal  -- things the companion may never do (git beyond the user's level, paths outside the workspace)
   2. danger        -- destructive patterns (force push, hard reset, rm -rf, history rewrites ...) ALWAYS ask,
                       every time, with no "always allow" offered, whatever the policy says
   3. policy        -- the user's per-tool setting: allow | ask | deny (DEFAULT_POLICY when unset)
@@ -27,7 +27,7 @@ DEFAULT_POLICY = {
     "read_file": "allow", "list_dir": "allow", "glob": "allow", "search": "allow", "recall": "allow",
     "git_status": "allow", "git_diff": "allow", "git_log": "allow",
     "write_file": "ask", "edit_file": "ask", "delete_file": "ask", "run_command": "ask", "remember": "allow",
-    # git within the user's freedom level is hers to do (that is what the level means); beyond it is refused
+    # git within the user's freedom level is the companion's to do (that is what the level means); beyond it is refused
     "git_commit": "allow", "git_branch": "allow", "git_merge": "ask", "git_push": "ask",
 }
 
@@ -92,7 +92,7 @@ def git_allowed(command: str, level: str) -> tuple[bool, str]:
 
 
 class Refused(Exception):
-    """The call was refused (by rule, policy or the user). The message is what she is told."""
+    """The call was refused (by rule, policy or the user). The message is what the companion is told."""
 
 
 class ApprovalManager:

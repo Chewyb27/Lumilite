@@ -1,4 +1,4 @@
-"""Her tools stay inside the workspace."""
+"""The tools stay inside the workspace."""
 
 import pytest
 

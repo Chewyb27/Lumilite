@@ -32,7 +32,7 @@ def _plan(body: dict):
     if "push --force" in low:
         return {"content": "<think>Risky.</think>Forcing it.", "tool": ("run_command", {"command": "git push --force origin main"})}
     if "write" in low:
-        return {"content": "<think>Easy one.</think>Writing it now.", "tool": ("write_file", {"path": "hello.txt", "content": "hi from her\n"})}
+        return {"content": "<think>Easy one.</think>Writing it now.", "tool": ("write_file", {"path": "hello.txt", "content": "hi from Lumi\n"})}
     if "commit" in low:
         return {"content": "<think>Commit time.</think>Committing.", "tool": ("git_commit", {"message": "Add hello"})}
     if "outside" in low:

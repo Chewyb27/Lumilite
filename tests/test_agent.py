@@ -42,7 +42,7 @@ def test_tool_turn_with_approval(fake_llm, repo):
     reply, out = run("please write a file", answer="once")
     kinds = [e["type"] for e in out]
     assert "approval" in kinds and kinds[-1] == "done"
-    assert (repo / "hello.txt").read_text(encoding="utf-8") == "hi from her\n"
+    assert (repo / "hello.txt").read_text(encoding="utf-8") == "hi from Lumi\n"
     assert "Created hello.txt" in reply
 
 

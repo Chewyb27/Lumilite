@@ -1,4 +1,4 @@
-"""Her inner state: a small persistent "how am I right now" (mood vector + need meters), ported from Lumi's
+"""The companion's inner state: a small persistent "how am I right now" (mood vector + need meters), ported from Lumi's
 server/process/inner_state.py with the same numbers.
 
   mood:   valence -1..1 (gloomy..bright), activation 0..1 (calm..wired), energy 0..1 (drained..fresh)
@@ -7,7 +7,7 @@ server/process/inner_state.py with the same numbers.
 Decay is lazy: every read applies exponential recovery toward the baselines for the elapsed time, so restarts lose
 nothing and nothing runs in the background. Energy's baseline follows the wall clock (low at night). Events are
 deterministic nudges; the personality-sheet pass (persona.evolve) also returns an LLM read of how an exchange left
-her, blended in at low weight. The mind map's core takes its colour from the mood. Nothing here raises on a read.
+them, blended in at low weight. The mind map's core takes its colour from the mood. Nothing here raises on a read.
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ _DEFAULTS = {"valence": 0.15, "activation": 0.35, "energy": 0.7, "social": 0.5, 
 EVENT_DELTAS = {
     "user_message": {"valence": 0.05, "activation": 0.06, "social": 0.18, "curiosity": 0.04},
     "reply_sent": {"energy": -0.015, "creative": 0.02, "activation": -0.02},
-    # Lumi-Nite's own: work in a repo is what her "computer" room activity was
+    # Lumi-Nite's own: work in a repo is what Lumi's "computer" room activity was
     "tool_work": {"curiosity": 0.03, "creative": 0.02},
     "tool_failed": {"valence": -0.03, "activation": 0.03},
 }
@@ -155,7 +155,7 @@ def _band(words, value):
 
 
 def mood_line() -> str:
-    """One factual second-person line for the prompt; empty when she's near baseline on everything."""
+    """One factual second-person line for the prompt; empty when near baseline on everything."""
     try:
         s = snapshot()
         parts = []

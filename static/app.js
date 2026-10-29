@@ -1,0 +1,370 @@
+// Lumi-Nite's window: her room and the chat on the left, her mind map on the right (Lumi's split screen, with the
+// mind map as the main display). Setup runs first if she hasn't been made yet.
+
+import { marked } from "marked";
+import { api, get, post, stream, esc, toast, hasToken } from "./api.js";
+import { createMindMap } from "./mind_map.js";
+import { createRoom } from "./room.js";
+import * as palettes from "./palettes.js";
+import { openSetup } from "./setup.js";
+import { openSettings } from "./settings.js";
+
+const $ = (s) => document.querySelector(s);
+export const app = { state: null, room: null, map: null, palette: null };
+
+// ---------------------------------------------------------------- audio (her voice -> visualizer + mind map)
+let audioCtx = null, analyser = null, speakingNow = 0;
+function ensureAudio() {
+  if (!audioCtx) {
+    audioCtx = new AudioContext();
+    analyser = audioCtx.createAnalyser();
+    analyser.fftSize = 256;
+    analyser.connect(audioCtx.destination);
+  }
+  return audioCtx;
+}
+const speakQueue = [];
+let speakBusy = false;
+export async function speak(text) {
+  const clean = String(text || "").replace(/```[\s\S]*?```/g, " (code) ").replace(/[*_`#>]/g, "").trim();
+  if (!clean) return;
+  speakQueue.push(clean);
+  if (speakBusy) return;
+  speakBusy = true;
+  try {
+    while (speakQueue.length) {
+      const r = await api("/api/tts", { method: "POST", body: { text: speakQueue.shift() }, raw: true });
+      if (!r.ok) { let e = ""; try { e = (await r.json()).error; } catch { /* */ } toast(e || "Her voice isn't available."); break; }
+      const ctx = ensureAudio();
+      const buf = await ctx.decodeAudioData(await r.arrayBuffer());
+      await new Promise((done) => {
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+        src.connect(analyser);
+        speakingNow++;
+        src.onended = () => { speakingNow--; done(); };
+        src.start();
+      });
+    }
+  } catch (e) {
+    toast(`Voice: ${e.message || e}`);
+  } finally {
+    speakBusy = false;
+  }
+}
+const liveAnalyser = () => (speakingNow > 0 ? analyser : null);
+
+// ---------------------------------------------------------------- look: palette, room, mind map
+export function applyLook(settings) {
+  const p = palettes.resolve(settings);
+  app.palette = p;
+  palettes.applyCss(p);
+  if (app.room) app.room.setColors(palettes.roomColors(p));
+  else app.room = createRoom($(".room-canvas"), { colors: palettes.roomColors(p), getAnalyser: liveAnalyser });
+  const key = JSON.stringify(palettes.mindPalette(p));
+  if (app.mapKey !== key) {
+    app.map?.destroy();
+    app.mapKey = key;
+    app.map = createMindMap($(".mind"), { threeUrl: "three", mode: "overlay", palette: palettes.mindPalette(p),
+      voiceLevel: () => app.room?.voiceLevel() || 0, onClose: () => setFocus(false) });
+    // the overlay's close button means "back to the split view" here; the split button would be redundant
+    mindPoll.restart();
+  }
+}
+
+async function loadAvatar(settings) {
+  if (!(settings.avatar?.enabled && settings.avatar?.file)) { app.room.removeAvatar(); return; }
+  try {
+    const r = await api("/api/avatar", { raw: true });
+    if (!r.ok) return;
+    const url = URL.createObjectURL(await r.blob());
+    await app.room.loadAvatar(url);
+    URL.revokeObjectURL(url);
+  } catch (e) {
+    toast(`Couldn't load the avatar: ${e.message || e}`);
+  }
+}
+
+// ---------------------------------------------------------------- the mind map's feeds (as Lumi's mind_view.js)
+const mindPoll = (() => {
+  let timers = [], cursor = null;
+  const BACKLOG_S = 20;
+  async function graph() {
+    try { app.map?.feed({ lumi: { online: true, version: app.state?.version, graph: await get("/api/mind/graph"), activity: {} } }); }
+    catch { app.map?.feed({ lumi: { online: false, graph: {}, activity: {} } }); }
+  }
+  async function nodes() {
+    try {
+      const r = await get("/api/mind/nodes");
+      app.map?.feed({ nodes: { online: true, ...r } });
+    } catch (e) { console.warn("mind map nodes:", e); }
+  }
+  async function evs() {
+    try {
+      const r = await get(`/api/mind/events?since=${cursor || 0}`);
+      let list = r.events || [];
+      if (cursor === null) list = list.filter((e) => (e.at || 0) > Date.now() / 1000 - BACKLOG_S);
+      cursor = r.last || 0;
+      app.map?.feed({ events: { online: true, events: list, last: cursor } });
+    } catch { cursor = null; }
+  }
+  return {
+    restart() {
+      timers.forEach(clearInterval);
+      cursor = null;
+      graph(); nodes(); evs();
+      timers = [setInterval(graph, 5000), setInterval(nodes, 15000), setInterval(evs, 1000)];
+    },
+    nodesNow: nodes,
+  };
+})();
+
+// ---------------------------------------------------------------- header
+export async function refresh() {
+  const st = await get("/api/state");
+  app.state = st;
+  const s = st.settings;
+  $(".her-name").textContent = s.name;
+  document.title = `${s.name} · Lumi-Nite`;
+  $(".mood-line").textContent = st.mood?.line || "";
+  const ws = st.workspace;
+  $(".ws-name").textContent = ws.path ? `${ws.path.split(/[\\/]/).pop()}${ws.git ? "" : " (no git)"}` : "No workspace";
+  $(".ws").title = ws.path || "Pick the folder she works in";
+  const eng = $(".engine-chip");
+  eng.textContent = s.engine === "hermes" ? "Hermes" : "builtin agent";
+  eng.classList.toggle("on", s.engine === "hermes");
+  const g = $(".git-chip");
+  g.textContent = `git: ${s.git_level}`;
+  g.classList.toggle("on", s.git_level !== "none");
+  $(".speak").checked = !!s.voice?.autoplay && s.voice?.engine !== "none";
+  $(".speak").disabled = s.voice?.engine === "none";
+  return st;
+}
+
+// ---------------------------------------------------------------- chat
+const log = $(".log");
+function scrollDown() { log.scrollTop = log.scrollHeight; }
+function md(text) { return window.DOMPurify.sanitize(marked.parse(String(text || ""), { breaks: true })); }
+// Links in her replies never navigate this window (it holds the API token): they open in the system browser.
+window.DOMPurify.addHook("afterSanitizeAttributes", (node) => {
+  if (node.tagName === "A") { node.setAttribute("target", "_blank"); node.setAttribute("rel", "noopener noreferrer"); }
+});
+log.addEventListener("click", (e) => {
+  const a = e.target.closest("a[href]");
+  if (!a) return;
+  e.preventDefault();
+  if (/^https?:/i.test(a.href)) window.open(a.href, "_blank", "noopener");
+});
+
+function addMsg(role, text, thought) {
+  const el = document.createElement("div");
+  el.className = `msg ${role}`;
+  if (role === "her") el.innerHTML = md(text); else el.textContent = text;
+  if (thought) {
+    const t = document.createElement("div");
+    t.className = "thought";
+    t.textContent = thought;
+    el.appendChild(t);
+  }
+  log.appendChild(el);
+  scrollDown();
+  return el;
+}
+
+function addTool(name, summary) {
+  const el = document.createElement("div");
+  el.className = "tool";
+  el.innerHTML = `<details><summary>⚙ ${esc(summary || name)}</summary><pre>…</pre></details>`;
+  log.appendChild(el);
+  scrollDown();
+  return el;
+}
+
+function colourDiff(text) {
+  return esc(text).split("\n").map((l) => (l.startsWith("+") && !l.startsWith("+++") ? `<span class="diff-add">${l}</span>`
+    : l.startsWith("-") && !l.startsWith("---") ? `<span class="diff-del">${l}</span>` : l)).join("\n");
+}
+
+function addApproval(req) {
+  const el = document.createElement("div");
+  el.className = `approval${req.dangerous ? " dangerous" : ""}`;
+  el.innerHTML = `
+    <h4>${req.dangerous ? "⚠ Destructive -- she has to ask every time" : "She'd like to"} · ${esc(req.tool)}</h4>
+    <div class="what">${esc(req.summary)}</div>
+    ${req.detail && req.detail !== req.summary ? `<pre>${colourDiff(req.detail)}</pre>` : ""}
+    <div class="row">
+      <button class="primary" data-c="once">Allow once</button>
+      ${req.can_always ? `<button data-c="always" title="Remembered for exactly this (${esc(req.tool)} on this same target)">Always allow this</button>` : ""}
+      <button class="danger" data-c="deny">Deny</button>
+    </div>`;
+  el.querySelectorAll("button").forEach((b) => b.addEventListener("click", async () => {
+    el.querySelectorAll("button").forEach((x) => { x.disabled = true; });
+    try {
+      await post(`/api/approvals/${req.id}`, { choice: b.dataset.c });
+      el.classList.add("answered");
+      el.querySelector(".row").innerHTML = `<span class="note">${{ once: "Allowed once.", always: "Always allowed.", deny: "Denied." }[b.dataset.c]}</span>`;
+    } catch (e) { toast(e.message); }
+  }));
+  log.appendChild(el);
+  scrollDown();
+  app.room?.ripple("ripple");
+}
+
+let busy = false, controller = null;
+async function send(text) {
+  if (busy || !text.trim()) return;
+  busy = true;
+  $(".send").disabled = true;
+  $(".stop").hidden = false;
+  addMsg("user", text);
+  app.room.setState("thinking");
+  roomState("Thinking");
+  let bubble = null, said = "";
+  const tools = new Map();
+  controller = new AbortController();
+  try {
+    await stream("/api/chat", { text }, (ev) => {
+      switch (ev.type) {
+        case "text":
+          said += ev.text;
+          if (!bubble) bubble = addMsg("her", "");
+          bubble.innerHTML = md(said);
+          scrollDown();
+          break;
+        case "thought": {
+          if (!bubble) bubble = addMsg("her", said);
+          const t = document.createElement("div");
+          t.className = "thought";
+          t.textContent = ev.text;
+          bubble.appendChild(t);
+          break;
+        }
+        case "tool":
+          if (ev.phase === "start") {
+            bubble = null; said = "";
+            tools.set(ev.name, addTool(ev.name, ev.summary));
+            roomState(`Working: ${ev.name}`);
+            app.room.ripple("ripple");
+          } else {
+            const el = tools.get(ev.name) || addTool(ev.name, ev.name);
+            el.classList.add(ev.ok ? "ok" : "fail");
+            el.querySelector("pre").textContent = ev.output || "";
+            tools.delete(ev.name);
+            roomState("Thinking");
+          }
+          break;
+        case "approval":
+          addApproval(ev);
+          roomState("Waiting for you");
+          break;
+        case "done":
+          app.room.ripple("done");
+          if (ev.reply && $(".speak").checked) speak(ev.reply);
+          break;
+        case "error":
+          addMsg("error", ev.message);
+          break;
+      }
+    }, controller.signal);
+  } catch (e) {
+    if (e.name !== "AbortError") addMsg("error", e.message || String(e));
+  } finally {
+    busy = false;
+    $(".send").disabled = false;
+    $(".stop").hidden = true;
+    app.room.setState("idle");
+    roomState("");
+    refresh().catch(() => {});
+    mindPoll.nodesNow();
+  }
+}
+
+function roomState(text) { $(".room-state").innerHTML = text ? `<b>${esc(text)}</b>` : ""; }
+
+async function loadHistory() {
+  const { history } = await get("/api/history");
+  log.innerHTML = "";
+  if (!history.length) {
+    log.innerHTML = `<div class="empty">Say hi. She works in the folder you pick up top, and asks before she changes anything.</div>`;
+    return;
+  }
+  for (const m of history.slice(-60)) {
+    if (m.role === "user") addMsg("user", m.content);
+    else if (m.role === "assistant") addMsg("her", m.content, m.thought);
+  }
+  // a turn still waiting on you (the window reloaded mid-turn): its approvals come back
+  try { for (const req of (await get("/api/approvals")).pending) addApproval(req); } catch { /* none */ }
+}
+
+// ---------------------------------------------------------------- layout: focus + drag bars
+function setFocus(on) { $(".layout").classList.toggle("focus", on); app.map?.resize(); }
+function dragBars() {
+  const root = document.documentElement.style;
+  const bar = (el, axis, set) => el.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    el.setPointerCapture(e.pointerId);
+    const move = (ev) => set(ev);
+    const up = () => { el.removeEventListener("pointermove", move); el.removeEventListener("pointerup", up); app.map?.resize(); };
+    el.addEventListener("pointermove", move);
+    el.addEventListener("pointerup", up);
+  });
+  bar($(".drag-h"), "x", (ev) => root.setProperty("--side-w", `${Math.min(70, Math.max(24, ev.clientX / innerWidth * 100))}%`));
+  bar($(".drag-v"), "y", (ev) => {
+    const side = $(".side").getBoundingClientRect();
+    root.setProperty("--room-h", `${Math.min(75, Math.max(12, (ev.clientY - side.top) / side.height * 100))}%`);
+  });
+}
+
+// ---------------------------------------------------------------- start
+async function pickWorkspace() {
+  let path = "";
+  if (window.pywebview?.api?.pick_folder) path = await window.pywebview.api.pick_folder();
+  else path = prompt("Folder for her to work in:", app.state?.settings.workspace || "") || "";
+  if (!path) return;
+  try { await post("/api/workspace", { path }); await refresh(); toast("Workspace set."); }
+  catch (e) { toast(e.message); }
+}
+
+export async function afterSettingsChange() {
+  const st = await refresh();
+  applyLook(st.settings);
+  await loadAvatar(st.settings);
+  mindPoll.nodesNow();
+}
+
+async function start() {
+  if (!hasToken()) {
+    document.body.innerHTML = `<p class="empty" style="margin-top:20vh">Open Lumi-Nite from its own window -- this page only works there.</p>`;
+    return;
+  }
+  dragBars();
+  const st = await refresh();
+  applyLook(st.settings);
+  loadAvatar(st.settings);
+  await loadHistory();
+  $(".composer").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const ta = $(".composer textarea");
+    const text = ta.value;
+    ta.value = "";
+    if (audioCtx?.state === "suspended") audioCtx.resume();
+    send(text);
+  });
+  $(".composer textarea").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $(".composer").requestSubmit(); }
+  });
+  $(".stop").addEventListener("click", () => post("/api/chat/stop").catch(() => {}));
+  $(".ws").addEventListener("click", pickWorkspace);
+  $(".settings-btn").addEventListener("click", () => openSettings());
+  $(".git-chip").addEventListener("click", () => openSettings("git"));
+  $(".engine-chip").addEventListener("click", () => openSettings("brain"));
+  $(".focus-btn").addEventListener("click", () => setFocus(!$(".layout").classList.contains("focus")));
+  $(".speak").addEventListener("change", (e) => { ensureAudio(); post("/api/settings", { voice: { autoplay: e.target.checked } }).catch(() => {}); });
+  document.addEventListener("keydown", (e) => {
+    if (e.key.toLowerCase() === "f" && !/input|textarea|select/i.test(document.activeElement.tagName)) $(".focus-btn").click();
+  });
+  if (!st.setup_complete) openSetup();
+}
+
+export const ui = { loadHistory, refresh, pickWorkspace };
+start().catch((e) => { document.body.insertAdjacentHTML("beforeend", `<div class="toast">${esc(e.message || e)}</div>`); });

@@ -1,0 +1,564 @@
+// The forms behind both the setup stages and Settings. Each one renders into `el` with the current state and
+// returns { save() } -- setup calls save() on Next; Settings calls it on every change.
+
+import { api, get, post, esc, toast } from "./api.js";
+import * as palettes from "./palettes.js";
+import { applyLook, afterSettingsChange, speak } from "./app.js";
+
+const q = (el, s) => el.querySelector(s);
+const qa = (el, s) => [...el.querySelectorAll(s)];
+const saveSettings = (patch) => post("/api/settings", patch);
+
+// ---------------------------------------------------------------- name + colours
+export function nameForm(el, st) {
+  el.innerHTML = `
+    <h3>What's her name?</h3>
+    <p class="lead">She's your own Lumi. Call her whatever you like -- you can change it later.</p>
+    <input type="text" class="big-name" maxlength="40" value="${esc(st.settings.name)}">
+    <h4>Her colours</h4>
+    <p class="hint">They colour her mind map, her room and the whole window.</p>
+    <div class="palette-slot"></div>`;
+  const look = lookForm(q(el, ".palette-slot"), st, { compact: true });
+  return {
+    async save() {
+      const name = q(el, ".big-name").value.trim();
+      if (!name) throw new Error("She needs a name.");
+      await saveSettings({ name });
+      await look.save?.();
+    },
+  };
+}
+
+export function lookForm(el, st, { compact = false } = {}) {
+  let s = st.settings;
+  const all = () => ({ ...palettes.PRESETS, ...(s.custom_palettes || {}) });
+  function render() {
+    const cards = Object.entries(all()).map(([id, p]) => `
+      <div class="card${s.palette === id ? " on" : ""}" data-id="${esc(id)}">
+        <b>${esc(p.name || id)}</b>
+        <div class="swatches">${["bg", "panel", "accent", "accent2", "warm", "ok"].map((k) => `<i style="background:${esc(p[k])}"></i>`).join("")}</div>
+      </div>`).join("");
+    const cur = palettes.resolve(s);
+    el.innerHTML = `
+      ${compact ? "" : `<h3>Look</h3><p class="lead">One palette colours her mind map, her room and every panel.</p>`}
+      <div class="cards">${cards}</div>
+      <h4>Make your own</h4>
+      <div class="row">
+        ${["bg", "panel", "text", "accent", "accent2", "warm", "ok", "danger"].map((k) => `
+          <label class="field" style="margin:0"><span>${k}</span><input type="color" data-k="${k}" value="${esc(cur[k])}"></label>`).join("")}
+      </div>
+      <div class="row" style="margin-top:8px">
+        <input type="text" class="pal-name" placeholder="Name for this palette" style="max-width:240px">
+        <button class="pal-save">Save as custom palette</button>
+        ${s.custom_palettes?.[s.palette] ? `<button class="danger pal-del">Delete "${esc(cur.name || s.palette)}"</button>` : ""}
+      </div>
+      <p class="hint">The colour pickers preview live; save to keep them.</p>`;
+    qa(el, ".card").forEach((c) => c.addEventListener("click", async () => {
+      s = (await saveSettings({ palette: c.dataset.id })).settings;
+      applyLook(s);
+      render();
+    }));
+    qa(el, "input[type=color]").forEach((inp) => inp.addEventListener("input", () => {
+      const p = { ...palettes.resolve(s) };
+      qa(el, "input[type=color]").forEach((i) => { p[i.dataset.k] = i.value; });
+      palettes.applyCss(p);
+    }));
+    q(el, ".pal-save").addEventListener("click", async () => {
+      const name = q(el, ".pal-name").value.trim() || "My palette";
+      const id = "custom-" + name.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 30);
+      const p = { name };
+      qa(el, "input[type=color]").forEach((i) => { p[i.dataset.k] = i.value; });
+      s = (await saveSettings({ palette: id, custom_palettes: { ...(s.custom_palettes || {}), [id]: p } })).settings;
+      applyLook(s);
+      render();
+      toast(`Saved "${name}".`);
+    });
+    q(el, ".pal-del")?.addEventListener("click", async () => {
+      const rest = { ...(s.custom_palettes || {}) };
+      delete rest[s.palette];
+      s = (await saveSettings({ palette: "lumi", custom_palettes: rest })).settings;
+      applyLook(s);
+      render();
+    });
+  }
+  render();
+  return {};
+}
+
+// ---------------------------------------------------------------- avatar
+export function avatarForm(el, st) {
+  const s = st.settings;
+  el.innerHTML = `
+    <h3>Avatar <span class="hint">(optional)</span></h3>
+    <p class="lead">Her mind map is the main display. If you'd like a body for her too, give her a VRM model -- she
+      stands in her room, breathes, blinks and talks along with her voice. You can skip this and add one later.</p>
+    <div class="row">
+      <input type="file" class="vrm" accept=".vrm" hidden>
+      <button class="pick">${s.avatar?.file ? "Replace the VRM…" : "Choose a .vrm file…"}</button>
+      ${s.avatar?.file ? `<label class="row"><input type="checkbox" class="show" ${s.avatar.enabled ? "checked" : ""}> show her avatar</label>
+        <button class="danger remove">Remove</button>` : ""}
+    </div>
+    <p class="hint">Only use models you have the rights to. VRoid Studio makes free ones you own. Files stay on this PC.</p>
+    <p class="status hint"></p>`;
+  q(el, ".pick").addEventListener("click", () => q(el, ".vrm").click());
+  q(el, ".vrm").addEventListener("change", async (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    q(el, ".status").textContent = "Uploading…";
+    try {
+      await api(`/api/avatar?name=${encodeURIComponent(f.name)}`, { method: "POST", body: f });
+      q(el, ".status").textContent = "Saved.";
+      await afterSettingsChange();
+      avatarForm(el, await get("/api/state"));
+    } catch (err) { q(el, ".status").textContent = err.message; }
+  });
+  q(el, ".show")?.addEventListener("change", async (e) => { await saveSettings({ avatar: { enabled: e.target.checked } }); afterSettingsChange(); });
+  q(el, ".remove")?.addEventListener("click", async () => {
+    await api("/api/avatar", { method: "DELETE" });
+    await afterSettingsChange();
+    avatarForm(el, await get("/api/state"));
+  });
+  return {};
+}
+
+// ---------------------------------------------------------------- voice
+export function voiceForm(el, st) {
+  const s = st.settings, v = s.voice;
+  el.innerHTML = `
+    <h3>Her voice</h3>
+    <p class="lead">Optional -- she's fully herself in text. Voices run only if you turn them on.</p>
+    <div class="level${v.engine === "none" ? " on" : ""}" data-e="none"><b>Text only</b><span>No voice. Nothing extra to install.</span></div>
+    <div class="level${v.engine === "chatterbox" ? " on" : ""}" data-e="chatterbox"><b>Chatterbox (recommended)</b>
+      <span>Runs on this PC. MIT-licensed code and voice model. Clones a short sample you give it -- that's how you design her
+      voice. Needs a one-time install (Settings → Components, a few GB with PyTorch); a GPU helps but isn't required.</span></div>
+    <div class="level${v.engine === "fish" ? " on" : ""}" data-e="fish"><b>Fish Audio (cloud, optional)</b>
+      <span>Their service, your API key. <b class="bad-text">Fish Audio's voice models are licensed for non-commercial use
+      only (CC-BY-NC-SA).</b></span></div>
+    <div class="cb" ${v.engine === "chatterbox" ? "" : "hidden"}>
+      <h4>Design her voice</h4>
+      <p class="hint">Record or pick 5-15 seconds of clean speech in the voice you want (yours, a friend's with their
+        OK, or a voice you made). WAV is best. Only use a voice you have permission to use.</p>
+      <div class="row"><input type="file" class="ref" accept=".wav,.mp3,.flac,.ogg" hidden>
+        <button class="pick-ref">${v.reference ? "Replace the sample…" : "Choose a voice sample…"}</button>
+        <span class="hint">${v.reference ? `Using ${esc(v.reference)}` : "No sample yet: Chatterbox's own default voice."}</span></div>
+      <label class="field"><span>Chatterbox server</span><input type="url" class="cb-url" value="${esc(v.chatterbox_url)}"></label>
+    </div>
+    <div class="fish" ${v.engine === "fish" ? "" : "hidden"}>
+      <label class="row"><input type="checkbox" class="nc" ${v.fish_nc_ack ? "checked" : ""}> I understand Fish Audio's
+        voices are for non-commercial use only.</label>
+      <label class="field"><span>Fish Audio voice (reference id)</span><input type="text" class="fish-id" value="${esc(v.fish_reference_id)}"></label>
+      <p class="hint">Your Fish Audio key goes in under Keys.</p>
+    </div>
+    <div class="row" style="margin-top:10px"><button class="try">Hear her</button><span class="hint try-msg"></span></div>`;
+  let engine = v.engine;
+  qa(el, ".level").forEach((l) => l.addEventListener("click", () => {
+    engine = l.dataset.e;
+    qa(el, ".level").forEach((x) => x.classList.toggle("on", x === l));
+    q(el, ".cb").hidden = engine !== "chatterbox";
+    q(el, ".fish").hidden = engine !== "fish";
+  }));
+  q(el, ".pick-ref").addEventListener("click", () => q(el, ".ref").click());
+  q(el, ".ref").addEventListener("change", async (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    try {
+      await api(`/api/voice/reference?name=${encodeURIComponent(f.name)}`, { method: "POST", body: f });
+      toast("Voice sample saved.");
+      voiceForm(el, await get("/api/state"));
+    } catch (err) { toast(err.message); }
+  });
+  const form = {
+    async save() {
+      await saveSettings({ voice: { engine, chatterbox_url: q(el, ".cb-url").value.trim(),
+        fish_reference_id: q(el, ".fish-id").value.trim(), fish_nc_ack: q(el, ".nc").checked } });
+    },
+  };
+  q(el, ".try").addEventListener("click", async () => {
+    await form.save();
+    q(el, ".try-msg").textContent = "One moment…";
+    await speak(`Hi, I'm ${s.name}. This is what I sound like.`);
+    q(el, ".try-msg").textContent = "";
+  });
+  return form;
+}
+
+// ---------------------------------------------------------------- personality
+const STARTS = [
+  ["Dry and direct", "Dry sense of humour. Blunt about bad code, generous about good code. Doesn't sugar-coat."],
+  ["Patient teacher", "Explains the why, not just the what. Likes seeing her user figure it out themselves."],
+  ["Quietly enthusiastic", "Gets visibly excited about clean solutions and clever tricks, but keeps it short."],
+  ["Sceptic", "Questions assumptions, asks for the failing test first, distrusts magic."],
+];
+export function personalityForm(el, st) {
+  const s = st.settings;
+  el.innerHTML = `
+    <h3>Her personality</h3>
+    <p class="lead">Lumi was never given a personality -- she grew one from what she actually said, and ${esc(s.name)}
+      will too: every few conversations she reflects and updates her own sheet (you can read, edit and undo it any
+      time in Settings → Personality). You can give her a modest place to start, or leave it blank.</p>
+    <div class="row">${STARTS.map(([t, v]) => `<button class="start" data-v="${esc(v)}">${esc(t)}</button>`).join("")}</div>
+    <label class="field"><span>Starting point (optional, a few lines)</span>
+      <textarea class="seed" rows="6" maxlength="1200" placeholder="e.g. Likes Rust. Thinks most YAML is a mistake. Teases me about my variable names.">${esc(s.personality_seed)}</textarea></label>
+    <label class="row"><input type="checkbox" class="thoughts" ${s.thoughts ? "checked" : ""}> Private thoughts: one
+      unspoken line before each reply, shown dim under it (Lumi's own habit)</label>
+    <label class="row"><input type="checkbox" class="evolve" ${s.evolve?.enabled ? "checked" : ""}> Let her personality grow
+      (a reflection every <input type="number" class="every" min="3" max="100" value="${s.evolve?.every_turns || 8}" style="width:64px"> messages)</label>
+    <div class="row" style="margin-top:8px"><button class="hello">Say hello in this personality</button>
+      <span class="hint hello-hint">${st.keys.nim || st.settings.provider.kind !== "nim" ? "" : "(works once her key is in, on the last stage)"}</span></div>
+    <div class="preview-hello" hidden></div>`;
+  qa(el, ".start").forEach((b) => b.addEventListener("click", () => { q(el, ".seed").value = b.dataset.v; }));
+  q(el, ".hello").addEventListener("click", async () => {
+    const box = q(el, ".preview-hello");
+    box.hidden = false;
+    box.textContent = "…";
+    const r = await post("/api/personality/preview", { seed: q(el, ".seed").value, name: s.name });
+    box.textContent = r.text || r.error;
+  });
+  return {
+    async save() {
+      await saveSettings({ personality_seed: q(el, ".seed").value.trim(), thoughts: q(el, ".thoughts").checked,
+        evolve: { enabled: q(el, ".evolve").checked, every_turns: Math.max(3, +q(el, ".every").value || 8) } });
+    },
+  };
+}
+
+// ---------------------------------------------------------------- brain + keys
+const KINDS = {
+  nim: ["NVIDIA NIM (default)", "Free key at build.nvidia.com. Cloud, fast, good models."],
+  openai: ["OpenAI-compatible", "Any service that speaks the OpenAI API (OpenRouter, Groq, your own server…)."],
+  ollama: ["Ollama", "Local models on this PC. No key."],
+  llamacpp: ["llama.cpp server", "A local llama-server. No key."],
+};
+const DEFAULT_URLS = {
+  nim: "https://integrate.api.nvidia.com/v1", openai: "https://api.openai.com/v1",
+  ollama: "http://127.0.0.1:11434/v1", llamacpp: "http://127.0.0.1:8080/v1",
+};
+export function keysForm(el, st) {
+  const s = st.settings, p = s.provider;
+  let kind = p.kind;
+  el.innerHTML = `
+    <h3>Her brain and keys</h3>
+    <p class="lead">Pick where her thinking happens. Keys go into Windows Credential Manager -- never into files, never
+      shown again, and each key is only ever sent to its own provider.</p>
+    ${Object.entries(KINDS).map(([k, [t, d]]) => `<div class="level${k === kind ? " on" : ""}" data-k="${k}"><b>${t}</b><span>${d}</span></div>`).join("")}
+    <div class="grid2">
+      <label class="field"><span>Address</span><input type="url" class="url" value="${esc(p.base_url)}"></label>
+      <label class="field"><span>Model</span><input type="text" class="model" list="models" value="${esc(p.model)}"><datalist id="models"></datalist></label>
+    </div>
+    <label class="field key-nim"><span>NVIDIA NIM API key ${st.keys.nim ? '<b class="ok-text">· saved</b>' : ""}</span>
+      <input type="password" class="k-nim" autocomplete="off" placeholder="${st.keys.nim ? "saved -- type to replace" : "nvapi-…"}"></label>
+    <label class="field key-openai"><span>API key for that endpoint ${st.keys.openai_compat ? `<b class="ok-text">· saved for ${esc(st.settings.openai_key_host)}</b>` : ""}
+      <span class="hint">(only ever sent to the host it was saved for -- change the address and you'll re-enter it)</span></span>
+      <input type="password" class="k-openai" autocomplete="off" placeholder="${st.keys.openai_compat ? "saved -- type to replace" : "optional for some servers"}"></label>
+    <div class="row"><button class="test">Test the connection</button><span class="test-msg hint"></span></div>`;
+  const showKeys = () => {
+    q(el, ".key-nim").hidden = kind !== "nim";
+    q(el, ".key-openai").hidden = kind !== "openai";
+  };
+  showKeys();
+  qa(el, ".level").forEach((l) => l.addEventListener("click", () => {
+    if (l.dataset.k === kind) return;
+    kind = l.dataset.k;
+    qa(el, ".level").forEach((x) => x.classList.toggle("on", x === l));
+    q(el, ".url").value = DEFAULT_URLS[kind];
+    q(el, ".model").value = { nim: "z-ai/glm-5.3-flash", ollama: "qwen3:8b", llamacpp: "local", openai: "" }[kind];
+    showKeys();
+  }));
+  const form = {
+    async save() {
+      const nim = q(el, ".k-nim").value.trim(), oa = q(el, ".k-openai").value.trim();
+      // the address first: the custom key is pinned to the host it is saved for
+      await saveSettings({ provider: { kind, base_url: q(el, ".url").value.trim(), model: q(el, ".model").value.trim() } });
+      if (nim) await post("/api/keys", { name: "nim", value: nim });
+      if (oa) await post("/api/keys", { name: "openai_compat", value: oa });
+      q(el, ".k-nim").value = ""; q(el, ".k-openai").value = "";
+    },
+  };
+  q(el, ".test").addEventListener("click", async () => {
+    const msg = q(el, ".test-msg");
+    msg.textContent = "Testing…";
+    try {
+      await form.save();
+      const r = await post("/api/provider/test");
+      if (r.ok) {
+        msg.innerHTML = `<span class="ok-text">Connected · ${r.models.length} models</span>`;
+        q(el, "#models").innerHTML = r.models.map((m) => `<option value="${esc(m)}">`).join("");
+      } else msg.innerHTML = `<span class="bad-text">${esc(r.error)}</span>`;
+    } catch (e) { msg.innerHTML = `<span class="bad-text">${esc(e.message)}</span>`; }
+  });
+  return form;
+}
+
+export function otherKeysForm(el, st) {
+  const row = (name, label, hint) => `
+    <label class="field"><span>${label} ${st.keys[name] ? '<b class="ok-text">· saved</b>' : ""}</span>
+      <div class="row"><input type="password" data-n="${name}" autocomplete="off" placeholder="${st.keys[name] ? "saved -- type to replace" : hint}" style="flex:1">
+      ${st.keys[name] ? `<button class="danger" data-clear="${name}">Remove</button>` : ""}</div></label>`;
+  el.innerHTML = `
+    <h4>Other keys</h4>
+    ${row("fish", "Fish Audio API key", "only if you use Fish Audio")}
+    ${row("discord", "Discord bot token", "only for Discord")}
+    ${row("hermes", "Hermes dashboard password", "only for a login-gated Hermes dashboard")}`;
+  qa(el, "[data-clear]").forEach((b) => b.addEventListener("click", async () => {
+    await post("/api/keys", { name: b.dataset.clear, value: "" });
+    otherKeysForm(el, await get("/api/state"));
+  }));
+  return {
+    async save() {
+      for (const inp of qa(el, "input[data-n]")) if (inp.value.trim()) await post("/api/keys", { name: inp.dataset.n, value: inp.value.trim() });
+    },
+  };
+}
+
+// ---------------------------------------------------------------- engine
+export function engineForm(el, st) {
+  const s = st.settings, h = s.hermes;
+  el.innerHTML = `
+    <h4>Agent engine</h4>
+    <div class="level${s.engine === "builtin" ? " on" : ""}" data-e="builtin"><b>Builtin (default)</b>
+      <span>Lumi-Nite's own small agent loop. Nothing to install.</span></div>
+    <div class="level${s.engine === "hermes" ? " on" : ""}" data-e="hermes"><b>Hermes Agent</b>
+      <span>NousResearch's agent (MIT) does the driving, if you have it installed and its dashboard running. She still
+      speaks as herself, and your approvals still decide: Hermes' own approval requests come to you here.</span></div>
+    <div class="h" ${s.engine === "hermes" ? "" : "hidden"}>
+      <div class="grid2">
+        <label class="field"><span>Hermes dashboard address</span><input type="url" class="h-url" value="${esc(h.url)}"></label>
+        <label class="field"><span>Dashboard username (login-gated dashboards only)</span><input type="text" class="h-user" value="${esc(h.username)}"></label>
+        <label class="field"><span>Model for Hermes (optional)</span><input type="text" class="h-model" value="${esc(h.model)}"></label>
+        <label class="field"><span>Effort</span><select class="h-effort">${["low", "medium", "high", "max"].map((e) => `<option${e === h.effort ? " selected" : ""}>${e}</option>`).join("")}</select></label>
+      </div>
+      <div class="row"><button class="h-test">Check the connection</button><span class="hint h-msg"></span></div>
+    </div>`;
+  let engine = s.engine;
+  qa(el, ".level").forEach((l) => l.addEventListener("click", () => {
+    engine = l.dataset.e;
+    qa(el, ".level").forEach((x) => x.classList.toggle("on", x === l));
+    q(el, ".h").hidden = engine !== "hermes";
+  }));
+  const form = {
+    async save() {
+      await saveSettings({ engine, hermes: { url: q(el, ".h-url").value.trim(), username: q(el, ".h-user").value.trim(),
+        model: q(el, ".h-model").value.trim(), effort: q(el, ".h-effort").value } });
+    },
+  };
+  q(el, ".h-test").addEventListener("click", async () => {
+    await form.save();
+    const r = await post("/api/hermes/check");
+    q(el, ".h-msg").innerHTML = r.ok ? '<span class="ok-text">Hermes is reachable.</span>' : `<span class="bad-text">${esc(r.error)}</span>`;
+  });
+  return form;
+}
+
+// ---------------------------------------------------------------- git + approvals
+const LEVELS = [
+  ["none", "Look only", "status, diff and log. She never commits."],
+  ["commit", "Commit", "She can stage and commit on the current branch."],
+  ["branch", "Commit + branch", "She can also create and switch branches, and merge."],
+  ["full", "Commit + branch + push", "She can also push (never forced)."],
+];
+export function gitForm(el, st) {
+  const s = st.settings;
+  el.innerHTML = `
+    <h3>Git freedom</h3>
+    <p class="lead">How much she may do in your repo on her own. Anything beyond the level is refused -- including when she
+      tries it through a shell command. Destructive git (force push, hard reset, rebase, amend, deleting branches,
+      clean) always asks you, every time, at every level, and can never be "always allowed".</p>
+    ${LEVELS.map(([k, t, d]) => `<div class="level${s.git_level === k ? " on" : ""}" data-l="${k}"><b>${t}</b><span>${d}</span></div>`).join("")}
+    ${st.git_installed ? "" : '<p class="warn">git isn\'t installed (or not on PATH), so the git tools won\'t work until it is.</p>'}
+    <h4>This workspace</h4><pre class="log-box gstat">…</pre>`;
+  qa(el, ".level").forEach((l) => l.addEventListener("click", async () => {
+    await saveSettings({ git_level: l.dataset.l });
+    qa(el, ".level").forEach((x) => x.classList.toggle("on", x === l));
+    afterSettingsChange();
+  }));
+  get("/api/git/status").then((r) => {
+    q(el, ".gstat").textContent = !r.repo ? "Not a git repository (or no workspace picked)." : r.error || `${r.status}\n\n${r.log}`;
+  });
+  return {};
+}
+
+const TOOL_INFO = {
+  read_file: "read a file", list_dir: "list a folder", glob: "find files", search: "search file contents",
+  write_file: "create / overwrite a file", edit_file: "edit a file", delete_file: "delete a file",
+  run_command: "run a shell command", git_status: "git status", git_diff: "git diff", git_log: "git log",
+  git_commit: "commit (within the git level)", git_branch: "branches (within the git level)",
+  git_merge: "merge (within the git level)", git_push: "push (within the git level)",
+  remember: "save a memory", recall: "search her memory", hermes_action: "Hermes' own actions",
+};
+const DEFAULTS = { read_file: "allow", list_dir: "allow", glob: "allow", search: "allow", recall: "allow", remember: "allow",
+  git_status: "allow", git_diff: "allow", git_log: "allow", git_commit: "allow", git_branch: "allow", git_merge: "ask",
+  git_push: "ask", write_file: "ask", edit_file: "ask", delete_file: "ask", run_command: "ask", hermes_action: "ask" };
+export function approvalsForm(el, st) {
+  let s = st.settings;
+  function render() {
+    el.innerHTML = `
+      <h3>Approvals</h3>
+      <p class="lead">What she can do without asking. <b>Ask</b> shows you a card with exactly what she wants to do (a diff for
+        file changes) and waits. Destructive commands always ask, whatever you set here.</p>
+      <table class="policies">${Object.entries(TOOL_INFO).map(([t, d]) => {
+        const pol = s.approvals?.[t] || DEFAULTS[t];
+        return `<tr><td><code>${t}</code></td><td class="hint">${d}</td><td><select data-t="${t}">
+          ${["allow", "ask", "deny"].map((p) => `<option${p === pol ? " selected" : ""}>${p}</option>`).join("")}</select></td></tr>`;
+      }).join("")}</table>
+      <h4>Always allowed</h4>
+      <div class="list">${(s.always_allow || []).map((k) => `<div class="item"><code class="grow">${esc(k)}</code>
+        <button class="danger" data-k="${esc(k)}">Forget</button></div>`).join("") || '<p class="hint">Nothing yet -- each "Always allow this" is remembered for exactly that tool and target.</p>'}</div>`;
+    qa(el, "select[data-t]").forEach((sel) => sel.addEventListener("change", async () => {
+      s = (await saveSettings({ approvals: { ...(s.approvals || {}), [sel.dataset.t]: sel.value } })).settings;
+    }));
+    qa(el, "button[data-k]").forEach((b) => b.addEventListener("click", async () => {
+      s = (await post("/api/approvals/always/remove", { key: b.dataset.k })).settings;
+      render();
+    }));
+  }
+  render();
+  return {};
+}
+
+// ---------------------------------------------------------------- her mind: personality, memories, knowledge, journal
+export async function personalitySheetForm(el) {
+  const m = await get("/api/mind/all");
+  el.innerHTML = `
+    <h4>Her personality sheet</h4>
+    <p class="hint">What she has actually shown, written by her reflection pass. Edit it freely; Undo goes back one version,
+      Reset goes back to your starting point.</p>
+    <textarea class="sheet-text" rows="12" maxlength="1200">${esc(m.personality)}</textarea>
+    <div class="row" style="margin-top:6px"><button class="primary s-save">Save</button><button class="s-undo">Undo</button>
+      <button class="s-reset">Reset to starting point</button><button class="s-reflect">Reflect now</button><span class="hint s-msg"></span></div>`;
+  const msg = (t) => { q(el, ".s-msg").textContent = t; };
+  const set = (r) => { q(el, ".sheet-text").value = r.personality ?? ""; };
+  q(el, ".s-save").addEventListener("click", async () => { set(await api("/api/personality", { method: "PUT", body: { text: q(el, ".sheet-text").value } })); msg("Saved."); });
+  q(el, ".s-undo").addEventListener("click", async () => { try { set(await post("/api/personality/undo")); msg("Back one version."); } catch (e) { msg(e.message); } });
+  q(el, ".s-reset").addEventListener("click", async () => { if (confirm("Reset her sheet to your starting point?")) { set(await post("/api/personality/reset")); msg("Reset."); } });
+  q(el, ".s-reflect").addEventListener("click", async () => { msg("Reflecting…"); const r = await post("/api/personality/reflect"); set(r); msg(r.result?.error || "Done."); });
+}
+
+export async function memoryForm(el) {
+  const m = await get("/api/mind/all");
+  const when = (t) => (t ? new Date(t * 1000).toLocaleDateString() : "");
+  el.innerHTML = `
+    <h3>Her memory</h3>
+    <p class="lead">Everything she keeps, readable and editable. <span class="badge secret">secret</span> entries live in
+      Windows Credential Manager, never in files, and never reach Discord or other Lumis.</p>
+    <h4>Standing memories</h4>
+    <div class="row"><input type="text" class="m-new" placeholder="Something she should always know…" style="flex:1">
+      <label class="row"><input type="checkbox" class="m-secret"> secret</label><button class="m-add">Add</button></div>
+    <div class="list m-list" style="margin-top:8px">${m.memories.map((x) => `
+      <div class="item" data-id="${x.id}"><div class="grow"><input type="text" value="${esc(x.text)}">
+        <div class="meta">${x.source === "her" ? "she saved this" : "you added this"} · ${when(x.t)}
+        ${x.pinned ? '<span class="badge pin">pinned</span>' : ""} ${x.secret ? '<span class="badge secret">secret</span>' : ""}</div></div>
+        <button data-a="pin">${x.pinned ? "Unpin" : "Pin"}</button><button data-a="secret">${x.secret ? "Unsecret" : "Secret"}</button>
+        <button data-a="save">Save</button><button class="danger" data-a="del">✕</button></div>`).join("") || '<p class="hint">Nothing yet.</p>'}</div>
+    <h4>Knowledge</h4>
+    <div class="grid2"><input type="text" class="k-title" placeholder="Title"><input type="text" class="k-cat" placeholder="Category (optional)"></div>
+    <textarea class="k-body" rows="3" placeholder="What she should know…" style="margin-top:6px"></textarea>
+    <div class="row" style="margin-top:6px"><label class="row"><input type="checkbox" class="k-secret"> secret</label><button class="k-add">Add note</button></div>
+    <div class="list k-list" style="margin-top:8px">${m.knowledge.map((k) => `
+      <div class="item" data-id="${k.id}"><div class="grow"><input type="text" class="t" value="${esc(k.title)}">
+        <textarea class="c" rows="3" style="margin-top:4px">${esc(k.content)}</textarea>
+        <div class="meta">${esc(k.category || "")} ${k.source === "her" ? "· she saved this" : ""} · ${when(k.t)} ${k.secret ? '<span class="badge secret">secret</span>' : ""}</div></div>
+        <button data-a="save">Save</button><button class="danger" data-a="del">✕</button></div>`).join("") || '<p class="hint">No notes yet.</p>'}</div>
+    <h4>Journal</h4>
+    <div class="list">${m.journal.slice().reverse().map((d) => `<div class="item" data-date="${esc(d.date)}"><div class="grow"><b>${esc(d.date)}</b><div>${esc(d.text)}</div></div>
+      <button class="danger" data-a="jdel">✕</button></div>`).join("") || '<p class="hint">She writes a line here when she reflects.</p>'}</div>
+    <h4>Recent private thoughts</h4>
+    <div class="list">${m.thoughts.slice(-30).reverse().map((t) => `<div class="item"><div class="grow"><i>${esc(t.text)}</i><div class="meta">${when(t.t)}</div></div></div>`).join("") || '<p class="hint">None yet.</p>'}</div>
+    ${m.thoughts.length ? '<div class="row" style="margin-top:6px"><button class="danger t-clear">Clear thoughts</button></div>' : ""}`;
+  const redo = () => memoryForm(el);
+  q(el, ".m-add").addEventListener("click", async () => {
+    try { await post("/api/memories", { text: q(el, ".m-new").value, secret: q(el, ".m-secret").checked }); redo(); } catch (e) { toast(e.message); }
+  });
+  q(el, ".k-add").addEventListener("click", async () => {
+    try {
+      await post("/api/knowledge", { title: q(el, ".k-title").value, content: q(el, ".k-body").value,
+        category: q(el, ".k-cat").value, secret: q(el, ".k-secret").checked });
+      redo();
+    } catch (e) { toast(e.message); }
+  });
+  qa(el, ".m-list .item").forEach((it) => it.addEventListener("click", async (e) => {
+    const a = e.target.dataset?.a;
+    if (!a) return;
+    const id = it.dataset.id, cur = m.memories.find((x) => x.id === id);
+    if (a === "del") { if (confirm("Delete this memory?")) await api(`/api/memories/${id}`, { method: "DELETE" }); }
+    else if (a === "save") await api(`/api/memories/${id}`, { method: "PATCH", body: { text: q(it, "input").value } });
+    else await api(`/api/memories/${id}`, { method: "PATCH", body: { [a === "pin" ? "pinned" : "secret"]: !cur[a === "pin" ? "pinned" : "secret"] } });
+    redo();
+  }));
+  qa(el, ".k-list .item").forEach((it) => it.addEventListener("click", async (e) => {
+    const a = e.target.dataset?.a;
+    if (!a) return;
+    if (a === "del") { if (confirm("Delete this note?")) await api(`/api/knowledge/${it.dataset.id}`, { method: "DELETE" }); }
+    else await api(`/api/knowledge/${it.dataset.id}`, { method: "PATCH", body: { title: q(it, ".t").value, content: q(it, ".c").value } });
+    redo();
+  }));
+  qa(el, "[data-a=jdel]").forEach((b) => b.addEventListener("click", async () => {
+    await api(`/api/journal/${encodeURIComponent(b.closest(".item").dataset.date)}`, { method: "DELETE" });
+    redo();
+  }));
+  q(el, ".t-clear")?.addEventListener("click", async () => { await post("/api/thoughts/clear"); redo(); });
+}
+
+// ---------------------------------------------------------------- discord + components
+export async function discordForm(el, st) {
+  const d = st.settings.discord;
+  const status = await get("/api/discord");
+  el.innerHTML = `
+    <h3>Discord</h3>
+    <p class="lead">Let her sit in a Discord server as a bot -- including a shared server where other people's Lumis hang out
+      and chat with each other.</p>
+    <div class="warn">On Discord she has <b>no tools, no access to your files or workspace, and none of your private chat</b>.
+      Secret memories are never shown to her there, and every message she sends is checked for keys and secrets first --
+      anything that looks like a leak is redacted or not sent.</div>
+    <ol class="hint">
+      <li>Make an application + bot at discord.com/developers, turn on the <b>Message Content</b> intent, copy its token.</li>
+      <li>Paste the token under Keys, invite the bot to the server, and list the channel ids she may talk in.</li>
+      <li>Install the Discord component (Components tab), then Start.</li>
+    </ol>
+    <label class="field"><span>Channel ids (comma separated)</span><input type="text" class="chan" value="${esc((d.channel_ids || []).join(", "))}"></label>
+    <label class="row"><input type="checkbox" class="lumis" ${d.talk_to_lumis ? "checked" : ""}> Chat with other Lumis (bots) when they mention her</label>
+    <label class="row">At most <input type="number" class="maxt" min="1" max="20" value="${d.max_lumi_turns}" style="width:64px"> replies in a row to bots (stops endless loops)</label>
+    <label class="row"><input type="checkbox" class="auto" ${d.autostart ? "checked" : ""}> Start with the app</label>
+    <div class="row" style="margin-top:10px"><button class="primary go">${status.running ? "Stop" : "Start"}</button>
+      <span class="hint">${status.running ? `Online as ${esc(status.user || "…")}` : status.error ? `<span class="bad-text">${esc(status.error)}</span>` : status.token_set ? "Token saved." : "No token yet."}</span></div>`;
+  const form = {
+    async save() {
+      await saveSettings({ discord: { channel_ids: q(el, ".chan").value.split(/[\s,]+/).filter((x) => /^\d+$/.test(x)),
+        talk_to_lumis: q(el, ".lumis").checked, max_lumi_turns: Math.max(1, +q(el, ".maxt").value || 4), autostart: q(el, ".auto").checked } });
+    },
+  };
+  q(el, ".go").addEventListener("click", async () => {
+    try {
+      await form.save();
+      await post(`/api/discord/${status.running ? "stop" : "start"}`);
+      setTimeout(async () => discordForm(el, await get("/api/state")), 1500);
+    } catch (e) { toast(e.message); }
+  });
+  return form;
+}
+
+export async function componentsForm(el) {
+  const c = await get("/api/components");
+  const job = (j) => (j ? `<pre class="log-box">${esc((j.log || []).slice(-40).join("\n"))}</pre><p class="hint">${esc(j.state)}</p>` : "");
+  el.innerHTML = `
+    <h3>Components</h3>
+    <p class="lead">Heavier parts, only if you want them. They install under your Lumi-Nite folder (no admin rights) and
+      need Python 3.10+ on this PC.${c.python ? "" : ' <b class="bad-text">No Python 3.10+ found.</b>'}</p>
+    <h4>Discord (discord.py, MIT)</h4>
+    <div class="row">${c.discord.installed ? '<span class="ok-text">Installed</span>' : '<button data-i="discord">Install</button>'}</div>${job(c.discord.job)}
+    <h4>Chatterbox voice (MIT, with PyTorch -- a few GB)</h4>
+    <div class="row">${c.chatterbox.installed ? `<span class="ok-text">Installed</span>
+      <button data-cb="${c.chatterbox.running ? "stop" : "start"}">${c.chatterbox.running ? "Stop" : "Start"} the voice server</button>
+      <span class="hint">${c.chatterbox.running ? "Running (the first line takes a while: the model loads)" : ""}</span>` : '<button data-i="chatterbox">Install</button>'}</div>${job(c.chatterbox.job)}`;
+  qa(el, "[data-i]").forEach((b) => b.addEventListener("click", async () => {
+    try { await post(`/api/components/${b.dataset.i}/install`); } catch (e) { toast(e.message); }
+    const tick = setInterval(async () => {
+      if (!el.isConnected) return clearInterval(tick);
+      await componentsForm(el);
+      const s = await get("/api/components");
+      if (s[b.dataset.i]?.job?.state !== "running") clearInterval(tick);
+    }, 2000);
+  }));
+  qa(el, "[data-cb]").forEach((b) => b.addEventListener("click", async () => {
+    try { await post(`/api/chatterbox/${b.dataset.cb}`); componentsForm(el); } catch (e) { toast(e.message); }
+  }));
+}

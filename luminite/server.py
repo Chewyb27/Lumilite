@@ -1,0 +1,505 @@
+"""The local API the window talks to.
+
+Security model (the server can touch the user's files, so it is locked to this one window):
+  * binds 127.0.0.1 only, on a random free port
+  * every /api call needs X-Lumi-Token: a random per-launch token handed to the window in the URL fragment (which
+    browsers never send anywhere). Other web pages can't read it, and the custom header means a cross-site request
+    can't even be sent without a CORS preflight, which this server never approves (no CORS headers at all).
+  * the Host header must be our own loopback address (stops DNS-rebinding)
+  * secrets go in through /api/keys and never come back out; uploads are size-capped and saved under fixed names
+"""
+
+from __future__ import annotations
+
+import hmac
+import json
+import queue
+import re
+import secrets as pysecrets
+import threading
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import (APP_NAME, __version__, agent, approvals, components, discord_bot, events, gitdrv, hermes, inner_state,
+               keystore, llm, mind_store, mindviz, paths, persona, settings, tts)
+
+TOKEN = pysecrets.token_urlsafe(32)
+MAX_AVATAR = 100 * 1024 * 1024
+MAX_VOICE = 20 * 1024 * 1024
+
+app = FastAPI(title=APP_NAME, docs_url=None, redoc_url=None, openapi_url=None)
+_allowed_hosts: set[str] = set()
+
+
+def allow_port(port: int) -> None:
+    _allowed_hosts.update({f"127.0.0.1:{port}", f"localhost:{port}"})
+
+
+@app.middleware("http")
+async def lock(request: Request, call_next):
+    host = request.headers.get("host", "")
+    if _allowed_hosts and host not in _allowed_hosts:
+        return JSONResponse({"error": "wrong host"}, status_code=403)
+    if request.url.path.startswith("/api/"):
+        given = request.headers.get("x-lumi-token", "")
+        if not hmac.compare_digest(given.encode(), TOKEN.encode()):
+            return JSONResponse({"error": "not this window"}, status_code=401)
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Content-Security-Policy"] = (
+        f"default-src 'self'; script-src 'self' {_importmap_hash()}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+        "media-src 'self' blob:; connect-src 'self' blob:; worker-src 'self' blob:; frame-ancestors 'none'; "
+        "object-src 'none'; base-uri 'none'; form-action 'none'")
+    return response
+
+
+_hash_cache: dict = {}
+
+
+def _importmap_hash() -> str:
+    """CSP allows no inline script except the page's import map, by its exact sha256."""
+    if "v" not in _hash_cache:
+        import base64
+        import hashlib
+        try:
+            html = (paths.static_dir() / "index.html").read_text(encoding="utf-8")
+        except OSError:
+            return ""
+        m = re.search(r'<script type="importmap">(.*?)</script>', html, re.DOTALL)
+        _hash_cache["v"] = (f"'sha256-{base64.b64encode(hashlib.sha256(m.group(1).encode()).digest()).decode()}'"
+                            if m else "")
+    return _hash_cache["v"]
+
+
+def _bad(msg: str, code: int = 400):
+    raise HTTPException(code, msg)
+
+
+async def _json(request: Request) -> dict:
+    try:
+        body = await request.json()
+    except ValueError:
+        _bad("expected JSON")
+    if not isinstance(body, dict):
+        _bad("expected a JSON object")
+    return body
+
+
+# ---------------------------------------------------------------- state & settings
+def _public_settings(s: dict) -> dict:
+    return s   # settings never hold secrets (settings.update refuses them); kept as a seam
+
+
+@app.get("/api/state")
+def state():
+    s = settings.load()
+    ws = s.get("workspace") or ""
+    return {"version": __version__, "settings": _public_settings(s), "keys": keystore.status(),
+            "setup_complete": settings.setup_complete(s), "stages": settings.STAGES,
+            "workspace": {"path": ws, "exists": bool(ws) and Path(ws).is_dir(),
+                          "git": bool(ws) and Path(ws).is_dir() and gitdrv.is_repo(ws)},
+            "git_installed": gitdrv.available(), "mood": inner_state.for_map()}
+
+
+@app.post("/api/settings")
+async def update_settings(request: Request):
+    try:
+        return {"settings": settings.update(await _json(request))}
+    except ValueError as e:
+        _bad(str(e))
+
+
+@app.post("/api/setup/stage")
+async def setup_stage(request: Request):
+    body = await _json(request)
+    try:
+        s = settings.mark_stage(str(body.get("stage")))
+    except ValueError as e:
+        _bad(str(e))
+    if body.get("stage") == "personality" and not persona.load_sheet() and s.get("personality_seed"):
+        persona.save_sheet(s["personality_seed"], keep_undo=False)
+    return {"settings": s, "setup_complete": settings.setup_complete(s)}
+
+
+@app.post("/api/keys")
+async def set_key(request: Request):
+    body = await _json(request)
+    name = str(body.get("name") or "")
+    if name not in keystore.NAMES:
+        _bad("unknown key name")
+    try:
+        keystore.set_secret(name, str(body.get("value") or ""))
+    except keystore.SecretStoreError as e:
+        _bad(str(e), 500)
+    if name == "openai_compat":
+        from urllib.parse import urlsplit
+        settings.update({"openai_key_host": (urlsplit(settings.load()["provider"]["base_url"]).hostname or "").lower()})
+    return {"keys": keystore.status()}
+
+
+@app.post("/api/provider/test")
+def provider_test():
+    s = settings.load()
+    try:
+        models = llm.from_settings(s).models()
+        return {"ok": True, "models": models[:500]}
+    except (llm.LLMError, Exception) as e:   # noqa: BLE001
+        return {"ok": False, "error": str(e)[:300] if isinstance(e, llm.LLMError) else f"{type(e).__name__}"}
+
+
+@app.post("/api/workspace")
+async def set_workspace(request: Request):
+    path = str((await _json(request)).get("path") or "").strip().strip('"')
+    if path and not Path(path).is_dir():
+        _bad("That folder doesn't exist.")
+    s = settings.load()
+    path = str(Path(path).resolve()) if path else ""
+    recent = [p for p in [path, *s.get("recent_workspaces", [])] if p][:8]
+    settings.update({"workspace": path, "recent_workspaces": list(dict.fromkeys(recent))})
+    return state()
+
+
+@app.get("/api/git/status")
+def git_status():
+    ws = settings.load().get("workspace") or ""
+    if not ws or not gitdrv.is_repo(ws):
+        return {"repo": False}
+    try:
+        return {"repo": True, "status": gitdrv.status(ws), "log": gitdrv.log(ws, 8)}
+    except gitdrv.GitError as e:
+        return {"repo": True, "error": str(e)[:300]}
+
+
+# ---------------------------------------------------------------- chat
+@app.post("/api/chat")
+async def chat(request: Request):
+    text = str((await _json(request)).get("text") or "").strip()
+    if not text:
+        _bad("say something")
+    if len(text) > 20000:
+        _bad("that message is too long")
+    q: queue.Queue = queue.Queue()
+
+    def work():
+        try:
+            agent.run_turn(text, q.put)
+        except agent.Busy as e:
+            q.put({"type": "error", "message": str(e)})
+        finally:
+            q.put(None)
+
+    threading.Thread(target=work, daemon=True, name="turn").start()
+
+    def stream():
+        while True:
+            ev = q.get()
+            if ev is None:
+                break
+            yield f"data: {json.dumps(ev)}\n\n"
+
+    return StreamingResponse(stream(), media_type="text/event-stream")
+
+
+@app.post("/api/chat/stop")
+def chat_stop():
+    agent.cancel()
+    return {"ok": True}
+
+
+@app.get("/api/history")
+def get_history():
+    return {"history": mind_store.history()[-200:]}
+
+
+@app.post("/api/history/clear")
+def clear_history():
+    mind_store.clear_history()
+    return {"ok": True}
+
+
+@app.get("/api/approvals")
+def list_approvals():
+    return {"pending": approvals.manager.pending()}
+
+
+@app.post("/api/approvals/{rid}")
+async def answer_approval(rid: str, request: Request):
+    choice = str((await _json(request)).get("choice") or "")
+    try:
+        ok = approvals.manager.answer(rid, choice)
+    except ValueError as e:
+        _bad(str(e))
+    return {"ok": ok}
+
+
+@app.post("/api/approvals/always/remove")
+async def remove_always(request: Request):
+    key = str((await _json(request)).get("key") or "")
+    s = settings.load()
+    return {"settings": settings.update({"always_allow": [k for k in s["always_allow"] if k != key]})}
+
+
+# ---------------------------------------------------------------- the mind map
+@app.get("/api/mind/nodes")
+def mind_nodes():
+    return mindviz.nodes()
+
+
+@app.get("/api/mind/graph")
+def mind_graph():
+    return mindviz.graph()
+
+
+@app.get("/api/mind/events")
+def mind_events(since: int = 0):
+    return events.since(since)
+
+
+# ---------------------------------------------------------------- memory management
+@app.get("/api/mind/all")
+def mind_all():
+    return {"memories": mind_store.memories(), "knowledge": mind_store.knowledge(), "journal": mind_store.journal(),
+            "thoughts": mind_store.thoughts()[-100:], "personality": persona.load_sheet(),
+            "seed": settings.load().get("personality_seed", "")}
+
+
+@app.post("/api/memories")
+async def add_memory(request: Request):
+    b = await _json(request)
+    try:
+        return mind_store.add_memory(str(b.get("text") or ""), bool(b.get("pinned")), bool(b.get("secret")))
+    except ValueError as e:
+        _bad(str(e))
+
+
+@app.patch("/api/memories/{mid}")
+async def edit_memory(mid: str, request: Request):
+    b = await _json(request)
+    try:
+        return mind_store.update_memory(mid, **{k: b[k] for k in ("text", "pinned", "secret") if k in b})
+    except KeyError:
+        _bad("no such memory", 404)
+
+
+@app.delete("/api/memories/{mid}")
+def remove_memory(mid: str):
+    try:
+        mind_store.delete_memory(mid)
+    except KeyError:
+        _bad("no such memory", 404)
+    return {"ok": True}
+
+
+@app.post("/api/knowledge")
+async def add_note(request: Request):
+    b = await _json(request)
+    try:
+        return mind_store.add_knowledge(str(b.get("title") or ""), str(b.get("content") or ""),
+                                        str(b.get("category") or ""), bool(b.get("secret")))
+    except ValueError as e:
+        _bad(str(e))
+
+
+@app.patch("/api/knowledge/{kid}")
+async def edit_note(kid: str, request: Request):
+    b = await _json(request)
+    try:
+        return mind_store.update_knowledge(kid, **{k: b[k] for k in ("title", "content", "category", "secret") if k in b})
+    except KeyError:
+        _bad("no such note", 404)
+
+
+@app.delete("/api/knowledge/{kid}")
+def remove_note(kid: str):
+    try:
+        mind_store.delete_knowledge(kid)
+    except KeyError:
+        _bad("no such note", 404)
+    return {"ok": True}
+
+
+@app.delete("/api/journal/{date}")
+def remove_journal(date: str):
+    mind_store.delete_journal(date)
+    return {"ok": True}
+
+
+@app.post("/api/thoughts/clear")
+def clear_thoughts():
+    mind_store.clear_thoughts()
+    return {"ok": True}
+
+
+@app.put("/api/personality")
+async def put_personality(request: Request):
+    persona.save_sheet(str((await _json(request)).get("text") or ""))
+    return {"personality": persona.load_sheet()}
+
+
+@app.post("/api/personality/undo")
+def undo_personality():
+    try:
+        return {"personality": persona.undo_sheet()}
+    except ValueError as e:
+        _bad(str(e))
+
+
+@app.post("/api/personality/reset")
+def reset_personality():
+    return {"personality": persona.reset_sheet(settings.load().get("personality_seed", ""))}
+
+
+@app.post("/api/personality/reflect")
+def reflect():
+    return {"result": agent.reflect_now(), "personality": persona.load_sheet()}
+
+
+@app.post("/api/personality/preview")
+async def preview_personality(request: Request):
+    """Setup's personality stage: let her say hello in the personality being designed (no history, no tools)."""
+    b = await _json(request)
+    s = {**settings.load(), "personality_seed": str(b.get("seed") or "")[:1200], "name": str(b.get("name") or "Lumi")[:40]}
+    system = persona.BASE_PROMPT.format(name=s["name"]) + (
+        "\n\nYour personality (stay consistent with it):\n" + s["personality_seed"] if s["personality_seed"] else "")
+    try:
+        out = llm.from_settings(s).stream([{"role": "system", "content": system},
+                                           {"role": "user", "content": "Hi! Introduce yourself in two or three sentences."}],
+                                          max_tokens=300)
+        return {"text": persona.extract_thought(out["content"])[0].strip()}
+    except llm.LLMError as e:
+        return {"error": str(e)}
+
+
+# ---------------------------------------------------------------- avatar & voice
+def _safe_name(name: str, exts: tuple) -> str:
+    stem = re.sub(r"[^A-Za-z0-9_.-]", "_", Path(name or "file").name)[:60]
+    if not stem.lower().endswith(exts):
+        _bad(f"expected a {' or '.join(exts)} file")
+    return stem
+
+
+async def _read_capped(request: Request, cap: int) -> bytes:
+    data = bytearray()
+    async for chunk in request.stream():
+        data.extend(chunk)
+        if len(data) > cap:
+            _bad(f"file is larger than {cap // (1024 * 1024)} MB", 413)
+    return bytes(data)
+
+
+@app.post("/api/avatar")
+async def upload_avatar(request: Request, name: str = "avatar.vrm"):
+    _safe_name(name, (".vrm",))
+    data = await _read_capped(request, MAX_AVATAR)
+    if data[:4] != b"glTF":
+        _bad("that doesn't look like a VRM (glTF binary) file")
+    target = paths.sub("avatars") / "avatar.vrm"
+    tmp = target.with_suffix(".tmp")
+    tmp.write_bytes(data)
+    tmp.replace(target)
+    settings.update({"avatar": {"file": "avatar.vrm", "enabled": True}})
+    return {"ok": True}
+
+
+@app.get("/api/avatar")
+def get_avatar():
+    p = paths.sub("avatars") / "avatar.vrm"
+    if not p.is_file():
+        _bad("no avatar", 404)
+    return FileResponse(p, media_type="model/gltf-binary")
+
+
+@app.delete("/api/avatar")
+def delete_avatar():
+    (paths.sub("avatars") / "avatar.vrm").unlink(missing_ok=True)
+    settings.update({"avatar": {"file": "", "enabled": False}})
+    return {"ok": True}
+
+
+@app.post("/api/voice/reference")
+async def upload_voice(request: Request, name: str = "voice.wav"):
+    _safe_name(name, (".wav", ".mp3", ".flac", ".ogg"))
+    data = await _read_capped(request, MAX_VOICE)
+    ext = Path(name).suffix.lower()
+    target = paths.sub("voices") / f"reference{ext}"
+    for old in paths.sub("voices").glob("reference.*"):
+        old.unlink(missing_ok=True)
+    target.write_bytes(data)
+    settings.update({"voice": {"reference": target.name}})
+    return {"ok": True, "reference": target.name}
+
+
+@app.post("/api/tts")
+async def speak(request: Request):
+    text = str((await _json(request)).get("text") or "")
+    try:
+        audio, mime = tts.synthesize(text)
+    except tts.TTSError as e:
+        return JSONResponse({"error": str(e)}, status_code=409)
+    return Response(audio, media_type=mime)
+
+
+# ---------------------------------------------------------------- components, discord, hermes
+@app.get("/api/components")
+def components_status():
+    return components.status()
+
+
+@app.post("/api/components/{name}/install")
+def components_install(name: str):
+    try:
+        components.install(name)
+    except (ValueError, RuntimeError) as e:
+        _bad(str(e))
+    return components.status()
+
+
+@app.post("/api/chatterbox/{action}")
+def chatterbox(action: str):
+    try:
+        if action == "start":
+            port = int(re.search(r":(\d+)", settings.load()["voice"]["chatterbox_url"] + ":8004").group(1))
+            components.start_chatterbox(port)
+        elif action == "stop":
+            components.stop_chatterbox()
+        else:
+            _bad("start or stop")
+    except RuntimeError as e:
+        _bad(str(e))
+    return components.status()
+
+
+@app.get("/api/discord")
+def discord_status():
+    return discord_bot.status()
+
+
+@app.post("/api/discord/{action}")
+def discord_action(action: str):
+    try:
+        if action == "start":
+            return discord_bot.start()
+        if action == "stop":
+            return discord_bot.stop()
+    except RuntimeError as e:
+        _bad(str(e))
+    _bad("start or stop")
+
+
+@app.post("/api/hermes/check")
+def hermes_check():
+    return hermes.check(settings.load())
+
+
+# ---------------------------------------------------------------- the UI
+@app.get("/")
+def index():
+    return FileResponse(paths.static_dir() / "index.html")
+
+
+app.mount("/", StaticFiles(directory=str(paths.static_dir())), name="static")

@@ -1,0 +1,75 @@
+# Third-party notices, licensing and provenance
+
+## Policy
+
+Lumi-Nite must be legally distributable in at least New Zealand, the United States and the European Union.
+
+1. Code dependencies are permissive only: MIT, BSD, Apache-2.0 (or equivalent). No GPL/AGPL/LGPL code is linked or
+   bundled.
+2. Model weights follow the same rule. Anything non-commercial or restrictive is never bundled or downloaded by
+   default, and the UI states the restriction where the user chooses it.
+3. Every dependency in actual use is listed here.
+4. Original code in this repository is MIT licensed (`LICENSE`).
+
+## Bundled with the app
+
+| Package | License | Role |
+| --- | --- | --- |
+| pywebview | BSD-3-Clause | The native window (WebView2 on Windows) |
+| FastAPI | MIT | Local API server |
+| Starlette (via FastAPI) | BSD-3-Clause | ASGI toolkit |
+| Pydantic (via FastAPI) | MIT | Data validation |
+| uvicorn | BSD-3-Clause | API server runtime |
+| httpx | BSD-3-Clause | HTTP client for model providers, Fish Audio, Hermes |
+| keyring | MIT | Windows Credential Manager access |
+| websockets | BSD-3-Clause | Hermes gateway client |
+| three.js r169 (`static/vendor/three`) | MIT | 3D rendering (mind map, room) -- LICENSE kept alongside |
+| GLTFLoader, BufferGeometryUtils (three.js examples) | MIT | Loading VRM/glTF avatars |
+| @pixiv/three-vrm (`static/vendor/three-vrm`) | MIT | VRM avatars -- LICENSE kept alongside |
+| marked (`static/vendor/marked`) | MIT | Markdown in chat -- LICENSE kept alongside |
+| DOMPurify (`static/vendor/dompurify`) | Apache-2.0 OR MPL-2.0 (used under Apache-2.0) | Sanitising rendered Markdown -- LICENSE kept alongside |
+
+Build-time only: PyInstaller (GPL-2.0 **with the bootloader exception**, which explicitly allows distributing the
+bundled output under any license) and pytest (MIT). numpy (BSD-3-Clause) is optional in development and is not
+bundled; the mind map uses a pure-Python layout without it.
+
+## Installed only when the user asks (Settings -> Components)
+
+| Component | License | Note |
+| --- | --- | --- |
+| discord.py | MIT | Discord bot mode |
+| chatterbox-tts (Resemble AI) | MIT (code **and** weights) | Default local voice; runs in its own venv with PyTorch (BSD-3-Clause) |
+
+## Used only if the user opts in, never bundled
+
+| Component | License | Note |
+| --- | --- | --- |
+| Fish Audio (cloud API) | Fish Audio terms; fish-speech weights CC-BY-NC-SA 4.0 | **Non-commercial.** Needs the user's own key and an explicit "non-commercial" acknowledgement in Settings -> Voice. |
+| Hermes Agent (NousResearch) | MIT | Optional agent engine the user installs themselves; Lumi-Nite talks to it, never redistributes it. |
+| Model providers (NVIDIA NIM, OpenAI-compatible services, Ollama, llama.cpp) | Their own terms | Reached with the user's own keys/servers; no model is bundled. |
+
+## Provenance: what comes from Lumi, and the Riko check
+
+Lumi-Nite reuses parts of **Lumi** (github.com/Chewyb27/Lumi), the author's own project, written after Lumi diverged
+from "Project Riko" (github.com/rayenfeng/riko_project):
+
+| In Lumi-Nite | From Lumi |
+| --- | --- |
+| `static/mind_map.js` | `server/static/mind_map.js`, vendored with small marked "Lumi-Nite" edits |
+| `static/room.js` grid shader + visualizer ring | `server/static/app.js` "Environment: floor grid + circular audio-visualizer wall" |
+| `luminite/persona.py` base prompt, thoughts addendum, sheet prompt | `character_config.yaml` persona, `thoughts.py`, `context_store.py` |
+| `luminite/inner_state.py` | `server/process/inner_state.py` (mood model, same numbers) |
+| `luminite/events.py`, `luminite/mindviz.py` | `server/process/mind_events.py`, `mind_viz.py` (event feed, meaning map) |
+| `luminite/hermes.py` protocol | `server/process/hermes_ws_bridge.py`, `static/hermes_tui_gateway_client.js` |
+
+**Nothing comes from Riko.** Checked on 2026-10-30 by comparing every Lumi-Nite source file (vendor libraries
+excluded) with the Riko repository: no shared line of 30+ characters and no shared 6-word run beyond generic library
+idioms (`renderer.render(scene, camera)`, `self.send_header("Content-Length", ...)`, the three-vrm loader
+registration from its own docs, Fish Audio's public API URL). Riko's prompts, pipeline and files are not used.
+
+## What we deliberately do not use
+
+- Anything from the riko_project lineage.
+- Copyleft libraries, even at build time where avoidable.
+- Bundled model weights, voices or avatars of any kind: the user brings their own (and the UI asks them to use only
+  voices and models they have the rights to).

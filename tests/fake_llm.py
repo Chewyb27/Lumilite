@@ -1,0 +1,98 @@
+"""A scripted OpenAI-compatible chat server for tests and UI runs -- no network, no model.
+
+Behaviour per request (decided from the conversation it is sent):
+  * no tool results yet and the user asked to "write" -> a thought, a sentence, and a write_file tool call
+  * user asked to "push --force" -> a run_command tool call with a destructive command
+  * user asked to "commit" -> git_commit
+  * otherwise / after a tool result -> a thought and a plain reply that mentions what came back
+  * a reflection prompt ("personality sheet") -> JSON with a sheet, a journal line and a mood read
+
+    python tests/fake_llm.py --port 8099
+"""
+
+import argparse
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+calls: list = []
+
+
+def _plan(body: dict):
+    msgs = body.get("messages") or []
+    last_user = next((m["content"] for m in reversed(msgs) if m.get("role") == "user"), "") or ""
+    tool_results = [m for m in msgs if m.get("role") == "tool"]
+    if "personality sheet" in last_user:
+        return {"content": json.dumps({"personality": "Opinions & stances:\n- Prefers small functions\nRunning bits:\n- Calls YAML 'the whitespace swamp'",
+                                       "journal": "We wrote a hello file together.",
+                                       "mood": {"valence": 0.5, "activation": 0.4, "energy": 0.7}})}
+    if tool_results:
+        return {"content": f"<think>That went fine.</think>Done -- the tool said: {tool_results[-1]['content'][:80]}"}
+    low = last_user.lower()
+    if "push --force" in low:
+        return {"content": "<think>Risky.</think>Forcing it.", "tool": ("run_command", {"command": "git push --force origin main"})}
+    if "write" in low:
+        return {"content": "<think>Easy one.</think>Writing it now.", "tool": ("write_file", {"path": "hello.txt", "content": "hi from her\n"})}
+    if "commit" in low:
+        return {"content": "<think>Commit time.</think>Committing.", "tool": ("git_commit", {"message": "Add hello"})}
+    if "outside" in low:
+        return {"content": "Peeking.", "tool": ("read_file", {"path": "../secret.txt"})}
+    return {"content": "<think>Nice to hear from them.</think>Hey! What are we building today?"}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        body = json.dumps({"data": [{"id": "fake-model"}, {"id": "fake-model-2"}]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
+        calls.append({"path": self.path, "auth": self.headers.get("Authorization"), "body": body})
+        plan = _plan(body)
+        if not body.get("stream"):
+            out = json.dumps({"choices": [{"message": {"role": "assistant", "content": plan["content"]}}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+
+        def send(obj):
+            self.wfile.write(f"data: {json.dumps(obj)}\n\n".encode())
+            self.wfile.flush()
+
+        text = plan["content"]
+        for i in range(0, len(text), 7):            # small chunks: exercises the thought stripper
+            send({"choices": [{"delta": {"content": text[i:i + 7]}}]})
+        if plan.get("tool"):
+            name, args = plan["tool"]
+            a = json.dumps(args)
+            send({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_1", "function": {"name": name, "arguments": a[:10]}}]}}]})
+            send({"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": a[10:]}}]}}]})
+            send({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]})
+        else:
+            send({"choices": [{"delta": {}, "finish_reason": "stop"}]})
+        self.wfile.write(b"data: [DONE]\n\n")
+
+
+def serve(port: int = 0):
+    srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--port", type=int, default=8099)
+    ThreadingHTTPServer(("127.0.0.1", ap.parse_args().port), Handler).serve_forever()

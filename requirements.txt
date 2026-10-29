@@ -1,0 +1,7 @@
+# Core (light by design -- heavy optional parts install from Settings -> Components)
+pywebview>=5.0
+fastapi>=0.110
+uvicorn>=0.29
+httpx>=0.27
+keyring>=25.0
+websockets>=12.0

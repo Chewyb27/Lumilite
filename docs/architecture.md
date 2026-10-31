@@ -8,6 +8,7 @@ Lumi-Nite.exe
   window (WebView2)                         static/
     app.js        layout, chat, audio         mind_map.js   Lumi's renderer (vendored)
     setup.js      the five stages             room.js       Lumi's floor grid + visualizer ring, VRM avatar
+    headtrack.js  camera -> head position for the room's parallax (headtrack_worker.js finds the face; opt-in, local)
     settings.js   tabs                        palettes.js   one palette -> CSS, room, mind map
     forms.js      shared by both              api.js        token + fetch/SSE helpers
         |  HTTP, 127.0.0.1, X-Lumi-Token

@@ -14,6 +14,9 @@ const VIS_BAR_COUNT = 48;
 const VIS_RADIUS = 2.55;
 const VIS_BASE_HEIGHT = 0.03;
 const VIS_MAX_AMPLITUDE = 0.9;
+const SCREEN_PLANE = 0.8;       // where the "glass" sits, as a fraction of the way to the subject: Lumi stands just behind it
+const HEAD_SMOOTHING = 14;      // how quickly the view follows the head (per second)
+const HEAD_LIMIT = 0.6;         // furthest the eye may leave its resting spot, as a fraction of the viewing distance
 
 export function createRoom(canvas, { colors, getAnalyser }) {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: "low-power" });
@@ -121,11 +124,31 @@ export function createRoom(canvas, { colors, getAnalyser }) {
     vrm = null;
     frameCamera();
   }
+  const restPosition = new THREE.Vector3();
+  let screenDistance = 1;
   function frameCamera() {
     if (vrm) { camera.position.set(0, 1.35, 3.1); camera.lookAt(0, 1.0, 0); }
     else { camera.position.set(0, 1.9, 6.4); camera.lookAt(0, 0.35, 0); }
+    restPosition.copy(camera.position);
+    screenDistance = camera.position.distanceTo(vrm ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(0, 0.35, 0)) * SCREEN_PLANE;
   }
   frameCamera();
+
+  // ---- parallax: the canvas is a window into the room. The eye moves but keeps facing the same way, and the frustum
+  // shears so its edges stay on the window's edges -- at rest that is exactly the normal view.
+  const headTarget = new THREE.Vector3(), head = new THREE.Vector3(), eyeOffset = new THREE.Vector3();
+  function applyParallax(delta) {
+    head.lerp(headTarget, Math.min(1, delta * HEAD_SMOOTHING));
+    eyeOffset.copy(head).multiplyScalar(screenDistance).applyQuaternion(camera.quaternion);
+    camera.position.copy(restPosition).add(eyeOffset);
+    const depth = screenDistance * (1 + head.z);
+    const near = camera.near, scale = near / depth;
+    const top = screenDistance * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)), right = top * camera.aspect;
+    const eyeX = head.x * screenDistance, eyeY = head.y * screenDistance;
+    camera.projectionMatrix.makePerspective((-right - eyeX) * scale, (right - eyeX) * scale,
+      (top - eyeY) * scale, (-top - eyeY) * scale, near, camera.far);
+    camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+  }
 
   function voiceLevel() {
     const an = getAnalyser();
@@ -205,6 +228,7 @@ export function createRoom(canvas, { colors, getAnalyser }) {
       }
       vrm.update(delta);
     }
+    applyParallax(delta);
     renderer.render(scene, camera);
   }
   resize();
@@ -218,6 +242,10 @@ export function createRoom(canvas, { colors, getAnalyser }) {
       scene.background = col.bg;
       gridUniforms.uBaseColor.value.copy(col.idle);
       gridUniforms.uThinkingColor.value.copy(col.thinking);
+    },
+    setHead({ x, y, z } = { x: 0, y: 0, z: 0 }) {
+      const clamp = THREE.MathUtils.clamp;
+      headTarget.set(clamp(x, -HEAD_LIMIT, HEAD_LIMIT), clamp(y, -HEAD_LIMIT, HEAD_LIMIT), clamp(z, -0.5, 1));
     },
     loadAvatar, removeAvatar, voiceLevel: () => level || voiceLevel(),
     destroy() { stopped = true; renderer.dispose(); },

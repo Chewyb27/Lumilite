@@ -50,8 +50,10 @@ async def lock(request: Request, call_next):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["Cache-Control"] = "no-store"
+    # Only the head-tracking worker may compile WebAssembly; a worker has its own CSP, so the page stays without it.
+    wasm = " 'wasm-unsafe-eval'" if request.url.path == "/headtrack_worker.js" else ""
     response.headers["Content-Security-Policy"] = (
-        f"default-src 'self'; script-src 'self' {_importmap_hash()}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+        f"default-src 'self'; script-src 'self'{wasm} {_importmap_hash()}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
         "media-src 'self' blob:; connect-src 'self' blob:; worker-src 'self' blob:; frame-ancestors 'none'; "
         "object-src 'none'; base-uri 'none'; form-action 'none'")
     return response

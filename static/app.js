@@ -6,6 +6,7 @@ import { marked } from "marked";
 import { api, get, post, stream, esc, toast, hasToken } from "./api.js";
 import { createMindMap } from "./mind_map.js";
 import { createRoom } from "./room.js";
+import { startHeadTracking } from "./headtrack.js";
 import * as palettes from "./palettes.js";
 import { openSetup } from "./setup.js";
 import { openSettings } from "./settings.js";
@@ -77,6 +78,23 @@ export function applyLook(settings) {
     // the overlay's close button means "back to the split view" here; the split button would be redundant
     mindPoll.restart();
   }
+}
+
+// The camera is off every launch; it only runs after a click on the room's button.
+let parallax = null;
+async function toggleParallax() {
+  const btn = $(".parallax-btn");
+  const off = () => { parallax = null; btn.setAttribute("aria-pressed", "false"); app.room.setHead(); };
+  if (parallax) { parallax.stop(); off(); return; }
+  btn.disabled = true;
+  try {
+    parallax = await startHeadTracking({ onHead: (h) => app.room.setHead(h), onLost: () => app.room.setHead(),
+      onError: (e) => { off(); toast(`Parallax stopped: ${e}`); } });
+    btn.setAttribute("aria-pressed", "true");
+  } catch (e) {
+    toast(`Couldn't start the camera: ${e.message || e}`);
+  }
+  btn.disabled = false;
 }
 
 async function loadAvatar(settings) {
@@ -367,6 +385,7 @@ async function start() {
   $(".engine-chip").addEventListener("click", () => openSettings("brain"));
   $(".focus-btn").addEventListener("click", () => setFocus(!$(".layout").classList.contains("focus")));
   $(".speak").addEventListener("change", (e) => { ensureAudio(); post("/api/settings", { voice: { autoplay: e.target.checked } }).catch(() => {}); });
+  $(".parallax-btn").addEventListener("click", toggleParallax);
   document.addEventListener("keydown", (e) => {
     if (e.key.toLowerCase() === "f" && !/input|textarea|select/i.test(document.activeElement.tagName)) $(".focus-btn").click();
   });

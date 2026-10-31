@@ -35,6 +35,12 @@ def test_no_cors_and_strict_csp(client):
     assert "frame-ancestors 'none'" in csp and "script-src 'self'" in csp and "unsafe-eval" not in csp
 
 
+def test_only_the_head_tracking_worker_may_compile_wasm(client):
+    assert "wasm-unsafe-eval" not in client.get("/", headers=H).headers["content-security-policy"]
+    csp = client.get("/headtrack_worker.js", headers=H).headers["content-security-policy"]
+    assert "'wasm-unsafe-eval'" in csp and "'unsafe-eval'" not in csp
+
+
 def test_keys_go_to_the_keystore_and_never_come_back(client):
     r = client.post("/api/keys", json={"name": "nim", "value": "nvapi-abcdefghijklmnopqrstuvwxyz"}, headers=H)
     assert r.json()["keys"]["nim"] is True

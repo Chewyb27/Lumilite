@@ -26,6 +26,7 @@ Lumi-Nite must be legally distributable in at least New Zealand, the United Stat
 | three.js r169 (`static/vendor/three`) | MIT | 3D rendering (mind map, room) -- LICENSE kept alongside |
 | GLTFLoader, BufferGeometryUtils (three.js examples) | MIT | Loading VRM/glTF avatars |
 | @pixiv/three-vrm (`static/vendor/three-vrm`) | MIT | VRM avatars -- LICENSE kept alongside |
+| MediaPipe Tasks Vision 0.10.14 and BlazeFace short-range model (`static/vendor/mediapipe`) | Apache-2.0 | Head tracking for the room's parallax |
 | marked (`static/vendor/marked`) | MIT | Markdown in chat -- LICENSE kept alongside |
 | DOMPurify (`static/vendor/dompurify`) | Apache-2.0 OR MPL-2.0 (used under Apache-2.0) | Sanitising rendered Markdown -- LICENSE kept alongside |
 

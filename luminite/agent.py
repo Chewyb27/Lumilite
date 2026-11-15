@@ -18,7 +18,7 @@ import json
 import threading
 import time
 
-from . import approvals, events, inner_state, llm, mind_store, persona, settings, tools, uploads, vision
+from . import approvals, events, inner_state, llm, mind_store, persona, settings, shots, tools, uploads, vision
 
 MAX_TOOL_ROUNDS = 24
 HISTORY_TURNS = 30          # messages of past conversation sent each turn
@@ -111,11 +111,61 @@ def _look(text: str, s: dict, images: list[dict], emit) -> tuple[dict, list]:
     return {"role": "user", "content": text + note}, []
 
 
+SHOT_MARK = "[Screenshot] "
+SHOTS_KEPT = 2            # older pictures in one turn are dropped from what is sent, to keep requests small
+SHOT_HINT = ("\n\nYou can take a screenshot of a localhost page or a workspace HTML/SVG/image file and look at it. "
+             "After you change something people look at, take one and check it before you say it's done.")
+
+
+def _show(img: dict, s: dict, sees: bool) -> dict:
+    """The message that puts a screenshot in front of the model (a tool result can only be text, so the picture
+    follows as the next message): the picture itself if this model can see, a vision model's description if not."""
+    label = SHOT_MARK + img["label"]
+    if not s["vision"].get("enabled", True):
+        return {"role": "user", "content": f"[{label}: taken, but vision is switched off in Settings, so you can't "
+                                           "see it. Say so; do not guess what it shows.]"}
+    url = shots.data_url(img["id"])
+    if sees:
+        return {"role": "user", "content": [{"type": "text", "text": label + " -- this is the picture. Look at it."},
+                                            {"type": "image_url", "image_url": {"url": url}}]}
+    try:
+        seen, model = vision.describe(s, [{"name": img["label"], "url": url}], "What does this screenshot show? "
+                                      "Point out anything that looks broken, cut off, overlapping or unreadable.")
+        return {"role": "user", "content": f"[{label}, as described by a vision model ({model}) -- you did not see it "
+                                           f"yourself:\n{seen}]"}
+    except llm.LLMError as e:
+        return {"role": "user", "content": f"[{label}: taken, but it could not be looked at ({e}). Say so; do not "
+                                           "guess what it shows.]"}
+
+
+def _keep_latest_shots(messages: list) -> None:
+    seen = 0
+    for m in reversed(messages):
+        c = m.get("content")
+        if isinstance(c, list) and c and str(c[0].get("text", "")).startswith(SHOT_MARK):
+            seen += 1
+            if seen > SHOTS_KEPT:
+                m["content"] = "[an earlier screenshot, no longer shown]"
+
+
+def _in_words(messages: list, reason: str) -> None:
+    """Take every picture out of the messages, leaving a note: the model refused them."""
+    for m in messages:
+        if isinstance(m.get("content"), list):
+            m["content"] = "\n".join(p.get("text", "") for p in m["content"] if p.get("type") == "text") + \
+                f"\n[The picture could not be shown to you: {reason} Say so; do not guess what it shows.]"
+
+
 def _builtin(text: str, s: dict, recalled: list, emit, images: list | None = None) -> tuple[str, str | None, list]:
     client = llm.from_settings(s)
+    main_model = client.model
     ws = s.get("workspace") or ""
     names = list(tools.TOOLS) if ws else ["remember", "recall", "read_upload"]
-    messages = [{"role": "system", "content": persona.system_prompt(s, ws, recalled)}, *_past()]
+    if "screenshot" in names and not shots.find_browser():
+        names.remove("screenshot")              # no Edge or Chrome on this PC: don't offer what can't work
+    messages = [{"role": "system", "content": persona.system_prompt(s, ws, recalled)
+                 + (SHOT_HINT if "screenshot" in names else "")}, *_past()]
+    shown: list = []
     if not messages[-1:] or messages[-1].get("content") != text:
         messages.append({"role": "user", "content": text})
     seers: list = []
@@ -157,7 +207,13 @@ def _builtin(text: str, s: dict, recalled: list, emit, images: list | None = Non
                     images, f"no vision model could look at it ({why})")}
                 out = client.stream(messages, tools.schemas(names), on_text=on_text, cancel=_cancel)
         else:
-            out = client.stream(messages, tools.schemas(names), on_text=on_text, cancel=_cancel)
+            try:
+                out = client.stream(messages, tools.schemas(names), on_text=on_text, cancel=_cancel)
+            except llm.LLMError as e:
+                if e.status != 400 or not llm._has_images(messages):
+                    raise
+                _in_words(messages, str(e))     # this model won't take pictures after all: carry on in words
+                out = client.stream(messages, tools.schemas(names), on_text=on_text, cancel=_cancel)
         tail = ts.flush()
         if tail:
             emit({"type": "text", "text": tail})
@@ -191,11 +247,19 @@ def _builtin(text: str, s: dict, recalled: list, emit, images: list | None = Non
                 events.emit("tool", phase="end", name=c["name"], ok=ok, ms=int((time.time() - t0) * 1000))
                 inner_state.apply_event("tool_work" if ok else "tool_failed")
             used.append({"name": c["name"], "ok": ok})
-            emit({"type": "tool", "phase": "end", "name": c["name"], "ok": ok, "output": result[:4000]})
+            new = ctx.pop("images", [])
+            shown += new
+            emit({"type": "tool", "phase": "end", "name": c["name"], "ok": ok, "output": result[:4000],
+                  **({"image": new[-1]["id"]} if new else {})})
             messages.append({"role": "tool", "tool_call_id": c["id"], "content": result})
             if _cancel.is_set():
                 break
         else:
+            # pictures taken this round go in after all the tool results, as the next messages
+            sees = client.model != main_model or vision.chat_model_sees(s)
+            messages += [_show(img, s, sees) for img in shown]
+            shown.clear()
+            _keep_latest_shots(messages)
             continue
         said.append("(stopped)")
         break

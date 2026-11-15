@@ -15,7 +15,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import approvals, gitdrv, mind_store, uploads
+from . import approvals, gitdrv, mind_store, shots, uploads
 from .approvals import Refused
 
 MAX_READ = 200_000
@@ -87,6 +87,28 @@ def read_upload(a, ctx):
     body = "\n".join(f"{i:>5}  {lines[i - 1]}" for i in range(start, end + 1))
     more = f"\n({len(lines)} lines total; showed {start}-{end})" if end < len(lines) or start > 1 else ""
     return _clip(body + more, 60_000)
+
+
+def screenshot(a, ctx):
+    """One picture of a localhost page or a workspace file. The picture itself is handed to the model by the agent
+    loop (a tool result can only be text), so it is queued on ctx["images"]."""
+    try:
+        r = shots.capture(ctx, a["target"], a.get("width") or 1280, a.get("height") or 800,
+                          800 if a.get("wait_ms") is None else a["wait_ms"])
+    except shots.ShotError as e:
+        raise ToolError(str(e))
+    ctx.setdefault("images", []).append({"id": r["id"], "label": f"{a['target']} at {r['width']}x{r['height']}"})
+    text = f"Took a screenshot of {a['target']} at {r['width']}x{r['height']}. The picture follows."
+    if r["problems"]:
+        text += "\nThe page reported problems while loading:\n" + "\n".join(f"- {p}" for p in r["problems"])
+    return text
+
+
+def _gate_screenshot(a, ctx):
+    url = shots.target_url(ctx, a.get("target"))        # a target that is not allowed is refused before any card
+    return {"summary": f"screenshot {a.get('target')}", "key": str(a.get("target") or ""),
+            "detail": f"Opens {url} in a hidden browser window and takes a picture. The page can run its own scripts, "
+                      "but cannot reach the internet from there."}
 
 
 def list_dir(a, ctx):
@@ -291,6 +313,10 @@ TOOLS = {
     "read_upload": (_fn("read_upload", "Read a text file the user attached to the chat, by its id, with line numbers.",
                         {"id": S, "start_line": I, "end_line": I}, ["id"]), read_upload,
                     _free(lambda a: f"read attachment {a.get('id', '')}")),
+    "screenshot": (_fn("screenshot", "Take a screenshot of a web page on localhost (e.g. http://localhost:5173/) or of an "
+                       "HTML, SVG or image file in the workspace, and look at it. Use it after you change something "
+                       "visual. width/height in pixels (default 1280x800); wait_ms lets the page settle (default 800).",
+                       {"target": S, "width": I, "height": I, "wait_ms": I}, ["target"]), screenshot, _gate_screenshot),
     "list_dir": (_fn("list_dir", "List a folder in the workspace.", {"path": S}), list_dir, _gate_path("read")),
     "glob": (_fn("glob", "Find files by glob pattern, e.g. **/*.py or *.md.", {"pattern": S, "path": S}, ["pattern"]),
              glob_files, _gate_path("read")),

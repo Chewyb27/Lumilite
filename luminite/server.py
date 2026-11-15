@@ -25,7 +25,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 from . import (APP_NAME, __version__, agent, approvals, components, discord_bot, events, gitdrv, hermes, inner_state,
-               keystore, llm, mind_store, mindviz, paths, persona, settings, tts, uploads, voice_setup)
+               keystore, llm, mind_store, mindviz, paths, persona, settings, shots, tts, uploads, voice_setup)
 
 TOKEN = pysecrets.token_urlsafe(32)
 MAX_AVATAR = 100 * 1024 * 1024
@@ -447,6 +447,15 @@ def get_upload(file_id: str):
     if not info:
         _bad("no such file", 404)
     return FileResponse(uploads.path_for(file_id), media_type=info["type"], headers={"Content-Disposition": "inline"})
+
+
+@app.get("/api/shots/{shot_id}")
+def get_shot(shot_id: str):
+    """A screenshot the companion took (shots.py), for the thumbnail in the chat."""
+    p = shots.path_for(shot_id)
+    if not p:
+        _bad("no such screenshot", 404)
+    return FileResponse(p, media_type="image/jpeg", headers={"Content-Disposition": "inline"})
 
 
 # ---- voice design: a written description -> one sample clip (voice_design.py) -> Chatterbox's reference

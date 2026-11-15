@@ -317,6 +317,18 @@ async function send(text, files = []) {
             const el = tools.get(ev.name) || addTool(ev.name, ev.name);
             el.classList.add(ev.ok ? "ok" : "fail");
             el.querySelector("pre").textContent = ev.output || "";
+            if (ev.image) {      // a screenshot the companion took: show it (fetched with the token, as <img src> can't send it)
+              api(`/api/shots/${encodeURIComponent(ev.image)}`, { raw: true }).then(async (r) => {
+                if (!r.ok) return;
+                const img = document.createElement("img");
+                img.className = "shot";
+                img.alt = "The screenshot";
+                img.src = URL.createObjectURL(await r.blob());
+                img.addEventListener("click", () => img.classList.toggle("big"));
+                el.appendChild(img);
+                scrollDown();
+              }).catch(() => {});
+            }
             tools.delete(ev.name);
             roomState("Thinking");
           }

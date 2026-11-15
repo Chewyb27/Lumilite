@@ -80,10 +80,21 @@ Compare `luminite/agent.py`, `hermes.py`, `tools.py`, `approvals.py` with Lumi's
   - Differences from the plan, on purpose: no health ordering or 30 s budget across vision models (plan step 3 owns fallback); Hermes turns get the text and a note that images can't be passed yet (plan step 6); no `{"type":"attachments"}` event (the UI already has the files).
   - Seen in the running app against the scripted model (`docs/chat_attachments.png`): tray with thumbnail, an `.exe` refused in plain words, the reply, and the bubble after a reload. **Not verified: any real vision model** (no NIM key here; the local llama.cpp model was not tried with an image), paste and drag-and-drop (only the file-input path was driven), Hermes with attachments.
 
+- **Pushed:** `remake` was fast-forwarded into `main` and pushed to `origin/main` at `95ec3fd` on 2026-11-16, at the user's request. Later commits on `remake` are not pushed until the user says so.
+- (this commit) **Plan step 2 built: the screenshot tool.**
+  - `luminite/shots.py`: `capture()` starts a hidden Edge/Chrome (own throwaway profile, `--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost` so the page cannot reach the internet), loads the target over the DevTools protocol, waits, saves one JPEG to `<data>/shots/<12 hex>.jpg` (kept 24 h), and returns the page's console/script errors. `target_url()` allows only http(s) on localhost / 127.0.0.1 / [::1] and workspace files ending .html .htm .svg .png .jpg .jpeg .gif .webp.
+  - Tool `screenshot` (`tools.py`), default policy **ask**; a refused target never produces an approval card; "always allow" is per exact target, as for other tools.
+  - `agent._builtin`: the picture is queued on `ctx["images"]` and appended as the next user message after the round's tool results (`_show`): the image itself if the model can see, a vision model's description if not, a plain "could not be looked at" note otherwise. Only the latest 2 pictures stay in a turn (`_keep_latest_shots`). If a model answers HTTP 400 to a request with pictures, they are replaced by notes and the call is retried once (`_in_words`). The tool and its prompt hint are left out when no browser is found.
+  - `GET /api/shots/{id}`; the tool row in chat shows the thumbnail (click to enlarge).
+  - Tests: `tests/test_shots.py` (11, no real browser).
+  - Seen for real: `shots.capture` on a test page took 6.6 s, the picture was right, the page's `console.error` was reported and its two internet requests failed with ERR_NAME_NOT_RESOLVED. In the running app (scripted model): approval card, Allow once, real screenshot, thumbnail in the tool row, the model received the image.
+  - **Not verified:** a localhost URL target in the running app (only a workspace file); a real vision model judging a screenshot; Chrome (only Edge is on this PC's path); the installed (frozen) build starting the browser.
+  - Not done from the plan: the window itself cannot be captured (plan's open question).
+
 ## Exact next step
 
-1. (done) plan committed; step 1 built.
-2. Next is plan step 2 (the screenshot tool), then step 3. Implement from the top of its ranked list (images/files in chat routed to a free vision model first), one item per commit, each with tests that run offline against `tests/fake_llm.py`. Keep approvals and git freedom levels exactly as strict as they are.
+1. (done) plan committed; steps 1 and 2 built.
+2. Next is plan step 3 (fallback models with a cooldown). Implement from the top of its ranked list (images/files in chat routed to a free vision model first), one item per commit, each with tests that run offline against `tests/fake_llm.py`. Keep approvals and git freedom levels exactly as strict as they are.
 3. If time allows: one uninterrupted clean voice setup on the final build, timing each step (install to `%LOCALAPPDATA%\Temp\ln-install`, data in a fresh `LUMINITE_HOME`; uninstall and delete afterwards). All earlier test installs and `ln-*` temp folders were removed on 2026-11-16.
 
 ## Commands

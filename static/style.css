@@ -173,3 +173,5 @@ pre.log-box { max-height: 220px; overflow: auto; font-size: 11.5px; background: 
 .attach-drop { outline: 2px dashed var(--accent); outline-offset: -4px; }
 .msg-attachments { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; align-items: flex-end; }
 .msg-attachments img { max-width: 180px; max-height: 140px; border-radius: 8px; border: 1px solid var(--line); object-fit: cover; }
+.tool img.shot { display: block; max-width: 260px; max-height: 180px; margin-top: 6px; border-radius: 8px; border: 1px solid var(--line); cursor: zoom-in; }
+.tool img.shot.big { max-width: 100%; max-height: none; cursor: zoom-out; }

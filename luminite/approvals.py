@@ -26,7 +26,7 @@ ASK_TIMEOUT_S = 600
 DEFAULT_POLICY = {
     "read_file": "allow", "read_upload": "allow", "list_dir": "allow", "glob": "allow", "search": "allow", "recall": "allow",
     "git_status": "allow", "git_diff": "allow", "git_log": "allow",
-    "write_file": "ask", "edit_file": "ask", "delete_file": "ask", "run_command": "ask", "remember": "allow",
+    "write_file": "ask", "edit_file": "ask", "delete_file": "ask", "run_command": "ask", "screenshot": "ask", "remember": "allow",
     # git within the user's freedom level is the companion's to do (that is what the level means); beyond it is refused
     "git_commit": "allow", "git_branch": "allow", "git_merge": "ask", "git_push": "ask",
 }

@@ -40,6 +40,11 @@ def _plan(body: dict):
         return {"status": 503, "error": "this model is down"}
     if images and body.get("model") != "fake-vision":
         return {"status": 400, "error": "this model does not accept images"}
+    asked = " ".join(_text(m.get("content")) for m in msgs if m.get("role") == "user").lower()
+    if "three screenshots" in asked and len(tool_results) < 3:
+        return {"content": "Another one.", "tool": ("screenshot", {"target": "index.html"})}
+    if "screenshot of index.html" in asked and not tool_results:
+        return {"content": "<think>Let me look.</think>Taking a look.", "tool": ("screenshot", {"target": "index.html"})}
     if images and "Describe this image" in last_user:
         return {"content": "A red square with the text HELLO."}
     if images:

@@ -49,7 +49,7 @@ def image_parts(images: list[dict]) -> list[dict]:
     parts = []
     for i in images:
         parts.append({"type": "text", "text": f"They sent: {i['name']}"})
-        parts.append({"type": "image_url", "image_url": {"url": uploads.data_url(i["id"])}})
+        parts.append({"type": "image_url", "image_url": {"url": i.get("url") or uploads.data_url(i["id"])}})
     return parts
 
 

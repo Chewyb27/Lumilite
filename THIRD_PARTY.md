@@ -30,7 +30,9 @@ Lumi-Nite must be legally distributable in at least New Zealand, the United Stat
 | marked (`static/vendor/marked`) | MIT | Markdown in chat -- LICENSE kept alongside |
 | DOMPurify (`static/vendor/dompurify`) | Apache-2.0 OR MPL-2.0 (used under Apache-2.0) | Sanitising rendered Markdown -- LICENSE kept alongside |
 
-Build-time only: PyInstaller (GPL-2.0 **with the bootloader exception**, which explicitly allows distributing the
+| uv (Astral, `bin/uv.exe`) | MIT OR Apache-2.0 | Sets up the optional voice engines with a private Python, so the user's PC needs none |
+
+Build-time only: Inno Setup (its own permissive licence; makes the installer), PyInstaller (GPL-2.0 **with the bootloader exception**, which explicitly allows distributing the
 bundled output under any license) and pytest (MIT). numpy (BSD-3-Clause) is optional in development and is not
 bundled; the mind map uses a pure-Python layout without it.
 

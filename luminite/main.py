@@ -15,7 +15,7 @@ import time
 
 import uvicorn
 
-from luminite import APP_NAME, components, discord_bot, events, server, server_port, settings
+from luminite import APP_NAME, components, discord_bot, events, server, server_port, settings, voice_setup
 
 
 def _free_port() -> int:
@@ -84,24 +84,45 @@ def main(argv=None) -> int:
         except RuntimeError:
             pass
 
+    if settings.load()["voice"]["engine"] == "chatterbox":
+        voice_setup.warm_up()          # the speech engine loads in the background, so the first reply isn't kept waiting
+
     if args.serve:
-        print(f"{APP_NAME} is at {url}  (this link carries the window's token -- keep it to yourself)")
+        print(f"{APP_NAME} is at {url}  (this link carries the window's token -- keep it to yourself)", flush=True)
         try:
             while True:
                 time.sleep(3600)
         except KeyboardInterrupt:
+            voice_setup.shutdown()
             return 0
 
-    import webview
-    api = Api()
-    window = webview.create_window(APP_NAME, url, js_api=api, width=1440, height=900, min_size=(900, 600),
-                                   background_color="#080b10", text_select=True)
-    api._window = window
-    webview.start(debug=args.debug)
-    srv.should_exit = True
-    discord_bot.stop()
-    components.stop_chatterbox()
+    try:
+        import webview
+        api = Api()
+        window = webview.create_window(APP_NAME, url, js_api=api, width=1440, height=900, min_size=(900, 600),
+                                       background_color="#080b10", text_select=True)
+        api._window = window
+        webview.start(debug=args.debug)
+    except Exception as e:   # noqa: BLE001 -- almost always: the WebView2 runtime is missing or broken
+        logging.exception("the window could not open")
+        _fatal("Lumi-Nite could not open its window.\n\nThis usually means Microsoft Edge WebView2 is missing. "
+               "Install it from\nhttps://go.microsoft.com/fwlink/p/?LinkId=2124703\nand start Lumi-Nite again.\n\n"
+               f"({type(e).__name__}: {str(e)[:200]})")
+        return 1
+    finally:
+        srv.should_exit = True
+        discord_bot.stop()
+        voice_setup.shutdown()
     return 0
+
+
+def _fatal(text: str) -> None:
+    """A windowed app has nowhere to print: say it in a message box."""
+    if sys.platform == "win32":
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None, text, APP_NAME, 0x10)
+    else:
+        print(text, file=sys.stderr)
 
 
 if __name__ == "__main__":

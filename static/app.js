@@ -28,23 +28,64 @@ function ensureAudio() {
 }
 const speakQueue = [];
 let speakBusy = false;
+// A reply is spoken a sentence or two at a time: the first sentence starts playing as soon as it is ready instead of
+// after the whole reply has been rendered, and the next piece is prepared while the current one plays.
+export function speechChunks(text, max = 240) {
+  const out = [];
+  for (const s of String(text || "").split(/(?<=[.!?…])\s+|\n+/).map((x) => x.trim()).filter(Boolean)) {
+    const last = out[out.length - 1];
+    if (out.length > 1 && last.length + s.length + 1 <= max) out[out.length - 1] = `${last} ${s}`;
+    else out.push(s);
+  }
+  return out;
+}
+const fetchSpeech = (text) => {
+  const p = api("/api/tts", { method: "POST", body: { text }, raw: true });
+  p.catch(() => {});
+  return p;
+};
 export async function speak(text) {
   const clean = String(text || "").replace(/```[\s\S]*?```/g, " (code) ").replace(/[*_`#>]/g, "").trim();
   if (!clean) return;
-  speakQueue.push(clean);
+  speakQueue.push(...speechChunks(clean));
   if (speakBusy) return;
   speakBusy = true;
+  let pending = null;
   try {
-    while (speakQueue.length) {
-      const r = await api("/api/tts", { method: "POST", body: { text: speakQueue.shift() }, raw: true });
-      if (!r.ok) { let e = ""; try { e = (await r.json()).error; } catch { /* */ } toast(e || "The voice isn't available."); break; }
-      await playAudio(await r.arrayBuffer());
+    while (pending || speakQueue.length) {
+      const r = await (pending || fetchSpeech(speakQueue.shift()));
+      pending = null;
+      if (!r.ok) {
+        let e = "";
+        try { e = (await r.json()).error; } catch { /* */ }
+        speakQueue.length = 0;
+        toast(e || "The voice isn't available right now. Open Settings → Voice to see why.", 12000);
+        break;
+      }
+      const audio = await r.arrayBuffer();
+      if (speakQueue.length) pending = fetchSpeech(speakQueue.shift());
+      await playAudio(audio);
     }
   } catch (e) {
-    toast(`Voice: ${e.message || e}`);
+    speakQueue.length = 0;
+    toast(`The voice stopped: ${e.message || e}. Open Settings → Voice to check it.`, 12000);
   } finally {
     speakBusy = false;
   }
+}
+// Voice setup runs in the background on the server; wherever the user is, say when it finishes or stops.
+let voiceWatch = null;
+export function watchVoiceSetup() {
+  if (voiceWatch) return;
+  voiceWatch = setInterval(async () => {
+    let s;
+    try { s = await get("/api/voice/setup"); } catch { return; }
+    if (s.job?.state === "running") return;
+    clearInterval(voiceWatch);
+    voiceWatch = null;
+    if (s.job?.state === "done") toast("Voice is ready. Open Settings → Voice to design a voice.", 10000);
+    else if (s.job?.state === "failed") toast(`Voice setup stopped. ${s.job.error}`, 15000);
+  }, 4000);
 }
 // Play audio through the analyser, so the visualizer ring and the mind map move with it.
 export async function playAudio(arrayBuffer) {
@@ -390,6 +431,12 @@ async function start() {
     if (e.key.toLowerCase() === "f" && !/input|textarea|select/i.test(document.activeElement.tagName)) $(".focus-btn").click();
   });
   if (!st.setup_complete) openSetup();
+  else if (st.settings.voice?.engine === "chatterbox") {
+    get("/api/voice/setup").then((v) => {
+      if (v.job?.state === "running") watchVoiceSetup();
+      else if (!v.ready) toast("Voice setup isn't finished. Open Settings → Voice and press Continue.", 10000);
+    }).catch(() => {});
+  }
 }
 
 export const ui = { loadHistory, refresh, pickWorkspace };

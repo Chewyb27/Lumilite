@@ -72,10 +72,10 @@ def test_avatar_upload_must_be_vrm_and_capped(client):
 
 
 def test_voice_design_flow(client, home, monkeypatch):
-    from luminite import components
+    from luminite import voice_setup as components
     assert client.post("/api/voice/design", json={"prompt": "hi"}, headers=H).status_code == 400   # too short
     r = client.post("/api/voice/design", json={"prompt": "A calm, low voice with a slight rasp"}, headers=H)
-    assert r.status_code == 400 and "Install the voice designer" in r.json()["detail"]
+    assert r.status_code == 400 and "Set up voice" in r.json()["detail"]
     assert client.post("/api/voice/keep", headers=H).status_code == 400                          # nothing designed
     seen = {}
 
@@ -94,16 +94,22 @@ def test_voice_design_flow(client, home, monkeypatch):
 
 def test_design_prompt_never_goes_through_a_shell(monkeypatch, home):
     """The description reaches the designer as one argv entry, not through a shell."""
-    from luminite import components
+    from luminite import voice_setup
     calls = []
-    monkeypatch.setattr(components, "_run", lambda job, cmd: calls.append(cmd) or False)
-    vpy = components.venv_python("voicedesign")
-    vpy.parent.mkdir(parents=True)
-    vpy.write_text("")
-    job = components.design_voice("calm & low; $(whoami) | del", "hello", home / "x.wav")
+
+    def fake_popen(cmd, **kw):
+        calls.append((cmd, kw))
+        raise OSError("not really started")
+    monkeypatch.setattr(voice_setup, "_popen", fake_popen)
+    monkeypatch.setattr(voice_setup, "ready", lambda: True)
+    monkeypatch.setattr(voice_setup, "gpus", lambda: [])
+    monkeypatch.setattr(voice_setup, "warm_up", lambda: None)
+    job = voice_setup.design_voice("calm & low; $(whoami) | del", "hello", home / "x.wav")
     import time
     for _ in range(50):
         if job["state"] != "running":
             break
         time.sleep(0.02)
-    assert calls and "calm & low; $(whoami) | del" in calls[0]
+    cmd, kw = calls[0]
+    assert "calm & low; $(whoami) | del" in cmd and not kw.get("shell")
+    assert job["state"] == "failed" and "Design" in job["error"]      # and the failure says what to do next

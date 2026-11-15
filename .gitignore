@@ -7,3 +7,4 @@ dist/
 .venv/
 venv/
 Lumi-Nite.spec
+vendor/bin/

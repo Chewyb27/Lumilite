@@ -22,9 +22,10 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 
 from . import (APP_NAME, __version__, agent, approvals, components, discord_bot, events, gitdrv, hermes, inner_state,
-               keystore, llm, mind_store, mindviz, paths, persona, settings, tts)
+               keystore, llm, mind_store, mindviz, paths, persona, settings, tts, voice_setup)
 
 TOKEN = pysecrets.token_urlsafe(32)
 MAX_AVATAR = 100 * 1024 * 1024
@@ -438,16 +439,44 @@ async def design_voice(request: Request):
         _bad("Describe the voice in a sentence or two (8-600 characters).")
     s = settings.update({"voice": {"design_prompt": prompt}})
     try:
-        components.design_voice(prompt, SAMPLE_TEXT.format(name=s["name"]), _candidate())
+        voice_setup.design_voice(prompt, SAMPLE_TEXT.format(name=s["name"]), _candidate())
     except RuntimeError as e:
         _bad(str(e))
-    return {"design": components.status()["design"]}
+    return {"design": voice_setup.design_status()}
 
 
 @app.get("/api/voice/design")
 def design_status():
-    return {"design": components.status()["design"], "candidate": _candidate().is_file(),
+    return {"design": voice_setup.design_status(), "candidate": _candidate().is_file(),
             "reference": bool(tts.reference_path(settings.load()))}
+
+
+# ---- voice setup: everything voice needs, installed from inside the app (voice_setup.py)
+@app.get("/api/voice/setup")
+def voice_setup_status(hardware: bool = False):
+    out = voice_setup.status()
+    if hardware:
+        out["hardware"] = voice_setup.hardware()
+    return out
+
+
+@app.post("/api/voice/setup/{action}")
+def voice_setup_action(action: str):
+    try:
+        if action == "start":
+            voice_setup.start_setup()
+        elif action == "pause":
+            voice_setup.pause_setup()
+        elif action == "repair":
+            voice_setup.repair()
+        elif action == "remove":
+            voice_setup.remove()
+            settings.update({"voice": {"engine": "none", "reference": ""}})
+        else:
+            _bad("start, pause, repair or remove")
+    except RuntimeError as e:
+        _bad(str(e))
+    return voice_setup.status()
 
 
 @app.get("/api/voice/candidate")
@@ -470,7 +499,7 @@ def keep_voice():
 async def speak(request: Request):
     text = str((await _json(request)).get("text") or "")
     try:
-        audio, mime = tts.synthesize(text)
+        audio, mime = await run_in_threadpool(tts.synthesize, text)   # may wait for the engine to start
     except tts.TTSError as e:
         return JSONResponse({"error": str(e)}, status_code=409)
     return Response(audio, media_type=mime)
@@ -490,20 +519,6 @@ def components_install(name: str):
         _bad(str(e))
     return components.status()
 
-
-@app.post("/api/chatterbox/{action}")
-def chatterbox(action: str):
-    try:
-        if action == "start":
-            port = int(re.search(r":(\d+)", settings.load()["voice"]["chatterbox_url"] + ":8004").group(1))
-            components.start_chatterbox(port)
-        elif action == "stop":
-            components.stop_chatterbox()
-        else:
-            _bad("start or stop")
-    except RuntimeError as e:
-        _bad(str(e))
-    return components.status()
 
 
 @app.get("/api/discord")

@@ -14,7 +14,7 @@ import base64
 
 import httpx
 
-from . import events, keystore, paths, settings
+from . import events, keystore, paths, settings, voice_setup
 
 
 class TTSError(RuntimeError):
@@ -54,15 +54,34 @@ def synthesize(text: str, s: dict | None = None) -> tuple[bytes, str]:
 def _chatterbox(text, v, ref) -> tuple[bytes, str]:
     if not ref:
         raise TTSError("Design a voice first (Settings -> Voice): describe it, listen, keep it.")
-    url = (v.get("chatterbox_url") or "").rstrip("/")
-    body = {"text": text, "temperature": 0.85, "reference_b64": base64.b64encode(ref.read_bytes()).decode()}
-    try:
-        r = httpx.post(f"{url}/tts", json=body, timeout=120)
-    except httpx.HTTPError:
-        raise TTSError("Chatterbox isn't running. Start it in Settings -> Voice.")
-    if r.status_code != 200:
-        raise TTSError(f"Chatterbox answered HTTP {r.status_code}.")
-    return r.content, "audio/wav"
+    body = {"text": text, "temperature": 0.8, "reference_b64": base64.b64encode(ref.read_bytes()).decode()}
+    last = ""
+    for attempt in range(2):
+        # The speech engine is ours to run: start it if needed, wait until it can speak, and if it dies mid-reply
+        # start it again once before telling the user anything.
+        try:
+            url = voice_setup.ensure_service()
+        except voice_setup.VoiceError as e:
+            raise TTSError(str(e))
+        try:
+            r = httpx.post(f"{url}/tts", json=body, timeout=300)
+        except httpx.HTTPError as e:
+            last = type(e).__name__
+            voice_setup.stop_service()
+            continue
+        if r.status_code == 200:
+            return r.content, "audio/wav"
+        try:
+            last = str(r.json().get("error") or "")[:200]
+        except ValueError:
+            last = f"HTTP {r.status_code}"
+        if "memory" in last.lower():
+            voice_setup.stop_service()
+            raise TTSError("The voice ran out of memory on this reply. Close other heavy programs (games, video "
+                           "editors) and it will speak again on the next reply.")
+        voice_setup.stop_service()
+    raise TTSError("The voice engine stopped twice in a row. Open Settings -> Voice and press \"Repair voice\". "
+                   f"(Details: {last or 'no answer'})")
 
 
 def _fish(text, v) -> tuple[bytes, str]:

@@ -3,7 +3,7 @@
 
 import { api, get, post, esc, toast } from "./api.js";
 import * as palettes from "./palettes.js";
-import { app, applyLook, afterSettingsChange, speak, playAudio } from "./app.js";
+import { app, applyLook, afterSettingsChange, speak, playAudio, watchVoiceSetup } from "./app.js";
 
 const q = (el, s) => el.querySelector(s);
 const qa = (el, s) => [...el.querySelectorAll(s)];
@@ -173,6 +173,8 @@ export function voiceForm(el, st) {
       <span>Their service, your API key. <b class="bad-text">Fish Audio's voice models are licensed for non-commercial use
       only (CC-BY-NC-SA).</b></span></div>
     <div class="cb" ${v.engine === "chatterbox" ? "" : "hidden"}>
+     <div class="vs"><p class="hint">Checking this PC…</p></div>
+     <div class="vd" hidden>
       <h4>Design ${nm()}'s voice</h4>
       <p class="hint">Describe how ${nm()} should sound: pitch, age, pace, warmth, accent, texture. It's turned into a short
         sample once, and Chatterbox speaks every reply in that voice from then on, so it stays the same.</p>
@@ -183,50 +185,128 @@ export function voiceForm(el, st) {
         <button class="listen" hidden>▶ Listen</button><button class="keep" hidden>Use this voice</button>
         <span class="hint design-msg">${v.reference ? "A designed voice is in use." : "No voice designed yet."}</span></div>
       <pre class="log-box design-log" hidden></pre>
-      <div class="install-row" hidden><p class="hint">Designing needs two one-time installs: the voice designer (Qwen3-TTS
-        VoiceDesign, Apache-2.0) and Chatterbox (MIT).</p>
-        <div class="row"><button class="inst" data-i="voicedesign">Install the voice designer</button>
-        <button class="inst" data-i="chatterbox">Install Chatterbox</button></div></div>
-      <label class="field"><span>Chatterbox server</span><input type="url" class="cb-url" value="${esc(v.chatterbox_url)}"></label>
+      <div class="row" style="margin-top:10px"><button class="try">Hear ${nm()}</button><span class="hint try-msg"></span></div>
+     </div>
     </div>
     <div class="fish" ${v.engine === "fish" ? "" : "hidden"}>
       <label class="row"><input type="checkbox" class="nc" ${v.fish_nc_ack ? "checked" : ""}> I understand Fish Audio's
         voices are for non-commercial use only.</label>
       <label class="field"><span>Fish Audio voice (reference id)</span><input type="text" class="fish-id" value="${esc(v.fish_reference_id)}"></label>
       <p class="hint">Your Fish Audio key goes in under Keys.</p>
-    </div>
-    <div class="row" style="margin-top:10px"><button class="try">Hear ${nm()}</button><span class="hint try-msg"></span></div>`;
+      <div class="row" style="margin-top:10px"><button class="try">Hear ${nm()}</button><span class="hint try-msg"></span></div>
+    </div>`;
   let engine = v.engine;
   qa(el, ".level").forEach((l) => l.addEventListener("click", () => {
     engine = l.dataset.e;
     qa(el, ".level").forEach((x) => x.classList.toggle("on", x === l));
     q(el, ".cb").hidden = engine !== "chatterbox";
     q(el, ".fish").hidden = engine !== "fish";
+    // choosing an engine is saved straight away, so replies use it without another button to find
+    saveSettings({ voice: { engine } }).then(afterSettingsChange).catch((e) => toast(e.message));
+    if (engine === "chatterbox") followSetup(true);
   }));
   qa(el, ".idea").forEach((b) => b.addEventListener("click", () => { q(el, ".design-prompt").value = b.dataset.v; }));
   const msg = (t) => { q(el, ".design-msg").textContent = t; };
   const logBox = q(el, ".design-log");
 
-  // designing: start the job, follow its log, then offer the sample
+  // ---- setting voice up on this PC: one button, progress per step, pause / continue, plain errors
+  const vs = q(el, ".vs");
+  let hw = null, setupTick = null;
+  const act = async (action) => {
+    try { renderSetup(await post(`/api/voice/setup/${action}`)); }
+    catch (e) { vs.insertAdjacentHTML("beforeend", `<p class="bad-text">${esc(e.message)}</p>`); }
+    if (action === "start" || action === "repair") watchVoiceSetup();
+    followSetup();
+  };
+  function renderSetup(st) {
+    const job = st.job || {}, running = job.state === "running";
+    q(el, ".vd").hidden = !st.ready || running;
+    let html;
+    if (running || job.state === "failed" || job.state === "paused") {
+      html = `<h4>Setting up voice on this PC</h4>
+        <div class="steps">${(job.steps || []).map((s) => stepRow(s)).join("")}</div>
+        ${running ? `<div class="row"><button class="vs-pause">Pause</button>
+            <span class="hint">You can keep chatting in text, or close this window -- it carries on in the background.
+            If Lumi-Nite is closed, it picks up where it stopped next time.</span></div>` : ""}
+        ${job.state === "failed" ? `<div class="warn vs-err">${esc(job.error)}</div>` : ""}
+        ${job.state === "paused" ? `<p class="hint">Paused. Nothing downloaded so far is lost.</p>` : ""}
+        ${running ? "" : `<div class="row" style="margin-top:8px"><button class="primary vs-start">Continue</button>
+            ${job.state === "failed" ? `<button class="vs-copy">Copy details</button>` : ""}</div>`}`;
+    } else if (st.ready) {
+      const svc = st.service || {};
+      const where = svc.device === "cuda" ? "on the graphics card" : svc.device === "cpu" ? "on the processor" : "";
+      const line = { ready: `The voice is running ${where}.`, starting: "The voice is starting up…",
+        stopped: "The voice starts by itself when it's needed.",
+        failed: "The voice engine had a problem starting. Press Repair voice." }[svc.state] || "";
+      html = `<p class="hint"><span class="ok-text">Voice is set up on this PC.</span> ${esc(line)}
+        <a href="#" class="vs-repair">Repair voice</a> · <a href="#" class="vs-remove">Remove voice</a></p>`;
+    } else {
+      const h = hw || {};
+      html = `<h4>Set up voice on this PC</h4>
+        <p class="hint">${esc(h.summary || "")}</p>
+        <p class="hint">One download does everything: the speech engine, the voice designer and their models. It downloads
+          about <b>${h.download_gb || "?"} GB</b> and needs about ${h.need_gb || "?"} GB of disk space (this drive has
+          ${h.free_gb ?? "?"} GB free). That takes from ten minutes to an hour or more, depending on your internet. Text chat keeps working the whole time, and you can pause and continue.</p>
+        ${(h.problems || []).map((p) => `<div class="warn">${esc(p)}</div>`).join("")}
+        ${st.tool ? "" : `<div class="warn">This copy of Lumi-Nite is missing its installer tool. Reinstall Lumi-Nite from the download page; ${nm()} and their memories are kept.</div>`}
+        <div class="row" style="margin-top:8px"><button class="primary vs-start" ${h.ok && st.tool ? "" : "disabled"}>${st.started ? "Continue setting up voice" : "Set up voice"}</button></div>`;
+    }
+    vs.innerHTML = html;
+    q(vs, ".vs-start")?.addEventListener("click", () => act("start"));
+    q(vs, ".vs-pause")?.addEventListener("click", () => act("pause"));
+    q(vs, ".vs-repair")?.addEventListener("click", (e) => { e.preventDefault(); if (confirm("Install the voice engines again? Downloads already on this PC are reused.")) act("repair"); });
+    q(vs, ".vs-remove")?.addEventListener("click", async (e) => {
+      e.preventDefault();
+      if (!confirm("Remove voice from this PC? This deletes the voice engines and models (several GB). Your designed voice sample is kept.")) return;
+      await act("remove");
+      await afterSettingsChange();
+      voiceForm(el, await get("/api/state"));
+    });
+    q(vs, ".vs-copy")?.addEventListener("click", async () => {
+      const text = `Lumi-Nite voice setup\n${job.error}\n\n${(job.log || []).join("\n")}\n\nFull log: ${st.log_file}`;
+      try { await navigator.clipboard.writeText(text); toast("Copied."); } catch { toast(`The details are in ${st.log_file}`, 9000); }
+    });
+  }
+  async function followSetup(fresh = false) {
+    clearTimeout(setupTick);
+    if (!el.isConnected || engine !== "chatterbox") return;
+    let st;
+    try { st = await get(`/api/voice/setup${hw && !fresh ? "" : "?hardware=true"}`); }
+    catch (e) { vs.innerHTML = `<p class="bad-text">${esc(e.message)}</p>`; return; }
+    if (st.hardware) hw = st.hardware;
+    renderSetup(st);
+    const busy = st.job?.state === "running" || st.service?.state === "starting";
+    if (busy) setupTick = setTimeout(followSetup, 1500);
+  }
+  if (engine === "chatterbox") followSetup(true);
+
+  // designing: start the job, say what it is doing, then offer the sample
   let ticking = null;
   async function follow() {
     clearTimeout(ticking);
     if (!el.isConnected) return;
     const r = await get("/api/voice/design");
     const job = r.design;
-    if (job?.log?.length) { logBox.hidden = false; logBox.textContent = job.log.slice(-12).join("\n"); }
-    if (job?.state === "running") { msg("Designing… (the first time downloads the model)"); ticking = setTimeout(follow, 1500); return; }
+    if (job?.state === "running") {
+      const secs = Math.round(Date.now() / 1000 - job.started);
+      msg(`${job.stage}… ${secs}s${job.device === "cpu" ? " (on the processor this takes a few minutes)" : ""}`);
+      ticking = setTimeout(follow, 1000);
+      return;
+    }
     q(el, ".design").disabled = false;
     q(el, ".listen").hidden = q(el, ".keep").hidden = !r.candidate;
-    if (job?.state === "failed") msg("That didn't work -- the log above says why.");
-    else if (r.candidate) msg("Have a listen. Keep it, or change the description and design again.");
+    logBox.hidden = true;
+    if (job?.state === "failed") {
+      msg(job.error);
+      logBox.hidden = false;
+      logBox.textContent = (job.log || []).slice(-12).join("\n");
+    } else if (r.candidate) msg("Have a listen. Keep it, or change the description and design again.");
   }
   q(el, ".design").addEventListener("click", async () => {
     const prompt = q(el, ".design-prompt").value.trim();
-    const comps = await get("/api/components");
-    if (!comps.voicedesign.installed || !comps.chatterbox.installed) { q(el, ".install-row").hidden = false; msg("A couple of installs first."); return; }
     try {
       q(el, ".design").disabled = true;
+      q(el, ".listen").hidden = q(el, ".keep").hidden = true;
       await post("/api/voice/design", { prompt });
       follow();
     } catch (e) { q(el, ".design").disabled = false; msg(e.message); }
@@ -238,28 +318,39 @@ export function voiceForm(el, st) {
   q(el, ".keep").addEventListener("click", async () => {
     await post("/api/voice/keep");
     q(el, ".keep").hidden = q(el, ".listen").hidden = true;
-    msg(`This is ${nm()}'s voice now.`);
+    msg(`This is ${nm()}'s voice now. Replies will be spoken in it.`);
+    await afterSettingsChange();
   });
-  qa(el, ".inst").forEach((b) => b.addEventListener("click", async () => {
-    try { await post(`/api/components/${b.dataset.i}/install`); b.disabled = true; b.textContent = "Installing… (see Components)"; }
-    catch (e) { toast(e.message); }
-  }));
   follow();
 
   const form = {
     async save() {
-      await saveSettings({ voice: { engine, chatterbox_url: q(el, ".cb-url").value.trim(),
-        design_prompt: q(el, ".design-prompt").value.trim(),
+      await saveSettings({ voice: { engine, design_prompt: q(el, ".design-prompt").value.trim(),
         fish_reference_id: q(el, ".fish-id").value.trim(), fish_nc_ack: q(el, ".nc").checked } });
     },
   };
-  q(el, ".try").addEventListener("click", async () => {
+  qa(el, ".try").forEach((b) => b.addEventListener("click", async () => {
+    const note = b.parentElement.querySelector(".try-msg");
     await form.save();
-    q(el, ".try-msg").textContent = "One moment…";
+    note.textContent = "One moment… (the first line after starting takes longest)";
     await speak(`Hi, I'm ${app.state?.settings?.name || "Lumi"}. This is what I sound like.`);
-    q(el, ".try-msg").textContent = "";
-  });
+    note.textContent = "";
+  }));
   return form;
+}
+
+const gb = (n) => (n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)} GB` : `${Math.round(n / 1024 ** 2)} MB`);
+function stepRow(s) {
+  const mark = { done: "✓", running: "●", failed: "✕", waiting: "○" }[s.state] || "○";
+  let detail = "";
+  if (s.state === "running") {
+    const pct = s.total_bytes ? Math.min(97, Math.round((100 * s.done_bytes) / s.total_bytes)) : 0;
+    const amount = s.total_bytes ? `${gb(s.done_bytes)} of about ${gb(s.total_bytes)}` : s.done_bytes ? `${gb(s.done_bytes)} so far` : "working…";
+    detail = `<span class="hint">${esc(s.why)}</span>
+      <div class="bar${s.total_bytes ? "" : " busy"}"><i style="width:${s.total_bytes ? pct : 100}%"></i></div>
+      <span class="hint">${amount}</span>`;
+  }
+  return `<div class="step ${s.state}"><b><span class="mark">${mark}</span> ${esc(s.label)}</b>${detail}</div>`;
 }
 
 // Starting points for a voice description -- deliberately varied, none of them the default.
@@ -630,17 +721,12 @@ export async function componentsForm(el) {
   const job = (j) => (j ? `<pre class="log-box">${esc((j.log || []).slice(-40).join("\n"))}</pre><p class="hint">${esc(j.state)}</p>` : "");
   el.innerHTML = `
     <h3>Components</h3>
-    <p class="lead">Heavier parts, only if you want them. They install under your Lumi-Nite folder (no admin rights) and
-      need Python 3.10+ on this PC.${c.python ? "" : ' <b class="bad-text">No Python 3.10+ found.</b>'}</p>
+    <p class="lead">Extra parts, only if you want them. They install under your Lumi-Nite folder (no admin rights) and
+      need nothing else on this PC.${c.tool ? "" : ' <b class="bad-text">This copy is missing its installer tool -- reinstall Lumi-Nite.</b>'}</p>
     <h4>Discord (discord.py, MIT)</h4>
     <div class="row">${c.discord.installed ? '<span class="ok-text">Installed</span>' : '<button data-i="discord">Install</button>'}</div>${job(c.discord.job)}
-    <h4>Chatterbox voice (MIT, with PyTorch -- a few GB)</h4>
-    <div class="row">${c.chatterbox.installed ? `<span class="ok-text">Installed</span>
-      <button data-cb="${c.chatterbox.running ? "stop" : "start"}">${c.chatterbox.running ? "Stop" : "Start"} the voice server</button>
-      <span class="hint">${c.chatterbox.running ? "Running (the first line takes a while: the model loads)" : ""}</span>` : '<button data-i="chatterbox">Install</button>'}</div>${job(c.chatterbox.job)}
-    <h4>Voice designer (Qwen3-TTS VoiceDesign, Apache-2.0 -- a few GB)</h4>
-    <p class="hint">Turns a written description into the sample Chatterbox speaks with. Used once per design (Settings → Voice).</p>
-    <div class="row">${c.voicedesign.installed ? '<span class="ok-text">Installed</span>' : '<button data-i="voicedesign">Install</button>'}</div>${job(c.voicedesign.job)}`;
+    <h4>Voice</h4>
+    <p class="hint">Voice is set up, repaired and removed under Settings → Voice.</p>`;
   qa(el, "[data-i]").forEach((b) => b.addEventListener("click", async () => {
     try { await post(`/api/components/${b.dataset.i}/install`); } catch (e) { toast(e.message); }
     const tick = setInterval(async () => {
@@ -649,8 +735,5 @@ export async function componentsForm(el) {
       const s = await get("/api/components");
       if (s[b.dataset.i]?.job?.state !== "running") clearInterval(tick);
     }, 2000);
-  }));
-  qa(el, "[data-cb]").forEach((b) => b.addEventListener("click", async () => {
-    try { await post(`/api/chatterbox/${b.dataset.cb}`); componentsForm(el); } catch (e) { toast(e.message); }
   }));
 }

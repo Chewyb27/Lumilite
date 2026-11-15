@@ -7,6 +7,7 @@
 // Colours come from the palette (palettes.roomColors) instead of Lumi's fixed grey/blue/gold/green.
 
 import * as THREE from "three";
+import { createBodyCollision, measureBody } from "./body_collision.js";
 
 const GRID_RADIUS = 2.6;
 const RIPPLE_DURATION = 1.4;
@@ -95,7 +96,7 @@ export function createRoom(canvas, { colors, getAnalyser }) {
   const visColor = new THREE.Color();
 
   // ---- the avatar (optional)
-  let vrm = null, mixerT = 0, blinkAt = 2, blinkT = -1;
+  let vrm = null, collision = null, mixerT = 0, blinkAt = 2, blinkT = -1;
   async function loadAvatar(blobUrl) {
     removeAvatar();
     if (!blobUrl) return;
@@ -108,16 +109,27 @@ export function createRoom(canvas, { colors, getAnalyser }) {
     if (!vrm) throw new Error("that file has no VRM data");
     VRMUtils.removeUnnecessaryVertices?.(gltf.scene);
     VRMUtils.rotateVRM0?.(vrm);
-    // relaxed arms instead of a T-pose
-    const hum = vrm.humanoid;
-    for (const [bone, z] of [["leftUpperArm", -1.15], ["rightUpperArm", 1.15]]) {
-      const n = hum?.getNormalizedBoneNode(bone);
-      if (n) n.rotation.z = z;
-    }
+    // Relaxed arms instead of a T-pose. Any VRM can be loaded here, slim or broad, so the arms aren't hung at
+    // one fixed angle: they are aimed a little into the body and the collision pass (body_collision.js,
+    // sized from this model's own meshes) brings them out until they rest against it.
+    collision = createBodyCollision({ THREE, getBone: (n) => vrm.humanoid.getNormalizedBoneNode(n), body: measureBody(THREE, vrm) });
+    relaxArms();
     scene.add(vrm.scene);
     frameCamera();
   }
+  // The arms' resting aim, set afresh every frame before the collision pass corrects it: upper arms almost
+  // straight down (about 8 degrees inside vertical), elbows a touch bent, so the hands come to rest on the thighs.
+  const ARM_DOWN = 1.43, ELBOW_BEND = 0.22;
+  function relaxArms() {
+    const hum = vrm?.humanoid;
+    for (const [side, s] of [["left", -1], ["right", 1]]) {
+      const upper = hum?.getNormalizedBoneNode(`${side}UpperArm`), lower = hum?.getNormalizedBoneNode(`${side}LowerArm`);
+      if (upper) upper.rotation.set(0, 0, s * ARM_DOWN);
+      if (lower) lower.rotation.set(0, s * ELBOW_BEND, 0);
+    }
+  }
   function removeAvatar() {
+    collision = null;
     if (!vrm) return;
     scene.remove(vrm.scene);
     vrm.scene.traverse((o) => { o.geometry?.dispose?.(); });
@@ -226,6 +238,9 @@ export function createRoom(canvas, { colors, getAnalyser }) {
           if (blinkT > 0.16) { blinkT = -1; blinkAt = mixerT + 2 + Math.random() * 4; em.setValue("blink", 0); }
         }
       }
+      // arms: the resting aim, then out of the body (it breathes and sways, so this is solved every frame)
+      relaxArms();
+      collision?.resolve({ dt: delta });
       vrm.update(delta);
     }
     applyParallax(delta);

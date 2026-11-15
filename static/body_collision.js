@@ -29,7 +29,10 @@ const REF = {
   headUp: 0.12,              // the skull's centre line reaches this far above the head joint
 };
 const TORSO = ['hips', 'spine', 'chest', 'upperChest', 'neck'];
-const MEASURE_CLAMP = { torso: [0.7, 1.45], limb: [0.6, 1.6] };   // a measurement stays within this of the estimate
+// A measurement stays within this of the estimate. The torso only ever reads wider, not thinner: on LumiMain the
+// per-bone reading came out up to 30% narrower than her hand-measured table (the widest vertices at the waist are
+// shared between two bones and counted for neither), and a torso read too thin lets hands sink into her.
+const MEASURE_CLAMP = { torso: [0.9, 1.45], limb: [0.6, 1.6] };
 const SKIN = 0.004;          // hands rest this far off the surface, so cloth doesn't flicker through
 const ATTACK_S = 0.045, RELEASE_S = 0.16;
 const ITERATIONS = 6;

@@ -49,17 +49,28 @@ Compare `luminite/agent.py`, `hermes.py`, `tools.py`, `approvals.py` with Lumi's
 - Device at run time: speech uses the GPU if >= 3 GB VRAM is free, design if >= 6 GB free; both fall back to CPU on a load error.
 - UI: Settings -> Voice (also setup stage 3). States: not started / running with per-step progress / failed or paused with Continue, Copy details, Start over / ready with the design UI, Repair voice, Remove voice.
 
+- `474d932` Own resumable model downloader (`model_fetch.py`: `.part` files + HTTP Range across restarts, SHA-256 check), plain model folders `<data>/components/models/{speech,design}`, engines load with `--model-dir`.
+- `4c51f25` `setuptools<81` added to the speech engine install (Chatterbox's watermarker needs `pkg_resources`).
+
+### Part 1 proof (2026-11-16, installed build, fresh data folder, driven through the real UI in a browser via `Lumi-Nite.exe --serve`)
+- Installer ran silently, the native window opened on the first-run setup (screenshot looked at).
+- Setup wizard -> llama.cpp brain -> first text reply.
+- Settings -> Voice -> set up -> all six steps done -> designed a voice ("Warm and low...") -> kept it -> `/api/tts` returned audio/wav -> a chat reply was spoken (first sentence's audio 17 s after Send).
+- Resume proven for real: a 651 MB model file was cut to a 300 MB `.part`; the step continued it from Hugging Face and the checksum passed.
+- Failure UI proven for real (a broken environment): red step, message, Continue / Copy details.
+- "Repair voice" on the final build: 80 s, ended ready, then spoke.
+- Killing the app also ended the speech engine process.
+- **Honest limits of this proof:** the voice run was not one uninterrupted pass. The packages were installed by the same code from a clean folder, but I then moved that folder (which breaks Python environments) and used Repair; the models were downloaded by the earlier huggingface_hub-based step and moved into the new folder layout, with one file re-downloaded by the new downloader. A single start-to-finish clean voice run on the final build has not been done. I cannot hear audio: I checked the sample is 7.9 s of non-silent sound, not what it sounds like.
+
 ## Doing now
 
-- Proving voice end to end in the **installed** app. The installed build is at `%LOCALAPPDATA%\Temp\ln-install`, its data folder is `%LOCALAPPDATA%\Temp\ln-install-data`, and it is running with `--serve` (URL in `<data>\luminite.log`). Voice setup is running there; the model downloads were slow and stalling (network at the time: 1-6 MB/s, earlier 50 MB/s).
+- Part 1 is done apart from the items under "Not verified". Next is Part 2.
 
 ## Exact next step
 
-1. Wait for voice setup to finish in the installed app (check `ln-install-data\components\voice_setup.json` for `"ready": true`, or the log `voice_setup.log`).
-2. In the browser UI: design a voice, listen, keep it, send a chat message with the "voice" box ticked, confirm audio comes back (`/api/tts` returns audio/wav). Record time to first spoken reply.
-3. Rebuild (`build.bat`), reinstall, re-check that the Voice screen in the new build shows "Start over" on failure.
-4. Clean up test installs: run `%LOCALAPPDATA%\Temp\ln-install\unins000.exe /VERYSILENT /SUPPRESSMSGBOXES`, delete `%LOCALAPPDATA%\Temp\ln-*`.
-5. Then Part 2 in `C:\Lumi\.claude\worktrees\hand-collision`.
+1. Part 2 in `C:\Lumi\.claude\worktrees\hand-collision` (create its HANDOFF.md first, read `docs/avatar_motion_model.md`).
+2. Then the Lumi-Nite share of Part 2: collision-aware relaxed pose in `static/room.js`.
+3. If time allows: one uninterrupted clean voice setup on the final build, timing each step (install to `%LOCALAPPDATA%\Temp\ln-install`, data in a fresh `LUMINITE_HOME`; uninstall and delete afterwards).
 
 ## Commands
 
@@ -75,7 +86,12 @@ Compare `luminite/agent.py`, `hermes.py`, `tools.py`, `approvals.py` with Lumi's
 - Installer: 42.9 MB, one file. Silent install: 6 s. Installed size: 115 MB.
 - Window appears 3.9 s after starting the installed app with a fresh data folder (first-run setup showing).
 - First text reply in the installed app from a fresh data folder: about 9 s after pressing Send, using the local llama.cpp server on :8080 (no NIM key is stored on this PC and I must not handle the user's real key, so the NIM path was only checked with "Test the connection" logic in tests).
-- Voice packages from a cold cache, fast network: python 10 s, speech engine (PyTorch cu124) about 2 min, voice designer 20 s. Models: not yet measured cleanly (network slowed to 1-6 MB/s).
+- Voice packages from a cold cache, fast network (about 50 MB/s): python 10 s, speech engine (PyTorch cu124) about 2 min, voice designer 20 s.
+- Models: 3.0 GB speech + 4.5 GB design. On a good connection each took about 2 minutes; the connection here swung between 1 and 50 MB/s and stalled several times, so a first voice setup took anywhere from about 8 minutes (fast) to much longer.
+- Disk for voice: about 16 GB by file sizes (PyTorch is hard-linked between the two environments, so real use is lower; not measured exactly).
+- Voice engine start (model load) on the processor: about 35 s. The GPU was not used in any test: this PC's llama.cpp server held 7.3 of 8 GB VRAM, so the app correctly chose the processor. **The GPU speech path is therefore untested.**
+- Voice design on the processor: 114 s. Speech on the processor: 5.7 s for a short sentence once warm; 39 s when the engine had to start first.
+- First spoken reply in chat (processor voice + local LLM): first sentence's audio ready 17 s after Send.
 
 ## Decisions
 
@@ -89,8 +105,9 @@ Compare `luminite/agent.py`, `hermes.py`, `tools.py`, `approvals.py` with Lumi's
 
 ## Not verified
 
-- A spoken reply end to end in the installed app (in progress).
-- CPU-only machine: no such machine here. CPU paths are covered by unit tests of `plan()` and by the `--device cpu` fallbacks in code only.
+- Speech and design on the GPU (VRAM was occupied; see Measurements).
+- A machine with no NVIDIA card at all: none here. The processor path itself ran for real (with GPU PyTorch installed); the CPU-only PyTorch install (`--torch-backend cpu`) was never run.
+- Pause button in the UI (the backend path is the same kill-and-continue that was exercised by killing runs).
 - RTX 50-series cards: torch 2.6.0+cu124 may not support them; the engines should fall back to CPU, untested.
 - WebView2-missing path in the installer and the message box in `main.py` (this PC has WebView2).
 - Real NIM chat in the fresh install (no key available to me).

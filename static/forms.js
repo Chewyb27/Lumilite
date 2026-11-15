@@ -232,7 +232,8 @@ export function voiceForm(el, st) {
         ${job.state === "failed" ? `<div class="warn vs-err">${esc(job.error)}</div>` : ""}
         ${job.state === "paused" ? `<p class="hint">Paused. Nothing downloaded so far is lost.</p>` : ""}
         ${running ? "" : `<div class="row" style="margin-top:8px"><button class="primary vs-start">Continue</button>
-            ${job.state === "failed" ? `<button class="vs-copy">Copy details</button>` : ""}</div>`}`;
+            ${job.state === "failed" ? `<button class="vs-copy">Copy details</button>
+              <a href="#" class="vs-repair hint">Start over</a>` : ""}</div>`}`;
     } else if (st.ready) {
       const svc = st.service || {};
       const where = svc.device === "cuda" ? "on the graphics card" : svc.device === "cpu" ? "on the processor" : "";

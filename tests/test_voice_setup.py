@@ -56,6 +56,7 @@ def test_errors_say_what_to_do_next():
     assert "disk is full" in vs.explain("error: No space left on device (os error 112)", "x", 16)
     assert "internet connection" in vs.explain("error sending request for url (https://pypi.org/...)", "x")
     assert "antivirus" in vs.explain("failed to remove file: Access is denied. (os error 5)", "x")
+    assert "Start over" in vs.explain("error: uv trampoline failed to spawn Python child process", "x")
     other = vs.explain("something odd", "Installing the speech engine")
     assert "Installing the speech engine" in other and "Continue" in other and "Copy details" in other
 

@@ -281,6 +281,10 @@ def ready() -> bool:
 def explain(log_tail: str, step_label: str, need_gb: int = 0) -> str:
     """Turn the end of a failed step's output into what the user should do next."""
     t = (log_tail or "").lower()
+    if any(k in t for k in ("trampoline failed", "entity not found", "no such file or directory", "no python at",
+                            "did not find executable")):
+        return ("Some of the voice files are missing or were moved. Press \"Start over\" below -- downloads already "
+                "on this PC are reused, so it is much quicker than the first time.")
     if any(k in t for k in ("no space left", "os error 112", "not enough space", "disk full", "errno 28")):
         return (f"The disk is full. Free up about {need_gb or 10} GB, then press Continue -- it carries on from where "
                 "it stopped.")

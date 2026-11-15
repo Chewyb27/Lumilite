@@ -9,23 +9,12 @@ Written for a model that has never seen the original conversation. Keep it curre
 - `origin/main` was at `953fab8` on 2026-11-15 (no new commits; local main is 1 ahead with `9ca49a4`, keep it).
 - Lumi-Nite leaves out: singing, room life, environments, the motion system, Pi-only features (printer, Minecraft, Pi dashboard).
 - Run the real app for anything visible, screenshot it and look. Add a test with each fix or feature.
-- Sister work: `C:\Lumi\.claude\worktrees\hand-collision` (branch `claude/hand-collision`, base `upstream/main` `67110e0`). See its own HANDOFF.md.
+- Sister work: `C:\Lumi\.claude\worktrees\hand-collision` (branch `claude/hand-collision`, base `upstream/main` `67110e0`). It gets its own HANDOFF.md when Part 2 starts.
 
 ## Goal
 
 ### Part 1 (top priority): installs and runs easily
-Someone with a normal Windows PC downloads one thing, runs it, and gets a working companion, with voice if their machine can handle it.
-
-1. Install as it stands; write down every point a non-technical user would get stuck.
-2. One-step installer + first run:
-   - No manual Python, pip or PATH steps.
-   - Text-only chat works within minutes, before any voice download.
-   - Voice is a separate optional in-app step: detect GPU/VRAM, pick GPU or CPU, resumable downloads with progress, plain-words explanation.
-   - Voice creation: describe a voice, hear the sample, accept or retry. Replies are spoken in it; the voice service starts, stops and recovers by itself.
-   - Clear errors that say what to do next. Nothing fails silently.
-3. Prove from a clean state (fresh install folder + fresh user data folder). Record install size and time to first reply (text and voice) here.
-
-Done when a clean install reaches a spoken reply with no terminal use, and text-only works without a GPU.
+Someone with a normal Windows PC downloads one thing, runs it, and gets a working companion, with voice if their machine can handle it. Done when a clean install reaches a spoken reply with no terminal use, and text-only works without a GPU.
 
 ### Part 2 (Lumi-Nite share)
 `static/room.js` only sets a relaxed pose and breathing. Make that pose collision-aware for any user VRM: arms and hands rest against the body without passing through. Do not port Lumi's motion system.
@@ -33,26 +22,78 @@ Done when a clean install reaches a spoken reply with no terminal use, and text-
 ### Part 3 (if budget remains)
 Compare `luminite/agent.py`, `hermes.py`, `tools.py`, `approvals.py` with Lumi's `server/process/lumi_mcp.py`, `hermes_ws_bridge.py`, `sight.py`, `uploads.py`, `chat_files.py`. Write a ranked gap list in `docs/remake_plan.md` (what to port, what to leave, why), then implement from the top. Priorities: images/files in chat routed to a free vision model; the agent seeing screenshots of its own work; anything that makes coding sessions more reliable. Keep approvals and git freedom levels as strict as now.
 
+## Part 1 — where a non-technical user got stuck before (the audit)
+
+1. No installer: the build made a folder to zip. No shortcuts, no uninstall.
+2. Voice needed a system Python 3.10+ on PATH ("Installing this needs Python 3.10 or newer").
+3. `pip install chatterbox-tts` pulled CPU-only PyTorch from PyPI, so an NVIDIA card was never used.
+4. Models (about 7.5 GB) downloaded silently on first use, inside a 120 s request timeout, with no progress.
+5. The user had to find Settings -> Components, install two things, then start "the voice server" by hand, every launch. No recovery if it died.
+6. Errors were raw pip logs. Toasts vanished after 3 s.
+7. The Keys stage said only "Free key at build.nvidia.com".
+8. A missing WebView2 runtime made the window silently not open.
+9. The whole reply was synthesised before any audio played.
+10. Discord install also needed system Python.
+
 ## Done
 
-- 2026-11-15: fetched, tagged `comparison-2026-10-31`, created `remake`.
+- `8f3f899` Voice sets itself up inside the app (new `luminite/voice_setup.py`, `luminite/model_fetch.py`; rewritten `chatterbox_server.py`, `voice_design.py`, `tts.py`, `components.py`; Voice form in `static/forms.js`; tests in `tests/test_voice_setup.py`).
+- `2d4f85e` Build makes a one-file installer (`installer/Lumi-Nite.iss`, `scripts/build_windows.ps1` bundles pinned uv 0.13.7); Keys stage has numbered steps.
+- (next commit) "Start over" on a failed setup, damaged-files message, empty-chat hint hides.
+
+### How voice setup works now (read `luminite/voice_setup.py` docstring first)
+- `uv.exe` is bundled (`vendor/bin/uv.exe` at build time -> `bin/uv.exe` in the app). It installs a private Python 3.11 and two venvs under `<data>/components/` (`chatterbox`, `voicedesign`), pinned `chatterbox-tts==0.1.7`, `qwen-tts==0.1.1`, both on torch 2.6.0. `--torch-backend cu124` when an NVIDIA card with >= 4 GB is found (`nvidia-smi`), else `cpu`.
+- Steps: python, chatterbox, voicedesign, model-speech, model-design, check. Finished steps are recorded in `<data>/components/voice_setup.json`; Continue skips them. Pause kills the process tree.
+- Models go to `<data>/components/models` (HF_HOME) via `model_fetch.py` (prints TOTAL/BYTES for the progress bar). Engines then run with `HF_HUB_OFFLINE=1`.
+- Speech engine process is owned by the app: `ensure_service()` starts it on a free port, waits for `/health` ready, restarts once; `tts.py` retries once; it is stopped during voice design and exits when the app's pid disappears (`--parent-pid`). `warm_up()` starts it at launch.
+- Device at run time: speech uses the GPU if >= 3 GB VRAM is free, design if >= 6 GB free; both fall back to CPU on a load error.
+- UI: Settings -> Voice (also setup stage 3). States: not started / running with per-step progress / failed or paused with Continue, Copy details, Start over / ready with the design UI, Repair voice, Remove voice.
 
 ## Doing now
 
-- Part 1 step 1: auditing the current install path.
+- Proving voice end to end in the **installed** app. The installed build is at `%LOCALAPPDATA%\Temp\ln-install`, its data folder is `%LOCALAPPDATA%\Temp\ln-install-data`, and it is running with `--serve` (URL in `<data>\luminite.log`). Voice setup is running there; the model downloads were slow and stalling (network at the time: 1-6 MB/s, earlier 50 MB/s).
 
 ## Exact next step
 
-- Read `build.bat`, `scripts/build_windows.ps1`, `Lumi-Nite.spec`, `README.md`, `luminite/main.py`, `components.py`, `tts.py`, `voice_design.py`, `chatterbox_server.py`; list sticking points below.
+1. Wait for voice setup to finish in the installed app (check `ln-install-data\components\voice_setup.json` for `"ready": true`, or the log `voice_setup.log`).
+2. In the browser UI: design a voice, listen, keep it, send a chat message with the "voice" box ticked, confirm audio comes back (`/api/tts` returns audio/wav). Record time to first spoken reply.
+3. Rebuild (`build.bat`), reinstall, re-check that the Voice screen in the new build shows "Start over" on failure.
+4. Clean up test installs: run `%LOCALAPPDATA%\Temp\ln-install\unins000.exe /VERYSILENT /SUPPRESSMSGBOXES`, delete `%LOCALAPPDATA%\Temp\ln-*`.
+5. Then Part 2 in `C:\Lumi\.claude\worktrees\hand-collision`.
 
 ## Commands
 
-(none yet)
+- Tests: `python -m pytest tests -q` (96+ pass).
+- Dev in a browser: `$env:LUMINITE_HOME="<fresh folder>"; python -u -m luminite.main --serve` (prints the URL with its token).
+- Build app + installer: `build.bat` (or `powershell -File scripts\build_windows.ps1 [-SkipTests] [-SkipInstaller]`). Needs Inno Setup 6 (`winget install JRSoftware.InnoSetup`, already installed per-user on this PC).
+- Silent test install: `dist\Lumi-Nite-Setup-0.1.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NOICONS /TASKS="" /DIR="<folder>"`.
+- Installed app in a browser: `$env:LUMINITE_HOME=...; <folder>\Lumi-Nite.exe --serve`, then read the URL from `<data>\luminite.log`.
+- Backend-only setup driver used for debugging: scratch script that calls `voice_setup.start_setup()` and polls `status()`.
+
+## Measurements so far (this PC: RTX 3060 Ti 8 GB, 32 GB RAM, Windows 11)
+
+- Installer: 42.9 MB, one file. Silent install: 6 s. Installed size: 115 MB.
+- Window appears 3.9 s after starting the installed app with a fresh data folder (first-run setup showing).
+- First text reply in the installed app from a fresh data folder: about 9 s after pressing Send, using the local llama.cpp server on :8080 (no NIM key is stored on this PC and I must not handle the user's real key, so the NIM path was only checked with "Test the connection" logic in tests).
+- Voice packages from a cold cache, fast network: python 10 s, speech engine (PyTorch cu124) about 2 min, voice designer 20 s. Models: not yet measured cleanly (network slowed to 1-6 MB/s).
 
 ## Decisions
 
-(none yet)
+- **uv, bundled** rather than embedding Python or asking for one: one 55 MB exe gives private Python + fast, cached installs; two venvs share torch through hard links.
+- **Two venvs kept** (chatterbox pins transformers 5.x / numpy 1.26, qwen-tts pins transformers 4.57): one venv cannot satisfy both.
+- **Plain HTTP model downloads (`HF_HUB_DISABLE_XET=1`)**: partial files stay on disk and resume. The xet transfer held about 2.5 GB in RAM and its resume was not proven. Cost: may be slower on some networks. Revisit if downloads are consistently slow.
+- **Only the Turbo files are fetched** (skips an unused 1 GB `s3gen.safetensors`).
+- **Inno Setup, per-user, no admin**; data stays in `%APPDATA%\LumiNite` across upgrades; uninstall asks before deleting it (default No).
+- Voice engine choice is saved the moment it is clicked (no separate Save to find).
+- Replies are split into sentences client-side (`speechChunks` in `static/app.js`) so the first sentence plays early.
 
 ## Not verified
 
-(everything)
+- A spoken reply end to end in the installed app (in progress).
+- CPU-only machine: no such machine here. CPU paths are covered by unit tests of `plan()` and by the `--device cpu` fallbacks in code only.
+- RTX 50-series cards: torch 2.6.0+cu124 may not support them; the engines should fall back to CPU, untested.
+- WebView2-missing path in the installer and the message box in `main.py` (this PC has WebView2).
+- Real NIM chat in the fresh install (no key available to me).
+- Discord install through uv (`components.install`) was rewritten but not run.
+- Installer was only run silently; the wizard pages were not looked at.
+- SmartScreen will warn: the installer is unsigned.

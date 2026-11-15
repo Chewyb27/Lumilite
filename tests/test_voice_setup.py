@@ -150,3 +150,69 @@ def test_speech_without_setup_says_where_to_go(home):
     s = _voice_on(home)
     with pytest.raises(tts.TTSError, match="Set up voice"):
         tts.synthesize("hello", s)
+
+
+# ---------------------------------------------------------------- model downloads resume
+import hashlib
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from luminite import model_fetch
+
+DATA = bytes(range(256)) * 4000          # about 1 MB
+
+
+@pytest.fixture
+def model_host():
+    seen = []
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            rng = self.headers.get("Range")
+            start = int(rng[6:-1]) if rng else 0
+            seen.append(start)
+            body = DATA[start:]
+            self.send_response(206 if rng else 200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if self.path == "/flaky" and len(seen) == 1:      # the line drops a third of the way through
+                self.wfile.write(body[:len(body) // 3])
+                self.wfile.flush()
+                self.connection.close()
+                return
+            self.wfile.write(body)
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{srv.server_address[1]}", seen
+    srv.shutdown()
+
+
+def test_download_carries_on_after_the_connection_drops(model_host, tmp_path, monkeypatch):
+    monkeypatch.setattr(model_fetch, "CHUNK", 16 * 1024)     # small pieces, so what arrived before the drop is on disk
+    base, seen = model_host
+    dest = tmp_path / "m" / "model.safetensors"
+    with httpx.Client() as c:
+        model_fetch.fetch(c, f"{base}/flaky", dest, len(DATA), hashlib.sha256(DATA).hexdigest(), sleep=lambda s: None)
+    assert dest.read_bytes() == DATA and not dest.with_name("model.safetensors.part").exists()
+    assert seen[0] == 0 and seen[1] > 0                      # the second request asked only for the rest
+
+
+def test_download_continues_a_part_file_from_an_earlier_run(model_host, tmp_path):
+    base, seen = model_host
+    dest = tmp_path / "model.safetensors"
+    dest.with_name("model.safetensors.part").write_bytes(DATA[:300_000])
+    with httpx.Client() as c:
+        model_fetch.fetch(c, f"{base}/ok", dest, len(DATA), hashlib.sha256(DATA).hexdigest())
+        model_fetch.fetch(c, f"{base}/ok", dest, len(DATA), None)          # already complete: no request at all
+    assert dest.read_bytes() == DATA and seen == [300_000]
+
+
+def test_damaged_download_is_rejected_not_kept(model_host, tmp_path):
+    base, _ = model_host
+    dest = tmp_path / "model.safetensors"
+    with httpx.Client() as c, pytest.raises(model_fetch.FetchError, match="damaged"):
+        model_fetch.fetch(c, f"{base}/ok", dest, len(DATA), "0" * 64)
+    assert not dest.exists() and not dest.with_name("model.safetensors.part").exists()

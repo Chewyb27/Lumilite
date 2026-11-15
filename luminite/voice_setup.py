@@ -76,6 +76,11 @@ def venv_python(name: str) -> Path:
     return root() / name / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
 
 
+def model_dir(name: str) -> Path:
+    """A model's own plain folder (speech | design): the engines load from it directly."""
+    return root() / "models" / name
+
+
 def log_path() -> Path:
     return root() / "voice_setup.log"
 
@@ -373,15 +378,17 @@ def _do(step: dict, backend: str) -> bool:
                          watch=root() / "cache")
     if sid == "model-speech":
         return _run_step(step, [venv_python("chatterbox"), _script("model_fetch.py"), "--repo", SPEECH_REPO,
-                                "--allow", *SPEECH_ALLOW])
+                                "--dest", model_dir("speech"), "--allow", *SPEECH_ALLOW])
     if sid == "model-design":
-        return _run_step(step, [venv_python("voicedesign"), _script("model_fetch.py"), "--repo", DESIGN_REPO])
+        return _run_step(step, [venv_python("voicedesign"), _script("model_fetch.py"), "--repo", DESIGN_REPO,
+                                "--dest", model_dir("design")])
     if sid == "check":
         try:
             ensure_service(timeout=600)
             return True
         except VoiceError as e:
             _job["log"].append(f"error: {e}")
+            step["error"] = str(e)                 # already written for the user: show it as it is
             return False
     return False
 
@@ -430,7 +437,7 @@ def start_setup() -> dict:
                 break
             if not ok:
                 s["state"] = "failed"
-                job["error"] = explain("\n".join(job["log"][-25:]), s["label"], hw["need_gb"])
+                job["error"] = s.get("error") or explain("\n".join(job["log"][-25:]), s["label"], hw["need_gb"])
                 job["state"] = "failed"
                 _log(f"--- failed at {s['id']}: {job['error']}")
                 return
@@ -512,7 +519,7 @@ def _health() -> dict | None:
     if not _alive():
         return None
     try:
-        r = httpx.get(f"http://127.0.0.1:{_svc_port}/health", timeout=3)
+        r = httpx.get(f"http://127.0.0.1:{_svc_port}/health", timeout=6)
         return r.json() if r.status_code == 200 else None
     except (httpx.HTTPError, ValueError):
         return None
@@ -545,7 +552,7 @@ def start_service() -> None:
         log.write(time.strftime("\n--- %Y-%m-%d %H:%M:%S starting on ") + _svc_device + "\n")
         log.flush()
         _svc = _popen([venv_python("chatterbox"), _script("chatterbox_server.py"), "--port", _svc_port, "--device",
-                       _svc_device, "--parent-pid", os.getpid()], stdout=log, stderr=subprocess.STDOUT,
+                       _svc_device, "--parent-pid", os.getpid(), "--model-dir", model_dir("speech")], stdout=log, stderr=subprocess.STDOUT,
                       env=_env(offline=True))
 
 
@@ -623,7 +630,7 @@ def design_voice(prompt: str, sample_text: str, out: Path) -> dict:
     job["device"] = device
     # arguments go to the process directly (no shell), so the description can't become a command
     cmd = [venv_python("voicedesign"), _script("voice_design.py"), "--instruct", prompt, "--text", sample_text,
-           "--out", out, "--device", device]
+           "--out", out, "--device", device, "--model-dir", model_dir("design")]
 
     def work():
         ok = False

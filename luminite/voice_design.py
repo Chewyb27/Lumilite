@@ -26,7 +26,7 @@ def design(device: str, a):
     gpu = device == "cuda"
     print(f"STAGE Loading the voice designer on {'the graphics card' if gpu else 'the processor (this takes a few minutes)'}",
           flush=True)
-    model = Qwen3TTSModel.from_pretrained(MODEL, device_map="cuda:0" if gpu else "cpu",
+    model = Qwen3TTSModel.from_pretrained(a.model_dir or MODEL, device_map="cuda:0" if gpu else "cpu",
                                           dtype=torch.bfloat16 if gpu else torch.float32)
     print("STAGE Designing the voice", flush=True)
     return model.generate_voice_design(text=a.text[:600], language=a.language, instruct=a.instruct[:600])
@@ -39,6 +39,7 @@ def main() -> int:
     ap.add_argument("--out", required=True)
     ap.add_argument("--language", default="English")
     ap.add_argument("--device", default="auto", choices=("auto", "cuda", "cpu"))
+    ap.add_argument("--model-dir", default="", help="load the model from this folder instead of the Hugging Face cache")
     a = ap.parse_args()
 
     import numpy as np

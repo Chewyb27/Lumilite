@@ -1,7 +1,7 @@
 """A tiny local Chatterbox TTS server. Runs with the Chatterbox venv's python (never inside the app itself, so
 PyTorch never loads in Lumi-Nite's process):
 
-    <venv python> chatterbox_server.py --port 8004 [--device auto|cuda|cpu] [--parent-pid N]
+    <venv python> chatterbox_server.py --port 8004 [--device auto|cuda|cpu] [--parent-pid N] [--model-dir DIR]
 
 POST /tts {"text", "reference_b64"?, "temperature"?} -> audio/wav
 GET /health -> {"ok": true, "ready": bool, "device": "cuda"|"cpu"|"", "error": ""}
@@ -28,7 +28,7 @@ _state = {"ready": False, "device": "", "error": ""}
 MAX_BODY = 20 * 1024 * 1024
 
 
-def load(device: str = "auto") -> None:
+def load(device: str = "auto", model_dir: str = "") -> None:
     global _model
     try:
         import torch
@@ -39,7 +39,8 @@ def load(device: str = "auto") -> None:
         for d in order:
             try:
                 print(f"loading the voice model on {d}", flush=True)
-                _model = ChatterboxTurboTTS.from_pretrained(device=d)
+                _model = (ChatterboxTurboTTS.from_local(model_dir, d) if model_dir
+                          else ChatterboxTurboTTS.from_pretrained(device=d))
                 _state.update(ready=True, device=d, error="")
                 print(f"ready on {d}", flush=True)
                 return
@@ -96,7 +97,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except OSError:
+            pass          # the app stopped waiting for this answer; nothing to do
 
     def do_GET(self):
         if self.path == "/health":
@@ -140,8 +144,9 @@ if __name__ == "__main__":
     ap.add_argument("--port", type=int, default=8004)
     ap.add_argument("--device", default="auto", choices=("auto", "cuda", "cpu"))
     ap.add_argument("--parent-pid", type=int, default=0)
+    ap.add_argument("--model-dir", default="", help="load the model from this folder instead of the Hugging Face cache")
     args = ap.parse_args()
     if args.parent_pid:
         threading.Thread(target=watch_parent, args=(args.parent_pid,), daemon=True).start()
-    threading.Thread(target=load, args=(args.device,), daemon=True).start()
+    threading.Thread(target=load, args=(args.device, args.model_dir), daemon=True).start()
     ThreadingHTTPServer(("127.0.0.1", args.port), Handler).serve_forever()

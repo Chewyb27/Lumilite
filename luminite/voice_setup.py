@@ -39,7 +39,9 @@ from . import paths
 PYTHON = "3.11"
 # Pinned to the versions this was tested with (2026-11): both resolve torch 2.6.0, which uv shares between the two
 # environments through hard links, so PyTorch is only on disk once.
-PACKAGES = {"chatterbox": "chatterbox-tts==0.1.7", "voicedesign": "qwen-tts==0.1.1"}
+# setuptools<81: Chatterbox's watermarker (resemble-perth) imports pkg_resources, which newer setuptools dropped and
+# a uv environment does not include at all; without it the engine cannot load.
+PACKAGES = {"chatterbox": ["chatterbox-tts==0.1.7", "setuptools<81"], "voicedesign": ["qwen-tts==0.1.1"]}
 SPEECH_REPO = "ResembleAI/chatterbox-turbo"
 # Only the files ChatterboxTurboTTS.from_local reads (the repo also holds a 1 GB s3gen.safetensors Turbo never loads).
 SPEECH_ALLOW = ["ve.safetensors", "t3_turbo_v1.safetensors", "s3gen_meanflow.safetensors", "*.json", "*.txt", "*.pt",
@@ -374,7 +376,7 @@ def _do(step: dict, backend: str) -> bool:
         if not vpy.exists() and not _run_step(step, [uv, "venv", "--python", PYTHON, "--allow-existing",
                                                      vpy.parents[1]]):
             return False
-        return _run_step(step, [uv, "pip", "install", "--python", vpy, PACKAGES[sid], "--torch-backend", backend],
+        return _run_step(step, [uv, "pip", "install", "--python", vpy, *PACKAGES[sid], "--torch-backend", backend],
                          watch=root() / "cache")
     if sid == "model-speech":
         return _run_step(step, [venv_python("chatterbox"), _script("model_fetch.py"), "--repo", SPEECH_REPO,

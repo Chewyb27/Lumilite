@@ -18,10 +18,33 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 calls: list = []
 
 
+def _text(content) -> str:
+    """A message's text: the string itself, or the text parts of a list joined."""
+    if isinstance(content, list):
+        return "\n".join(p.get("text", "") for p in content if p.get("type") == "text")
+    return content or ""
+
+
+def _images(msgs) -> list:
+    return [p for m in msgs if isinstance(m.get("content"), list) for p in m["content"] if p.get("type") == "image_url"]
+
+
 def _plan(body: dict):
+    """Models: fake-vision can see images; fake-broken answers HTTP 503 to everything; any other model (fake-model)
+    answers HTTP 400 to a request that carries an image, as a text-only model on NIM does."""
     msgs = body.get("messages") or []
-    last_user = next((m["content"] for m in reversed(msgs) if m.get("role") == "user"), "") or ""
+    last_user = _text(next((m["content"] for m in reversed(msgs) if m.get("role") == "user"), ""))
     tool_results = [m for m in msgs if m.get("role") == "tool"]
+    images = _images(msgs)
+    if body.get("model") == "fake-broken":
+        return {"status": 503, "error": "this model is down"}
+    if images and body.get("model") != "fake-vision":
+        return {"status": 400, "error": "this model does not accept images"}
+    if images and "Describe this image" in last_user:
+        return {"content": "A red square with the text HELLO."}
+    if images:
+        return {"content": f"<think>Nice picture.</think>I can see {len(images)} image(s); the first starts "
+                           f"{images[0]['image_url']['url'][:22]}"}
     if "personality sheet" in last_user:
         return {"content": json.dumps({"personality": "Opinions & stances:\n- Prefers small functions\nRunning bits:\n- Calls YAML 'the whitespace swamp'",
                                        "journal": "We wrote a hello file together.",
@@ -56,6 +79,14 @@ class Handler(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
         calls.append({"path": self.path, "auth": self.headers.get("Authorization"), "body": body})
         plan = _plan(body)
+        if plan.get("status"):
+            out = json.dumps({"error": plan["error"]}).encode()
+            self.send_response(plan["status"])
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+            return
         if not body.get("stream"):
             out = json.dumps({"choices": [{"message": {"role": "assistant", "content": plan["content"]}}]}).encode()
             self.send_response(200)

@@ -24,7 +24,7 @@ ASK_TIMEOUT_S = 600
 
 # What each tool does when the user hasn't chosen. Reading is free; changing anything asks.
 DEFAULT_POLICY = {
-    "read_file": "allow", "list_dir": "allow", "glob": "allow", "search": "allow", "recall": "allow",
+    "read_file": "allow", "read_upload": "allow", "list_dir": "allow", "glob": "allow", "search": "allow", "recall": "allow",
     "git_status": "allow", "git_diff": "allow", "git_log": "allow",
     "write_file": "ask", "edit_file": "ask", "delete_file": "ask", "run_command": "ask", "remember": "allow",
     # git within the user's freedom level is the companion's to do (that is what the level means); beyond it is refused

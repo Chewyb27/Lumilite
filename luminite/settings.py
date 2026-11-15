@@ -44,6 +44,11 @@ DEFAULTS = {
     "voice": {"engine": "none", "chatterbox_url": "http://127.0.0.1:8004", "reference": "", "design_prompt": "",
               "fish_reference_id": "", "fish_model": "s1", "autoplay": True, "fish_nc_ack": False},
     "avatar": {"file": "", "enabled": False},
+    # Looking at attached images (vision.py). native: can the chat model take images itself? auto = yes when it is
+    # one of `models` on NIM, or equals local_model on your own endpoint. models: free NIM vision models, tried in order.
+    "vision": {"enabled": True, "native": "auto",
+               "models": ["z-ai/glm-5.3-flash", "nvidia/nemotron-3.5-super-vl-120b-a12b", "meta/muse-glimmer-30b"],
+               "local_model": "", "describe_max_tokens": 700},
     "palette": "lumi",
     "custom_palettes": {},
     "personality_seed": "",                 # what the user wrote at the personality stage (may be empty)
@@ -100,6 +105,11 @@ def _validate(s: dict) -> None:
     for tool, pol in (s.get("approvals") or {}).items():
         if pol not in ("ask", "allow", "deny"):
             raise ValueError(f"approval policy for {tool} must be ask, allow or deny")
+    v = s.get("vision") or {}
+    if v.get("native") not in ("auto", "yes", "no"):
+        raise ValueError("vision.native must be auto, yes or no")
+    if not isinstance(v.get("models"), list) or len(v["models"]) > 6 or not all(isinstance(m, str) and m for m in v["models"]):
+        raise ValueError("vision.models must be a list of up to 6 model names")
     name = str(s.get("name") or "").strip()
     if not name or len(name) > 40:
         raise ValueError("name must be 1-40 characters")

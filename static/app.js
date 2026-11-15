@@ -10,6 +10,7 @@ import { startHeadTracking } from "./headtrack.js";
 import * as palettes from "./palettes.js";
 import { openSetup } from "./setup.js";
 import { openSettings } from "./settings.js";
+import { createAttachments, renderAttachments } from "./attachments.js";
 
 const $ = (s) => document.querySelector(s);
 export const app = { state: null, room: null, map: null, palette: null };
@@ -222,10 +223,11 @@ log.addEventListener("click", (e) => {
   if (/^https?:/i.test(a.href)) window.open(a.href, "_blank", "noopener");
 });
 
-function addMsg(role, text, thought) {
+function addMsg(role, text, thought, files) {
   const el = document.createElement("div");
   el.className = `msg ${role}`;
   if (role === "ai") el.innerHTML = md(text); else el.textContent = text;
+  renderAttachments(el, files);
   if (thought) {
     const t = document.createElement("div");
     t.className = "thought";
@@ -277,19 +279,19 @@ function addApproval(req) {
 }
 
 let busy = false, controller = null;
-async function send(text) {
-  if (busy || !text.trim()) return;
+async function send(text, files = []) {
+  if (busy || (!text.trim() && !files.length)) return;
   busy = true;
   $(".send").disabled = true;
   $(".stop").hidden = false;
-  addMsg("user", text);
+  addMsg("user", text, null, files);
   app.room.setState("thinking");
   roomState("Thinking");
   let bubble = null, said = "";
   const tools = new Map();
   controller = new AbortController();
   try {
-    await stream("/api/chat", { text }, (ev) => {
+    await stream("/api/chat", { text, attachments: files.map((f) => f.id) }, (ev) => {
       switch (ev.type) {
         case "text":
           said += ev.text;
@@ -355,7 +357,8 @@ async function loadHistory() {
     return;
   }
   for (const m of history.slice(-60)) {
-    if (m.role === "user") addMsg("user", m.content);
+    // a message with attachments is stored with the files' text inside it: show what was typed, and the files as chips
+    if (m.role === "user") addMsg("user", m.attachments ? m.content.split("\n\n[Attached: ")[0] : m.content, null, m.attachments);
     else if (m.role === "assistant") addMsg("ai", m.content, m.thought);
   }
   // a turn still waiting on you (the window reloaded mid-turn): its approvals come back
@@ -408,13 +411,18 @@ async function start() {
   applyLook(st.settings);
   loadAvatar(st.settings);
   await loadHistory();
+  const attachments = createAttachments({ button: $(".attach-btn"), input: $(".attach-input"), tray: $(".attach-tray"),
+    dropTarget: $(".chat"), pasteTarget: $(".composer textarea") });
   $(".composer").addEventListener("submit", (e) => {
     e.preventDefault();
     const ta = $(".composer textarea");
+    if (busy) return;                                          // keep what is typed and attached until the turn ends
+    if (attachments.busy) { toast("Still adding your file -- one moment."); return; }
     const text = ta.value;
+    if (!text.trim() && !attachments.count) return;
     ta.value = "";
     if (audioCtx?.state === "suspended") audioCtx.resume();
-    send(text);
+    send(text, attachments.take());
   });
   $(".composer textarea").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $(".composer").requestSubmit(); }

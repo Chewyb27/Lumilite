@@ -15,7 +15,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import approvals, gitdrv, mind_store
+from . import approvals, gitdrv, mind_store, uploads
 from .approvals import Refused
 
 MAX_READ = 200_000
@@ -67,6 +67,21 @@ def read_file(a, ctx):
     if b"\0" in data[:4096]:
         return f"{a['path']} is a binary file ({p.stat().st_size} bytes)."
     lines = data.decode("utf-8", errors="replace").splitlines()
+    start = max(1, int(a.get("start_line") or 1))
+    end = min(len(lines), int(a.get("end_line") or start + 799))
+    body = "\n".join(f"{i:>5}  {lines[i - 1]}" for i in range(start, end + 1))
+    more = f"\n({len(lines)} lines total; showed {start}-{end})" if end < len(lines) or start > 1 else ""
+    return _clip(body + more, 60_000)
+
+
+def read_upload(a, ctx):
+    """A text file the user attached to the chat. The id format is the sandbox (uploads.path_for)."""
+    info = uploads.describe(str(a.get("id") or ""))
+    if not info:
+        raise ToolError("No attached file with that id.")
+    if info["kind"] != "text":
+        return f"{info['name']} is an image ({info['size']} bytes), not a text file."
+    lines = uploads.text_of(info["id"]).splitlines()
     start = max(1, int(a.get("start_line") or 1))
     end = min(len(lines), int(a.get("end_line") or start + 799))
     body = "\n".join(f"{i:>5}  {lines[i - 1]}" for i in range(start, end + 1))
@@ -273,6 +288,9 @@ B = {"type": "boolean"}
 TOOLS = {
     "read_file": (_fn("read_file", "Read a text file in the workspace, with line numbers.",
                       {"path": S, "start_line": I, "end_line": I}, ["path"]), read_file, _gate_path("read")),
+    "read_upload": (_fn("read_upload", "Read a text file the user attached to the chat, by its id, with line numbers.",
+                        {"id": S, "start_line": I, "end_line": I}, ["id"]), read_upload,
+                    _free(lambda a: f"read attachment {a.get('id', '')}")),
     "list_dir": (_fn("list_dir", "List a folder in the workspace.", {"path": S}), list_dir, _gate_path("read")),
     "glob": (_fn("glob", "Find files by glob pattern, e.g. **/*.py or *.md.", {"pattern": S, "path": S}, ["pattern"]),
              glob_files, _gate_path("read")),

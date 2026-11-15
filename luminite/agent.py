@@ -18,7 +18,7 @@ import json
 import threading
 import time
 
-from . import approvals, events, inner_state, llm, mind_store, persona, settings, tools
+from . import approvals, events, inner_state, llm, mind_store, persona, settings, tools, uploads, vision
 
 MAX_TOOL_ROUNDS = 24
 HISTORY_TURNS = 30          # messages of past conversation sent each turn
@@ -44,8 +44,9 @@ def _past(limit: int = HISTORY_TURNS) -> list[dict]:
     return out
 
 
-def run_turn(text: str, emit, engine: str | None = None) -> str:
-    """Run one turn, calling emit(event) as things happen. Returns the reply. One turn at a time."""
+def run_turn(text: str, emit, engine: str | None = None, attachments: list[str] | None = None) -> str:
+    """Run one turn, calling emit(event) as things happen. Returns the reply. One turn at a time.
+    attachments: ids of uploaded files (uploads.py). Text files go into the message; images are looked at."""
     if not _turn_lock.acquire(blocking=False):
         raise Busy("Still working on the last message.")
     _cancel.clear()
@@ -56,12 +57,19 @@ def run_turn(text: str, emit, engine: str | None = None) -> str:
         events.emit("hear", source="chat")
         inner_state.apply_event("user_message")
         recalled = mind_store.recall(text)
-        mind_store.append_history({"role": "user", "content": text})
+        files = [f for f in (uploads.describe(i) for i in (attachments or [])[:uploads.MAX_FILES]) if f]
+        text = text + uploads.build_message_text(files)
+        # history keeps names and ids only -- never the image itself
+        mind_store.append_history({"role": "user", "content": text, **({"attachments": files} if files else {})})
+        images = [f for f in files if f["kind"] == "image"]
         if engine == "hermes":
             from . import hermes
+            if images:   # Hermes gets the text; images through it are a later step (docs/remake_plan.md, step 6)
+                text += vision.could_not(images, "images can't be passed to Hermes yet. Switch to the built-in "
+                                                 "engine in Settings -> Brain to look at images.")
             reply, thought, used = hermes.run(text, s, recalled, emit, _cancel)
         else:
-            reply, thought, used = _builtin(text, s, recalled, emit)
+            reply, thought, used = _builtin(text, s, recalled, emit, images)
         if thought:
             mind_store.add_thought(thought)
             emit({"type": "thought", "text": thought})
@@ -81,13 +89,38 @@ def run_turn(text: str, emit, engine: str | None = None) -> str:
         _turn_lock.release()
 
 
-def _builtin(text: str, s: dict, recalled: list, emit) -> tuple[str, str | None, list]:
+def _look(text: str, s: dict, images: list[dict], emit) -> tuple[dict, list]:
+    """The user's message for a turn with images, and the clients that may answer it (in order).
+    Returns (message, clients). An empty client list means "the usual chat model"."""
+    names = ", ".join(i["name"] for i in images)
+    if not s["vision"].get("enabled", True):
+        return {"role": "user", "content": text + vision.could_not(images, "vision is switched off in Settings.")}, []
+    if vision.chat_model_sees(s):
+        # the chat model first, then the other vision models if it refuses the image
+        main = llm.from_settings(s)
+        others = [c for c in vision.clients(s) if c.model != main.model]
+        return vision.with_images(text, images), [main, *others]
+    emit({"type": "tool", "phase": "start", "name": "look", "summary": f"Looking at {names}"})
+    try:
+        seen, model = vision.describe(s, images, text)
+        emit({"type": "tool", "phase": "end", "name": "look", "ok": True, "output": f"{model}: {seen}"[:4000]})
+        note = f"\n\n[{names}, as seen by a vision model ({model}) -- you did not see it yourself:\n{seen}]"
+    except llm.LLMError as e:
+        emit({"type": "tool", "phase": "end", "name": "look", "ok": False, "output": str(e)})
+        note = vision.could_not(images, f"no vision model could look at it ({e})")
+    return {"role": "user", "content": text + note}, []
+
+
+def _builtin(text: str, s: dict, recalled: list, emit, images: list | None = None) -> tuple[str, str | None, list]:
     client = llm.from_settings(s)
     ws = s.get("workspace") or ""
-    names = list(tools.TOOLS) if ws else ["remember", "recall"]
+    names = list(tools.TOOLS) if ws else ["remember", "recall", "read_upload"]
     messages = [{"role": "system", "content": persona.system_prompt(s, ws, recalled)}, *_past()]
     if not messages[-1:] or messages[-1].get("content") != text:
         messages.append({"role": "user", "content": text})
+    seers: list = []
+    if images:
+        messages[-1], seers = _look(text, s, images, emit)
     ctx = {"workspace": ws, "settings": s}
     said, thought, used = [], None, []
     events.emit("step", step="think")
@@ -104,7 +137,27 @@ def _builtin(text: str, s: dict, recalled: list, emit) -> tuple[str, str | None,
                     events.emit("stream", chars=streamed[0])
                     streamed[0] = 0
 
-        out = client.stream(messages, tools.schemas(names), on_text=on_text, cancel=_cancel)
+        if seers:
+            # The first call of an image turn: try each model that may be able to see it. Whichever answers
+            # carries the rest of the turn (the image stays in this turn's messages). If none can, say so in
+            # words and carry on in text with the usual model.
+            out, tried = None, seers
+            seers = []
+            for c in tried:
+                try:
+                    out = c.stream(messages, tools.schemas(names), on_text=on_text, cancel=_cancel)
+                    client = c
+                    break
+                except llm.LLMError as e:
+                    if not vision.worth_retrying(e):
+                        raise
+                    why = str(e)
+            if out is None:
+                messages[-1] = {"role": "user", "content": text + vision.could_not(
+                    images, f"no vision model could look at it ({why})")}
+                out = client.stream(messages, tools.schemas(names), on_text=on_text, cancel=_cancel)
+        else:
+            out = client.stream(messages, tools.schemas(names), on_text=on_text, cancel=_cancel)
         tail = ts.flush()
         if tail:
             emit({"type": "text", "text": tail})

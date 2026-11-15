@@ -20,7 +20,16 @@ TIMEOUT = httpx.Timeout(connect=10, read=180, write=30, pool=10)
 
 
 class LLMError(RuntimeError):
-    pass
+    """status is the provider's HTTP status, or None when it couldn't be reached at all."""
+
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status
+
+
+def _has_images(messages) -> bool:
+    return any(isinstance(m.get("content"), list) and any(p.get("type") == "image_url" for p in m["content"])
+               for m in messages or [])
 
 
 class Client:
@@ -56,7 +65,7 @@ class Client:
                                  json=self._body(messages, tools, stream=True, max_tokens=max_tokens)) as r:
                     if r.status_code >= 400:
                         r.read()
-                        raise LLMError(_explain(r.status_code, r.text, self.kind))
+                        raise LLMError(_explain(r.status_code, r.text, self.kind, _has_images(messages)), r.status_code)
                     for line in r.iter_lines():
                         if cancel is not None and cancel.is_set():
                             finish = "cancelled"
@@ -90,26 +99,34 @@ class Client:
 
     def complete(self, prompt: str, max_tokens: int = 3000, temperature: float = 0.6) -> str:
         """One non-streamed answer to a single prompt (reflection passes, setup previews)."""
+        return self.complete_parts(prompt, max_tokens, temperature)
+
+    def complete_parts(self, content, max_tokens: int = 3000, temperature: float = 0.6) -> str:
+        """One non-streamed answer to one user message; content is a string or a list of text / image_url parts."""
+        messages = [{"role": "user", "content": content}]
         try:
             with httpx.Client(timeout=TIMEOUT) as http:
                 r = http.post(f"{self.base_url}/chat/completions", headers=self._headers(),
-                              json=self._body([{"role": "user", "content": prompt}], max_tokens=max_tokens,
-                                              temperature=temperature))
+                              json=self._body(messages, max_tokens=max_tokens, temperature=temperature))
         except httpx.HTTPError as e:
             raise LLMError(f"Couldn't reach {self.base_url} ({type(e).__name__}).") from e
         if r.status_code >= 400:
-            raise LLMError(_explain(r.status_code, r.text, self.kind))
+            raise LLMError(_explain(r.status_code, r.text, self.kind, _has_images(messages)), r.status_code)
         return (((r.json().get("choices") or [{}])[0].get("message") or {}).get("content") or "")
 
     def models(self) -> list[str]:
         with httpx.Client(timeout=httpx.Timeout(10)) as http:
             r = http.get(f"{self.base_url}/models", headers=self._headers())
         if r.status_code >= 400:
-            raise LLMError(_explain(r.status_code, r.text, self.kind))
+            raise LLMError(_explain(r.status_code, r.text, self.kind), r.status_code)
         return sorted(m.get("id", "") for m in r.json().get("data", []) if m.get("id"))
 
 
-def _explain(status: int, body: str, kind: str) -> str:
+def _explain(status: int, body: str, kind: str, had_images: bool = False) -> str:
+    if had_images and status == 400:
+        return "That model can't take images (HTTP 400)."
+    if had_images and status == 413:
+        return "The provider says the image is too big (HTTP 413). Try a smaller one."
     if status in (401, 403):
         return f"The {kind} provider refused the API key (HTTP {status}). Check it in Settings -> Keys."
     if status == 404:

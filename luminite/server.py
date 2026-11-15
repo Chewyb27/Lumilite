@@ -25,7 +25,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 from . import (APP_NAME, __version__, agent, approvals, components, discord_bot, events, gitdrv, hermes, inner_state,
-               keystore, llm, mind_store, mindviz, paths, persona, settings, tts, voice_setup)
+               keystore, llm, mind_store, mindviz, paths, persona, settings, tts, uploads, voice_setup)
 
 TOKEN = pysecrets.token_urlsafe(32)
 MAX_AVATAR = 100 * 1024 * 1024
@@ -180,7 +180,15 @@ def git_status():
 # ---------------------------------------------------------------- chat
 @app.post("/api/chat")
 async def chat(request: Request):
-    text = str((await _json(request)).get("text") or "").strip()
+    body = await _json(request)
+    text = str(body.get("text") or "").strip()
+    ids = body.get("attachments") or []
+    if not isinstance(ids, list) or len(ids) > uploads.MAX_FILES:
+        _bad(f"You can attach up to {uploads.MAX_FILES} files.")
+    if any(uploads.path_for(i) is None for i in ids):
+        _bad("unknown attachment")
+    if not text and ids:
+        text = "Have a look at this." if len(ids) == 1 else "Have a look at these."
     if not text:
         _bad("say something")
     if len(text) > 20000:
@@ -189,7 +197,7 @@ async def chat(request: Request):
 
     def work():
         try:
-            agent.run_turn(text, q.put)
+            agent.run_turn(text, q.put, attachments=ids)
         except agent.Busy as e:
             q.put({"type": "error", "message": str(e)})
         finally:
@@ -421,6 +429,24 @@ def delete_avatar():
     (paths.sub("avatars") / "avatar.vrm").unlink(missing_ok=True)
     settings.update({"avatar": {"file": "", "enabled": False}})
     return {"ok": True}
+
+
+# ---- chat attachments: images and text files (uploads.py). One file per request, raw bytes, capped while streaming.
+@app.post("/api/uploads")
+async def upload_file(request: Request, name: str = "file", type: str = ""):
+    data = await _read_capped(request, uploads.MAX_IMAGE_BYTES)
+    try:
+        return uploads.save(data, name, type)
+    except uploads.UploadError as e:
+        _bad(str(e), 415)
+
+
+@app.get("/api/uploads/{file_id}")
+def get_upload(file_id: str):
+    info = uploads.describe(file_id)
+    if not info:
+        _bad("no such file", 404)
+    return FileResponse(uploads.path_for(file_id), media_type=info["type"], headers={"Content-Disposition": "inline"})
 
 
 # ---- voice design: a written description -> one sample clip (voice_design.py) -> Chatterbox's reference

@@ -162,3 +162,14 @@ pre.log-box { max-height: 220px; overflow: auto; font-size: 11.5px; background: 
 .howto { font-size: 13px; border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 10px 0; }
 .howto ol { margin: 6px 0 0; padding-left: 20px; } .howto li { margin: 3px 0; } .howto a { color: var(--accent); }
 .empty:not(:only-child) { display: none; }   /* the first-chat hint goes once there are messages */
+
+/* chat attachments */
+.attach-tray { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 6px; }
+.chip { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); max-width: 220px; }
+.chip img { width: 28px; height: 28px; object-fit: cover; border-radius: 4px; }
+.chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip-x { border: none; background: none; padding: 0 2px; font-size: 14px; line-height: 1; }
+.attach-note { font-size: 12px; }
+.attach-drop { outline: 2px dashed var(--accent); outline-offset: -4px; }
+.msg-attachments { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; align-items: flex-end; }
+.msg-attachments img { max-width: 180px; max-height: 140px; border-radius: 8px; border: 1px solid var(--line); object-fit: cover; }

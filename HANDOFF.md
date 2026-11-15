@@ -68,10 +68,22 @@ Compare `luminite/agent.py`, `hermes.py`, `tools.py`, `approvals.py` with Lumi's
 
 - Part 3: `docs/remake_plan.md` is written (331 lines, drafted by a Sonnet helper, committed). **Nothing from it is implemented.** I spot-checked two of its citations (`sight.py:24` vision model ids, `agent.py:149` the canned tool-limit line) and its headings; the rest of its file:line claims are unchecked, so confirm each one as you reach its step. Its own "Open questions" section lists what it could not determine (NIM image size limits, whether the vision ids still work, some headless-Chrome flags written from memory).
 
+- (this commit) **Plan step 1 built: images and text files in chat.**
+  - `luminite/uploads.py`: `POST /api/uploads?name=&type=` (raw bytes, capped while streaming, type decided by magic bytes; images up to 6 MB, text up to 2 MB, 6 files a message) saves to `<data>/uploads/<12 hex>_<safe name>`; `GET /api/uploads/{id}`; `path_for()` accepts only that id format.
+  - `POST /api/chat` takes `{"text", "attachments": [id]}`; text may be empty when there are attachments.
+  - `agent.run_turn(..., attachments=ids)`: text files go into the message inline (15,000 chars a file, 30,000 a message, with a `read_upload` pointer when cut); history stores ids and names, never image bytes.
+  - `luminite/vision.py` + `agent._look`: if the chat model can see (`settings.vision.native` auto/yes/no; auto = the NIM model is in `vision.models`, or equals `vision.local_model` on your own endpoint) the image goes in the message, and if it refuses, the other vision models are tried, then the turn carries on in words saying it could not look. If the chat model cannot see, a vision model describes the image first (shown as a "look" tool row). `vision.enabled: false` says so in the message.
+  - `read_upload` tool (default policy allow; available without a workspace). No other approval changed.
+  - UI: `static/attachments.js` (paperclip, paste, drag and drop onto the chat, client-side shrink to 1600 px JPEG), chips in the composer, thumbnails in the bubble and in reloaded history.
+  - `llm.LLMError` now carries `.status`; `Client.complete_parts`.
+  - Tests: `tests/test_uploads.py` (16), `tests/fake_llm.py` learned models `fake-vision` (sees images) and `fake-broken` (503); any other model answers 400 to an image.
+  - Differences from the plan, on purpose: no health ordering or 30 s budget across vision models (plan step 3 owns fallback); Hermes turns get the text and a note that images can't be passed yet (plan step 6); no `{"type":"attachments"}` event (the UI already has the files).
+  - Seen in the running app against the scripted model (`docs/chat_attachments.png`): tray with thumbnail, an `.exe` refused in plain words, the reply, and the bubble after a reload. **Not verified: any real vision model** (no NIM key here; the local llama.cpp model was not tried with an image), paste and drag-and-drop (only the file-input path was driven), Hermes with attachments.
+
 ## Exact next step
 
-1. (done) plan committed.
-2. Implement from the top of its ranked list (images/files in chat routed to a free vision model first), one item per commit, each with tests that run offline against `tests/fake_llm.py`. Keep approvals and git freedom levels exactly as strict as they are.
+1. (done) plan committed; step 1 built.
+2. Next is plan step 2 (the screenshot tool), then step 3. Implement from the top of its ranked list (images/files in chat routed to a free vision model first), one item per commit, each with tests that run offline against `tests/fake_llm.py`. Keep approvals and git freedom levels exactly as strict as they are.
 3. If time allows: one uninterrupted clean voice setup on the final build, timing each step (install to `%LOCALAPPDATA%\Temp\ln-install`, data in a fresh `LUMINITE_HOME`; uninstall and delete afterwards). All earlier test installs and `ln-*` temp folders were removed on 2026-11-16.
 
 ## Commands

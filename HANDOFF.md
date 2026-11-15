@@ -62,15 +62,17 @@ Compare `luminite/agent.py`, `hermes.py`, `tools.py`, `approvals.py` with Lumi's
 - Killing the app also ended the speech engine process.
 - **Honest limits of this proof:** the voice run was not one uninterrupted pass. The packages were installed by the same code from a clean folder, but I then moved that folder (which breaks Python environments) and used Repair; the models were downloaded by the earlier huggingface_hub-based step and moved into the new folder layout, with one file re-downloaded by the new downloader. A single start-to-finish clean voice run on the final build has not been done. I cannot hear audio: I checked the sample is 7.9 s of non-silent sound, not what it sounds like.
 
+- `117a285` Part 2 (Lumi-Nite share): `static/room.js` aims the arms slightly into the body every frame (`ARM_DOWN` 1.43 rad, `ELBOW_BEND` 0.22) and `static/body_collision.js` brings them out to the surface. That file is a **copy** of Lumi's `server/static/body_collision.js` (branch `claude/hand-collision`); keep the two identical. Sizes come from the loaded VRM's meshes (`measureBody`). Checks: `tests/room_pose_test.mjs` (four synthetic builds) via `tests/test_room_pose.py`. Looked at in the running app with LumiMain.vrm: arms hang beside the hips, hands by the thighs (`docs/relaxed_pose_lumimain.png`). Not looked at: any other VRM, a VRM 0.x model.
+
 ## Doing now
 
-- Part 1 is done apart from the items under "Not verified". Next is Part 2.
+- Part 3: a helper model is drafting `docs/remake_plan.md` (ranked gap list against Lumi's agent mode and vision). Nothing from it is implemented yet.
 
 ## Exact next step
 
-1. Part 2 in `C:\Lumi\.claude\worktrees\hand-collision` (create its HANDOFF.md first, read `docs/avatar_motion_model.md`).
-2. Then the Lumi-Nite share of Part 2: collision-aware relaxed pose in `static/room.js`.
-3. If time allows: one uninterrupted clean voice setup on the final build, timing each step (install to `%LOCALAPPDATA%\Temp\ln-install`, data in a fresh `LUMINITE_HOME`; uninstall and delete afterwards).
+1. Read `docs/remake_plan.md`, check its file:line claims on the top items, fix anything wrong, commit it.
+2. Implement from the top of its ranked list (images/files in chat routed to a free vision model first), one item per commit, each with tests that run offline against `tests/fake_llm.py`. Keep approvals and git freedom levels exactly as strict as they are.
+3. If time allows: one uninterrupted clean voice setup on the final build, timing each step (install to `%LOCALAPPDATA%\Temp\ln-install`, data in a fresh `LUMINITE_HOME`; uninstall and delete afterwards). All earlier test installs and `ln-*` temp folders were removed on 2026-11-16.
 
 ## Commands
 

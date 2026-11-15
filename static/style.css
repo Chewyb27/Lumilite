@@ -159,3 +159,5 @@ pre.log-box { max-height: 220px; overflow: auto; font-size: 11.5px; background: 
 .bar.busy i { width: 30% !important; animation: bar-busy 1.4s ease-in-out infinite alternate; }
 @keyframes bar-busy { from { margin-left: 0; } to { margin-left: 70%; } }
 .vs a { color: var(--accent); }
+.howto { font-size: 13px; border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 10px 0; }
+.howto ol { margin: 6px 0 0; padding-left: 20px; } .howto li { margin: 3px 0; } .howto a { color: var(--accent); }

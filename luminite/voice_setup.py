@@ -223,10 +223,10 @@ def plan(gpu_list: list[dict], ram: float, free_gb: float) -> dict:
     use_gpu = bool(best and best["total_mb"] >= GPU_MIN_MB)
     mode = "gpu" if use_gpu else "cpu"
     if use_gpu:
-        summary = (f"Found a {best['name']} with {best['total_mb'] / 1024:.0f} GB of graphics memory. "
-                   "Voice will run on it: replies start speaking within a few seconds.")
+        summary = (f"This PC's graphics card is a {best['name']} with {best['total_mb'] / 1024:.0f} GB of graphics "
+                   "memory. Voice will run on it: replies start speaking within a few seconds.")
     elif best:
-        summary = (f"Found a {best['name']}, but its {best['total_mb'] / 1024:.0f} GB of graphics memory is too little "
+        summary = (f"This PC's graphics card is a {best['name']}, but its {best['total_mb'] / 1024:.0f} GB of graphics memory is too little "
                    "for voice, so voice will run on the processor. It works, but each reply takes longer to start.")
     else:
         summary = ("No NVIDIA graphics card was found, so voice will run on the processor. It works, but each reply "

@@ -166,9 +166,10 @@ export function voiceForm(el, st) {
     <h3>${nm()}'s voice</h3>
     <p class="lead">Optional -- ${nm()} is fully themselves in text. Voices run only if you turn them on.</p>
     <div class="level${v.engine === "none" ? " on" : ""}" data-e="none"><b>Text only</b><span>No voice. Nothing extra to install.</span></div>
-    <div class="level${v.engine === "chatterbox" ? " on" : ""}" data-e="chatterbox"><b>Chatterbox (recommended)</b>
-      <span>Runs on this PC. You describe the voice in words, and it's designed for you -- no recordings of anyone needed.
-      MIT / Apache-2.0 models. Needs a one-time install (a few GB with PyTorch); a GPU helps but isn't required.</span></div>
+    <div class="level${v.engine === "chatterbox" ? " on" : ""}" data-e="chatterbox"><b>A voice on this PC (recommended)</b>
+      <span>You describe the voice in words and it's designed for you -- no recordings of anyone needed. Everything runs on
+      this PC and is free (Chatterbox and Qwen3-TTS, MIT / Apache-2.0). Needs a one-time download, set up below; a
+      graphics card makes it faster but isn't required.</span></div>
     <div class="level${v.engine === "fish" ? " on" : ""}" data-e="fish"><b>Fish Audio (cloud, optional)</b>
       <span>Their service, your API key. <b class="bad-text">Fish Audio's voice models are licensed for non-commercial use
       only (CC-BY-NC-SA).</b></span></div>
@@ -425,6 +426,15 @@ export function keysForm(el, st) {
       <label class="field"><span>Address</span><input type="url" class="url" value="${esc(p.base_url)}"></label>
       <label class="field"><span>Model</span><input type="text" class="model" list="models" value="${esc(p.model)}"><datalist id="models"></datalist></label>
     </div>
+    <div class="key-nim howto" ${st.keys.nim ? "hidden" : ""}>
+      <b>Getting your free key takes about two minutes:</b>
+      <ol>
+        <li>Open <a href="https://build.nvidia.com/settings/api-keys" target="_blank" rel="noopener">build.nvidia.com</a>
+          and sign in, or make a free account (an email address is enough).</li>
+        <li>Choose <b>API Keys</b>, then <b>Generate API Key</b>.</li>
+        <li>Copy the key -- it starts with <code>nvapi-</code> -- paste it below and press <b>Test the connection</b>.</li>
+      </ol>
+    </div>
     <label class="field key-nim"><span>NVIDIA NIM API key ${st.keys.nim ? '<b class="ok-text">· saved</b>' : ""}</span>
       <input type="password" class="k-nim" autocomplete="off" placeholder="${st.keys.nim ? "saved -- type to replace" : "nvapi-…"}"></label>
     <label class="field key-openai"><span>API key for that endpoint ${st.keys.openai_compat ? `<b class="ok-text">· saved for ${esc(st.settings.openai_key_host)}</b>` : ""}
@@ -432,7 +442,7 @@ export function keysForm(el, st) {
       <input type="password" class="k-openai" autocomplete="off" placeholder="${st.keys.openai_compat ? "saved -- type to replace" : "optional for some servers"}"></label>
     <div class="row"><button class="test">Test the connection</button><span class="test-msg hint"></span></div>`;
   const showKeys = () => {
-    q(el, ".key-nim").hidden = kind !== "nim";
+    qa(el, ".key-nim").forEach((x) => { x.hidden = kind !== "nim" || (x.classList.contains("howto") && st.keys.nim); });
     q(el, ".key-openai").hidden = kind !== "openai";
   };
   showKeys();

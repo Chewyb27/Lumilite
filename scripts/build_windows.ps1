@@ -36,7 +36,8 @@ if ($have -notlike "uv $UvVersion*") {
     New-Item -ItemType Directory -Force vendor\bin | Out-Null
     $zip = Join-Path $env:TEMP $UvZip
     Invoke-WebRequest -Uri $UvUrl -OutFile $zip -UseBasicParsing
-    $want = ((Invoke-WebRequest -Uri "$UvUrl.sha256" -UseBasicParsing).Content | Out-String).Trim().Split(" ")[0]
+    Invoke-WebRequest -Uri "$UvUrl.sha256" -OutFile "$zip.sha256" -UseBasicParsing
+    $want = ((Get-Content "$zip.sha256" -Raw).Trim() -split "\s+")[0]
     $got = (Get-FileHash $zip -Algorithm SHA256).Hash
     if ($got -ne $want.ToUpper()) { throw "uv download does not match its published checksum" }
     $tmp = Join-Path $env:TEMP "uv-unzip"

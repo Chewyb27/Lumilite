@@ -66,11 +66,11 @@ Compare `luminite/agent.py`, `hermes.py`, `tools.py`, `approvals.py` with Lumi's
 
 ## Doing now
 
-- Part 3: a helper model is drafting `docs/remake_plan.md` (ranked gap list against Lumi's agent mode and vision). Nothing from it is implemented yet.
+- Part 3: `docs/remake_plan.md` is written (331 lines, drafted by a Sonnet helper, committed). **Nothing from it is implemented.** I spot-checked two of its citations (`sight.py:24` vision model ids, `agent.py:149` the canned tool-limit line) and its headings; the rest of its file:line claims are unchecked, so confirm each one as you reach its step. Its own "Open questions" section lists what it could not determine (NIM image size limits, whether the vision ids still work, some headless-Chrome flags written from memory).
 
 ## Exact next step
 
-1. Read `docs/remake_plan.md`, check its file:line claims on the top items, fix anything wrong, commit it.
+1. (done) plan committed.
 2. Implement from the top of its ranked list (images/files in chat routed to a free vision model first), one item per commit, each with tests that run offline against `tests/fake_llm.py`. Keep approvals and git freedom levels exactly as strict as they are.
 3. If time allows: one uninterrupted clean voice setup on the final build, timing each step (install to `%LOCALAPPDATA%\Temp\ln-install`, data in a fresh `LUMINITE_HOME`; uninstall and delete afterwards). All earlier test installs and `ln-*` temp folders were removed on 2026-11-16.
 

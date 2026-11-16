@@ -1,10 +1,10 @@
 """The companion's brain: one OpenAI-compatible chat client for every provider.
 
-NVIDIA NIM (default), any OpenAI-compatible endpoint, Ollama and llama.cpp's server all speak
+NVIDIA NIM (default), any OpenAI-compatible endpoint, Ollama, LM Studio and llama.cpp's server all speak
 POST {base_url}/chat/completions with the same streaming and tool-call shapes, so there is one client.
 
 Key isolation: a key only ever goes to the provider it belongs to. The NIM key is sent only to *.nvidia.com hosts
-(whatever base_url says); the custom-endpoint key only to that endpoint; Ollama and llama.cpp get no key at all.
+(whatever base_url says); the custom-endpoint key only to that endpoint; the local servers (Ollama, LM Studio, llama.cpp) get no key at all.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from . import keystore
+from . import keystore, local_models
 
 TIMEOUT = httpx.Timeout(connect=10, read=180, write=30, pool=10)
 
@@ -48,9 +48,13 @@ class Client:
         if tools:
             body["tools"] = tools
             body["tool_choice"] = "auto"
-        if self.kind == "nim" and not thinking:
-            # thinking off in both chat-template spellings (each model ignores the other's) -- same as Lumi
+        # The model's own hidden reasoning is switched off: the companion's one-line thought is asked for in the
+        # prompt instead, and on a home PC reasoning makes every reply many times slower (measured: 82 s -> 3 s).
+        if self.kind in ("nim", "llamacpp") and not thinking:
+            # both chat-template spellings (each model ignores the other's)
             body["chat_template_kwargs"] = {"thinking": False, "enable_thinking": False}
+        elif self.kind == "ollama" and not thinking:
+            body["reasoning_effort"] = "none"
         return body
 
     def stream(self, messages, tools=None, on_text=None, max_tokens=4096, cancel=None) -> dict:
@@ -65,7 +69,7 @@ class Client:
                                  json=self._body(messages, tools, stream=True, max_tokens=max_tokens)) as r:
                     if r.status_code >= 400:
                         r.read()
-                        raise LLMError(_explain(r.status_code, r.text, self.kind, _has_images(messages)), r.status_code)
+                        raise LLMError(_explain(r.status_code, r.text, self.kind, _has_images(messages), self.model), r.status_code)
                     for line in r.iter_lines():
                         if cancel is not None and cancel.is_set():
                             finish = "cancelled"
@@ -93,7 +97,7 @@ class Client:
                             slot["arguments"] += fn.get("arguments") or ""
                         finish = choice.get("finish_reason") or finish
         except httpx.HTTPError as e:
-            raise LLMError(f"Couldn't reach {self.base_url} ({type(e).__name__}).") from e
+            raise LLMError(self._unreachable(e)) from e
         tool_calls = [{**c, "id": c["id"] or f"call_{i}"} for i, c in sorted(calls.items()) if c["name"]]
         return {"content": "".join(content), "tool_calls": tool_calls, "finish": finish}
 
@@ -109,24 +113,37 @@ class Client:
                 r = http.post(f"{self.base_url}/chat/completions", headers=self._headers(),
                               json=self._body(messages, max_tokens=max_tokens, temperature=temperature))
         except httpx.HTTPError as e:
-            raise LLMError(f"Couldn't reach {self.base_url} ({type(e).__name__}).") from e
+            raise LLMError(self._unreachable(e)) from e
         if r.status_code >= 400:
-            raise LLMError(_explain(r.status_code, r.text, self.kind, _has_images(messages)), r.status_code)
+            raise LLMError(_explain(r.status_code, r.text, self.kind, _has_images(messages), self.model), r.status_code)
         return (((r.json().get("choices") or [{}])[0].get("message") or {}).get("content") or "")
 
+    def _unreachable(self, e: Exception) -> str:
+        if local_models.is_local(self.kind) and isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout)):
+            return local_models.unreachable(self.kind, self.base_url)
+        if local_models.is_local(self.kind) and isinstance(e, httpx.ReadTimeout):
+            return (f"{local_models.server_name(self.kind)} took too long to answer. The first reply after a model "
+                    "loads can be slow; if it stays slow, the model is too big for this PC -- try a smaller one.")
+        return f"Couldn't reach {self.base_url} ({type(e).__name__})."
+
     def models(self) -> list[str]:
-        with httpx.Client(timeout=httpx.Timeout(10)) as http:
-            r = http.get(f"{self.base_url}/models", headers=self._headers())
+        try:
+            with httpx.Client(timeout=httpx.Timeout(10)) as http:
+                r = http.get(f"{self.base_url}/models", headers=self._headers())
+        except httpx.HTTPError as e:
+            raise LLMError(self._unreachable(e)) from e
         if r.status_code >= 400:
             raise LLMError(_explain(r.status_code, r.text, self.kind), r.status_code)
         return sorted(m.get("id", "") for m in r.json().get("data", []) if m.get("id"))
 
 
-def _explain(status: int, body: str, kind: str, had_images: bool = False) -> str:
+def _explain(status: int, body: str, kind: str, had_images: bool = False, model: str = "") -> str:
     if had_images and status == 400:
         return "That model can't take images (HTTP 400)."
     if had_images and status == 413:
         return "The provider says the image is too big (HTTP 413). Try a smaller one."
+    if local_models.is_local(kind) and (said := local_models.explain(kind, status, body, model)):
+        return said
     if status in (401, 403):
         return f"The {kind} provider refused the API key (HTTP {status}). Check it in Settings -> Keys."
     if status == 404:

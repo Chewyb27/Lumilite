@@ -50,7 +50,7 @@ bundled; the mind map uses a pure-Python layout without it.
 | --- | --- | --- |
 | Fish Audio (cloud API) | Fish Audio terms; fish-speech weights CC-BY-NC-SA 4.0 | **Non-commercial.** Needs the user's own key and an explicit "non-commercial" acknowledgement in Settings -> Voice. |
 | Hermes Agent (NousResearch) | MIT | Optional agent engine the user installs themselves; Lumi-Nite talks to it, never redistributes it. |
-| Model providers (NVIDIA NIM, OpenAI-compatible services, Ollama, llama.cpp) | Their own terms | Reached with the user's own keys/servers; no model is bundled. |
+| Model providers (NVIDIA NIM, OpenAI-compatible services, Ollama, LM Studio, llama.cpp) | Their own terms | Reached with the user's own keys/servers; no model is bundled. |
 
 ## Provenance: what comes from Lumi, and the Riko check
 
@@ -62,7 +62,6 @@ from "Project Riko" (github.com/rayenfeng/riko_project):
 | `static/mind_map.js` | `server/static/mind_map.js`, vendored with small marked "Lumi-Nite" edits |
 | `static/room.js` grid shader + visualizer ring | `server/static/app.js` "Environment: floor grid + circular audio-visualizer wall" |
 | `luminite/persona.py` base prompt, thoughts addendum, sheet prompt | `character_config.yaml` persona, `thoughts.py`, `context_store.py` |
-| `luminite/inner_state.py` | `server/process/inner_state.py` (mood model, same numbers) |
 | `luminite/events.py`, `luminite/mindviz.py` | `server/process/mind_events.py`, `mind_viz.py` (event feed, meaning map) |
 | `luminite/hermes.py` protocol | `server/process/hermes_ws_bridge.py`, `static/hermes_tui_gateway_client.js` |
 

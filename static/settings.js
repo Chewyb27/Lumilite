@@ -30,8 +30,8 @@ const TABS = [
   ["about", "About", (el, st) => {
     el.innerHTML = `
       <h3>Lumi-Nite ${esc(st.version)}</h3>
-      <p class="lead">A small, shareable Lumi for coding. MIT licensed; every dependency is permissive (see THIRD_PARTY.md).
-        The mind map renderer, persona, private thoughts, mood and personality sheet come from Lumi's own code.</p>
+      <p class="lead">A small coding agent with a personality of its own. MIT licensed; every dependency is permissive,
+        and where each part comes from is listed in THIRD_PARTY.md.</p>
       <p class="hint">Your data lives in your Lumi-Nite folder (%APPDATA%\\LumiNite); keys live in Windows Credential Manager.</p>
       <div class="row"><button class="again">Run setup again</button><button class="danger clear">Clear the conversation</button></div>`;
     el.querySelector(".again").addEventListener("click", () => { close(); openSetup(); });

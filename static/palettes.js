@@ -1,8 +1,8 @@
 // Palettes: one set of colours drives the whole UI (CSS variables), the room (grid + visualizer) and the mind map.
-// "Lumi" is Lumi's own colours, exactly -- the mind map gets no overrides at all for it.
+// "Midnight" is the default, and the mind map's own colours: it gets no overrides at all for it.
 
 export const PRESETS = {
-  lumi:    { name: "Lumi",    bg: "#080b10", panel: "#0f141b", text: "#e6edf3", accent: "#42bbff", accent2: "#4fe3cf", warm: "#ffc94d", ok: "#4fd67a", danger: "#ff6b6b" },
+  midnight: { name: "Midnight", bg: "#080b10", panel: "#0f141b", text: "#e6edf3", accent: "#42bbff", accent2: "#4fe3cf", warm: "#ffc94d", ok: "#4fd67a", danger: "#ff6b6b" },
   ember:   { name: "Ember",   bg: "#0d0907", panel: "#17110d", text: "#f3e9e2", accent: "#ff8a3d", accent2: "#ffc46b", warm: "#ffd166", ok: "#9bd65f", danger: "#ff5d5d" },
   orchid:  { name: "Orchid",  bg: "#0b0810", panel: "#141020", text: "#ece6f5", accent: "#c08bff", accent2: "#ff8fd0", warm: "#ffd27a", ok: "#7be0a8", danger: "#ff6b8b" },
   moss:    { name: "Moss",    bg: "#070c09", panel: "#0e1611", text: "#e3efe6", accent: "#5fe39a", accent2: "#c6f06b", warm: "#f5d36a", ok: "#7fe3c0", danger: "#ff7468" },
@@ -22,9 +22,10 @@ function hue(h) {
 }
 
 export function resolve(settings) {
-  const id = settings.palette || "lumi";
-  const p = PRESETS[id] || (settings.custom_palettes || {})[id] || PRESETS.lumi;
-  return { id, ...PRESETS.lumi, ...p };
+  let id = settings.palette || "midnight";
+  if (id === "lumi") id = "midnight";          // the default's name in earlier versions
+  const p = PRESETS[id] || (settings.custom_palettes || {})[id] || PRESETS.midnight;
+  return { id, ...PRESETS.midnight, ...p };
 }
 
 // Every UI surface reads these.
@@ -38,14 +39,16 @@ export function applyCss(p) {
   set("--accent-ink", mix(p.accent, "#ffffff", 0.75));
 }
 
-// The room: Lumi's grid/visualizer state colours (grey idle, blue thinking, gold ripple, green done), from the palette.
+// The room: the grid/visualizer state colours (grey idle, accent thinking, warm ripple, green done) and the two
+// accents its lights use, from the palette.
 export function roomColors(p) {
-  return { bg: p.bg, idle: mix(p.bg, p.text, 0.28), thinking: p.accent, ripple: p.warm, done: p.ok };
+  return { bg: p.bg, idle: mix(p.bg, p.text, 0.28), thinking: p.accent, ripple: p.warm, done: p.ok,
+    accent: p.accent, accent2: p.accent2 };
 }
 
-// The mind map's PALETTE overrides (see mind_map.js). None for the Lumi palette: the map keeps Lumi's own colours exactly.
+// The mind map's PALETTE overrides (see mind_map.js). None for Midnight: the map keeps its own colours exactly.
 export function mindPalette(p) {
-  if (p.id === "lumi") return {};
+  if (p.id === "midnight") return {};
   const a = p.accent, b = p.accent2, w = "#ffffff";
   return {
     bg: hexNum(p.bg),

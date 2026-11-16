@@ -2,7 +2,7 @@
 
 A turn: the user's message arrives (hear) -> related memories are recalled (recall) -> the model answers, streaming,
 with tools (stream / tool) -> the private thought is split off (thought) -> the reply is saved -> every few turns a
-reflection pass updates the personality sheet, journal and mood in the background.
+reflection pass updates the personality sheet and journal in the background.
 
 UI events (sent to the chat as server-sent events):
   {"type": "text", "text"}                      reply text as it streams (thought already removed)
@@ -18,7 +18,7 @@ import json
 import threading
 import time
 
-from . import approvals, events, inner_state, llm, mind_store, persona, settings, shots, tools, uploads, vision
+from . import approvals, events, llm, mind_store, persona, settings, shots, tools, uploads, vision
 
 MAX_TOOL_ROUNDS = 24
 HISTORY_TURNS = 30          # messages of past conversation sent each turn
@@ -55,7 +55,6 @@ def run_turn(text: str, emit, engine: str | None = None, attachments: list[str] 
         engine = engine or s["engine"]
         approvals.manager.on_request = lambda req: emit({"type": "approval", **req})
         events.emit("hear", source="chat")
-        inner_state.apply_event("user_message")
         recalled = mind_store.recall(text)
         files = [f for f in (uploads.describe(i) for i in (attachments or [])[:uploads.MAX_FILES]) if f]
         text = text + uploads.build_message_text(files)
@@ -74,7 +73,6 @@ def run_turn(text: str, emit, engine: str | None = None, attachments: list[str] 
             mind_store.add_thought(thought)
             emit({"type": "thought", "text": thought})
         mind_store.append_history({"role": "assistant", "content": reply, "thought": thought, "tools": used})
-        inner_state.apply_event("reply_sent")
         emit({"type": "done", "reply": reply})
         _maybe_evolve(s)
         return reply
@@ -245,7 +243,6 @@ def _builtin(text: str, s: dict, recalled: list, emit, images: list | None = Non
                 t0 = time.time()
                 ok, result = tools.call(c["name"], args, ctx)
                 events.emit("tool", phase="end", name=c["name"], ok=ok, ms=int((time.time() - t0) * 1000))
-                inner_state.apply_event("tool_work" if ok else "tool_failed")
             used.append({"name": c["name"], "ok": ok})
             new = ctx.pop("images", [])
             shown += new

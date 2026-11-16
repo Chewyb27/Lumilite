@@ -7,7 +7,7 @@ from luminite import agent, approvals, keystore, llm, mind_store, persona, setti
 
 def setup_brain(url, workspace=""):
     settings.update({"provider": {"kind": "llamacpp", "base_url": url, "model": "fake-model"},
-                     "workspace": workspace, "setup_done": ["name", "keys"]})
+                     "workspace": workspace, "setup_done": ["name", "keys"], "name": "Juno"})
 
 
 def run(text, answer=None):
@@ -33,7 +33,7 @@ def test_plain_turn_strips_the_thought(fake_llm):
     assert h[-1]["role"] == "assistant" and h[-1]["thought"] == "Nice to hear from them."
     assert "Hey!" in h[-1]["content"] and "<think>" not in h[-1]["content"]
     system = calls[0]["body"]["messages"][0]["content"]
-    assert "[PRIVATE THOUGHTS]" in system and "You are Lumi" in system
+    assert "[PRIVATE THOUGHTS]" in system and "You are Juno" in system
 
 
 def test_tool_turn_with_approval(fake_llm, repo):
@@ -42,7 +42,7 @@ def test_tool_turn_with_approval(fake_llm, repo):
     reply, out = run("please write a file", answer="once")
     kinds = [e["type"] for e in out]
     assert "approval" in kinds and kinds[-1] == "done"
-    assert (repo / "hello.txt").read_text(encoding="utf-8") == "hi from Lumi\n"
+    assert (repo / "hello.txt").read_text(encoding="utf-8") == "hi from the agent\n"
     assert "Created hello.txt" in reply
 
 
@@ -89,7 +89,7 @@ def test_nim_key_only_goes_to_nvidia(fake_llm):
     assert llm.from_settings(settings.load()).key == ""
 
 
-def test_reflection_updates_sheet_journal_and_mood(fake_llm):
+def test_reflection_updates_sheet_and_journal(fake_llm):
     url, _ = fake_llm
     setup_brain(url)
     run("hello there")
@@ -112,7 +112,7 @@ def test_custom_key_is_pinned_to_its_host():
     from luminite import server
     server.allow_port(0)
     c = TestClient(server.app, base_url="http://127.0.0.1:0")
-    h = {"X-Lumi-Token": server.TOKEN}
+    h = {"X-LumiNite-Token": server.TOKEN}
     settings.update({"provider": {"kind": "openai", "base_url": "https://api.example.com/v1", "model": "m"}})
     c.post("/api/keys", json={"name": "openai_compat", "value": "sk-mine-mine-mine-mine-mine"}, headers=h)
     assert llm.from_settings(settings.load()).key == "sk-mine-mine-mine-mine-mine"

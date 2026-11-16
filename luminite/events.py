@@ -147,13 +147,13 @@ def install() -> None:
         def on_request(request):
             svc = _service_for(str(request.url))
             if svc:
-                request.extensions["lumi_t0"] = time.time()
+                request.extensions["luminite_t0"] = time.time()
                 emit("svc", dir="out", service=svc[0], cat=svc[1], method=request.method, path=request.url.path[:60])
 
         def on_response(response):
             svc = _service_for(str(response.request.url))
             if svc:
-                t0 = response.request.extensions.get("lumi_t0", time.time())
+                t0 = response.request.extensions.get("luminite_t0", time.time())
                 emit("svc", dir="in", service=svc[0], cat=svc[1], status=response.status_code,
                      ms=int((time.time() - t0) * 1000))
         return on_request, on_response

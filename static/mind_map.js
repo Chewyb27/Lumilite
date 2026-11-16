@@ -8,7 +8,7 @@
 //   * neutral wording throughout (the companion can be any gender); the self-knowledge constellation is "Self"
 //
 // Everything on it means something:
-//   the core      the present moment: colour = the mood, brightness = the energy,
+//   the core      the present moment: colour = the palette's own (Lumi-Nite: no mood), brightness steady,
 //                 breathing = how busy the companion is right now
 //   position      what a memory is about: alike memories sit together, so each
 //                 constellation is a real topic (named by what it's about: mind_viz._named_groups)
@@ -39,7 +39,7 @@
 //   onSplit     optional: adds a split-screen button to the overlay's controls and calls this when it's pressed
 //   card     a card on a page; click/tap it for full screen with an orbit camera
 //   overlay  already full screen inside host; the close button calls onClose
-// .feed({ lumi, nodes, events }) with Lumi's /api/mind/graph + /api/hermes/activity +
+// .feed({ self, nodes, events }) with Lumi's /api/mind/graph + /api/hermes/activity +
 // /api/version (lumi), /api/mind/nodes (nodes) and new /api/mind/events (events) --
 // see Lumi's server/process/mind_viz.py and mind_events.py.
 
@@ -417,7 +417,7 @@ const CSS = `
 .lumi-brain .lb-hud { position: absolute; left: 10px; right: 10px; bottom: 8px; pointer-events: none;
   display: flex; flex-direction: column; gap: 1px; font-size: 7.6px; }
 .lumi-brain .lb-top { display: flex; gap: 10px; color: #8d9aab; }
-.lumi-brain .lb-top .lb-mood { color: #e6edf3; opacity: .8; }
+.lumi-brain .lb-top .lb-line { color: #e6edf3; opacity: .8; }
 .lumi-brain .lb-feed { display: flex; flex-direction: column-reverse; gap: 1px; }
 .lb-ev { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; opacity: .85; color: #b9c4d6;
   animation: lb-in .4s ease-out; }
@@ -489,7 +489,7 @@ function legendKey(pal) {
   const s = pal.store;
   const item = (c, text) => `<span><i style="--c:${c}"></i>${text}</span>`;
   return [
-    item("#fff1c9", "core: now · colour is the mood, breathing is how busy the companion is"),
+    item("#fff1c9", "core: now · breathing is how busy the companion is"),
     item(hex(s.memory), "standing memories"), item(hex(pal.trait), "personality traits"), item(hex(pal.self), "self-knowledge"),
     item(hex(pal.proc), "processes (files), lit when working"), item(kb, "knowledge"),
     item(hex(s.journal), "journal days"), item(hex(s.thought), "thoughts"), item("#c8ccd4", "idle attention"),
@@ -514,7 +514,7 @@ export function createMindMap(host, opts = {}) {
       <div class="lb-stage"></div>
       <div class="lb-labels"></div>
       <div class="lb-hud">
-        <div class="lb-top"><span class="lb-mood"></span><span class="lb-now"></span></div>
+        <div class="lb-top"><span class="lb-line"></span><span class="lb-now"></span></div>
         <div class="lb-feed"></div>
       </div>
       <div class="lb-state"><div class="lb-doing"></div><div class="lb-room"></div><div class="lb-detail"></div></div>
@@ -525,7 +525,7 @@ export function createMindMap(host, opts = {}) {
         <button data-zoom="out" title="Zoom out" aria-label="Zoom out">－</button>
         <button data-zoom="home" title="Back to the whole map" aria-label="Reset view">⟲</button>
         <button data-zoom="text" title="Show or hide the names" aria-label="Show or hide the names">Aa</button>
-        ${opts.onSplit ? `<button data-zoom="split" title="Split the screen with Lumi" aria-label="Split the screen with Lumi">◫</button>` : ""}
+        ${opts.onSplit ? `<button data-zoom="split" title="Split the screen" aria-label="Split the screen">◫</button>` : ""}
       </div>
       <div class="lb-legend" ${overlayMode ? "" : "hidden"}>
         <div class="lb-key">${legendKey(pal)}</div>
@@ -542,7 +542,7 @@ export function createMindMap(host, opts = {}) {
   const wrap = host.firstElementChild;
   const stage = wrap.querySelector(".lb-stage");
   const labelsEl = wrap.querySelector(".lb-labels");
-  const moodEl = wrap.querySelector(".lb-mood");
+  const lineEl = wrap.querySelector(".lb-line");
   const nowEl = wrap.querySelector(".lb-now");
   const stateEls = { doing: wrap.querySelector(".lb-doing"), room: wrap.querySelector(".lb-room"),
                      detail: wrap.querySelector(".lb-detail") };
@@ -556,7 +556,6 @@ export function createMindMap(host, opts = {}) {
   let T = null, renderer = null, scene, camera, starMat, haloMat, poolMat, glowTex, ringTex, halos = null;
   let failed = false, visible = false, full = overlayMode;
   const pending = {};
-  let mood = { valence: 0.15, activation: 0.35, energy: 0.7 };
   let online = true;
 
   // stars
@@ -599,7 +598,7 @@ export function createMindMap(host, opts = {}) {
   let seenEventId = 0, seenLast = 0;
   const feed = [];
   let clock = 0, lastMs = 0;
-  let moodCol = null;
+  let coreCol = null;
 
   const HOME_RADIUS = 8.4;
   let shellGroup = null;           // the core sphere's lattice tubes
@@ -634,7 +633,7 @@ export function createMindMap(host, opts = {}) {
     starMat = starMaterial(T);
     haloMat = haloMaterial(T);
     poolMat = poolMaterial(T);
-    moodCol = new T.Color(0xfff1c9);
+    coreCol = new T.Color(pal.self);   // Lumi-Nite: the core takes the palette's colour; there is no mood
     camDir = new T.Vector3(0, 0, 1);
 
     const sprite = (opacity) => new T.Sprite(new T.SpriteMaterial({ map: glowTex, transparent: true, opacity,
@@ -1425,14 +1424,13 @@ export function createMindMap(host, opts = {}) {
 
   // ------------------------------------------------------------ data in
   function apply(data) {
-    if (data.lumi) {
-      const d = data.lumi;
+    if (data.self) {
+      const d = data.self;
       const graph = d.graph || {};
       online = !!d.online;
-      if (graph.mood && !graph.mood.error) mood = graph.mood;
       const ag = d.activity || {};
       const room = graph.activity && graph.activity.activity ? String(graph.activity.activity).replace(/_/g, " ") : "";
-      moodEl.textContent = online ? (mood.line || "") : "the server isn't answering";
+      lineEl.textContent = online ? "" : "the server isn't answering";
       nowEl.textContent = [room && `in the room: ${room}`,
         ag.state === "tool" ? `agent: ${ag.tool}` : ag.state === "working" ? "agent working" : ""].filter(Boolean).join(" · ");
       roomNow = graph.activity && !graph.activity.error ? graph.activity : null;
@@ -1711,7 +1709,7 @@ export function createMindMap(host, opts = {}) {
     if (hearing) energy += dt * 0.3;
     energy *= Math.exp(-dt / 4);
     act += ((1 - Math.exp(-energy)) - act) * (1 - Math.exp(-dt / 1.2));
-    const rate = 0.14 + 0.1 * mood.activation + 0.65 * act;         // breaths per second
+    const rate = 0.175 + 0.65 * act;         // breaths per second
     phase = (phase + dt * rate) % 1;
     const breath = 0.5 - 0.5 * Math.cos(phase * Math.PI * 2);    // 0..1, smooth at both ends
     const amp = 0.04 + 0.12 * act;
@@ -1733,18 +1731,17 @@ export function createMindMap(host, opts = {}) {
       shellGroup.children[0].material.uniforms.uOpacity.value = (online ? LATTICE_GLOW : LATTICE_GLOW * 0.4) * ((1 + 1.6 * shellLit) * (1 - talk) + (1 + 2.4 * voice) * talk);
     }
 
-    // core: a small bright point, a mood-coloured glow around it, and a faint haze
-    moodCol.setHSL(0.6 - 0.52 * clamp01((mood.valence + 1) / 2), 0.8, 0.62);
-    const pinCol = moodCol.clone().lerp(new T.Color(0xffffff), 0.7);
-    const lit = online ? 0.55 + 0.45 * mood.energy : 0.2;
+    // core: a small bright point, a glow around it, and a faint haze
+    const pinCol = coreCol.clone().lerp(new T.Color(0xffffff), 0.7);
+    const lit = online ? 0.87 : 0.2;
     corePin.scale.setScalar(0.22 * (1 + 0.5 * amp * breath) * (1 + 0.3 * voice));
     corePin.material.color.copy(pinCol);
     corePin.material.opacity = lit;
     coreGlow.scale.setScalar(0.85 * (1 + amp * breath) * (1 + 0.2 * flare) * (1 + 0.45 * voice));
-    coreGlow.material.color.copy(moodCol);
+    coreGlow.material.color.copy(coreCol);
     coreGlow.material.opacity = lit * (0.35 + 0.25 * act + 0.2 * flare + 0.35 * voice);
     coreHaze.scale.setScalar(2.1 * (1 + 0.5 * amp * breath));
-    coreHaze.material.color.copy(moodCol);
+    coreHaze.material.color.copy(coreCol);
     coreHaze.material.opacity = lit * (0.05 + 0.08 * act);
     // the glow that fills the sphere: breathes and swells with it, a little brighter while the companion is busy or it pulses
     coreFill.scale.setScalar(CORE_SPHERE_R * CORE_FILL[2] * shellScale);

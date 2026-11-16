@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from luminite import agent, approvals, mind_store, server, settings, tools, uploads
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
-H = {"X-Lumi-Token": server.TOKEN}
+H = {"X-LumiNite-Token": server.TOKEN}
 
 
 @pytest.fixture

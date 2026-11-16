@@ -16,7 +16,9 @@ from . import paths
 STAGES = ("name", "avatar", "voice", "personality", "keys")
 GIT_LEVELS = ("none", "commit", "branch", "full")
 ENGINES = ("builtin", "hermes")
-PROVIDERS = ("nim", "openai", "ollama", "llamacpp")
+PROVIDERS = ("nim", "openai", "ollama", "llamacpp", "lmstudio")
+LOCAL_PROVIDERS = ("ollama", "llamacpp", "lmstudio")
+FALLBACK_NAME = "your AI"                   # said only until the user has named their companion
 VOICE_ENGINES = ("none", "chatterbox", "fish")
 
 PROVIDER_DEFAULTS = {
@@ -24,10 +26,11 @@ PROVIDER_DEFAULTS = {
     "openai": {"base_url": "https://api.openai.com/v1", "model": ""},
     "ollama": {"base_url": "http://127.0.0.1:11434/v1", "model": "qwen3:8b"},
     "llamacpp": {"base_url": "http://127.0.0.1:8080/v1", "model": "local"},
+    "lmstudio": {"base_url": "http://127.0.0.1:1234/v1", "model": ""},
 }
 
 DEFAULTS = {
-    "name": "Lumi",
+    "name": "",                             # the user names their companion at setup; nothing is assumed
     "pronouns": "they/them",                # the companion's pronouns: she/her, he/him, they/them, or anything else
     "user": {"call_me": "", "pronouns": ""},  # what the companion calls the user, and the user's pronouns
     "setup_done": [],                       # stages the user has been through
@@ -49,12 +52,12 @@ DEFAULTS = {
     "vision": {"enabled": True, "native": "auto",
                "models": ["z-ai/glm-5.3-flash", "nvidia/nemotron-3.5-super-vl-120b-a12b", "meta/muse-glimmer-30b"],
                "local_model": "", "describe_max_tokens": 700},
-    "palette": "lumi",
+    "palette": "midnight",
     "custom_palettes": {},
     "personality_seed": "",                 # what the user wrote at the personality stage (may be empty)
     "thoughts": True,                       # the private one-line thought before each reply
     "evolve": {"enabled": True, "every_turns": 8},
-    "discord": {"channel_ids": [], "talk_to_lumis": True, "max_lumi_turns": 4, "autostart": False},
+    "discord": {"channel_ids": [], "talk_to_bots": True, "max_bot_turns": 4, "autostart": False},
 }
 
 _lock = threading.Lock()
@@ -81,7 +84,26 @@ def load() -> dict:
             raw = json.loads(_path().read_text(encoding="utf-8"))
         except (OSError, ValueError):
             raw = {}
-    return _merge(DEFAULTS, raw)
+    return _merge(DEFAULTS, _migrate(raw))
+
+
+def _migrate(raw: dict) -> dict:
+    """Settings saved by earlier versions: old key names are read as the new ones."""
+    if not isinstance(raw, dict):
+        return {}
+    if raw.get("palette") == "lumi":
+        raw["palette"] = "midnight"
+    d = raw.get("discord")
+    if isinstance(d, dict):
+        for old, new in (("talk_to_lumis", "talk_to_bots"), ("max_lumi_turns", "max_bot_turns")):
+            if old in d:
+                d.setdefault(new, d.pop(old))
+    return raw
+
+
+def display_name(s: dict | None = None) -> str:
+    """The companion's name as the user chose it, or a neutral phrase before they have."""
+    return str((s or load()).get("name") or "").strip() or FALLBACK_NAME
 
 
 def _refuse_secrets(d: dict, where: str = "") -> None:
@@ -110,9 +132,8 @@ def _validate(s: dict) -> None:
         raise ValueError("vision.native must be auto, yes or no")
     if not isinstance(v.get("models"), list) or len(v["models"]) > 6 or not all(isinstance(m, str) and m for m in v["models"]):
         raise ValueError("vision.models must be a list of up to 6 model names")
-    name = str(s.get("name") or "").strip()
-    if not name or len(name) > 40:
-        raise ValueError("name must be 1-40 characters")
+    if len(str(s.get("name") or "").strip()) > 40:
+        raise ValueError("the name must be at most 40 characters")
     if len(str(s.get("pronouns") or "")) > 40 or len(str(s["user"].get("pronouns") or "")) > 40:
         raise ValueError("pronouns must be at most 40 characters")
     if len(str(s["user"].get("call_me") or "")) > 60:
@@ -141,4 +162,5 @@ def mark_stage(stage: str) -> dict:
 
 def setup_complete(s: dict | None = None) -> bool:
     s = s or load()
-    return all(st in s["setup_done"] for st in ("name", "keys"))   # the rest are optional stages
+    # the rest are optional stages; a companion with no name isn't set up yet
+    return bool(str(s.get("name") or "").strip()) and all(st in s["setup_done"] for st in ("name", "keys"))

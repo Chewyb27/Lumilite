@@ -13,12 +13,12 @@ def client():
     return c
 
 
-H = {"X-Lumi-Token": server.TOKEN}
+H = {"X-LumiNite-Token": server.TOKEN}
 
 
 def test_api_needs_the_window_token(client):
     assert client.get("/api/state").status_code == 401
-    assert client.get("/api/state", headers={"X-Lumi-Token": "guess"}).status_code == 401
+    assert client.get("/api/state", headers={"X-LumiNite-Token": "guess"}).status_code == 401
     assert client.get("/api/state", headers=H).status_code == 200
 
 

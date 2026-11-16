@@ -10,7 +10,7 @@ from luminite import agent, approvals, server, settings, shots, tools
 from luminite.approvals import Refused
 
 JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 64
-H = {"X-Lumi-Token": server.TOKEN}
+H = {"X-LumiNite-Token": server.TOKEN}
 
 
 @pytest.fixture

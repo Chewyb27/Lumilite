@@ -2,6 +2,30 @@
 
 Written for a model that has never seen the original conversation. Keep it current after every milestone.
 
+## Latest: 2026-11-16, five changes the user asked for (pushed to `origin/main` at their request)
+
+1. **Mood removed.** `luminite/inner_state.py` is gone, with every call to it, the mood read in the reflection prompt,
+   `mood` in `/api/state` and `/api/mind/graph`, and the mood line in the UI. The mind map's core takes the palette's
+   colour. The top bar and avatar show the agent's state instead (`app.js` `setAgentState`).
+2. **No "Lumi" as the AI's name.** The default name is empty; setup requires one (`settings.setup_complete`). Until
+   then the UI says "your AI". Old settings keys are read under new names (`settings._migrate`: palette `lumi` ->
+   `midnight`, `discord.talk_to_lumis` -> `talk_to_bots`, `max_lumi_turns` -> `max_bot_turns`). The API header is
+   `X-LumiNite-Token`. `tests/test_local_models.py::test_nothing_calls_the_companion_lumi` guards prompts and UI.
+   Left on purpose: THIRD_PARTY.md's provenance table and code comments that say which file a part was ported from.
+3. **Local models.** `luminite/local_models.py` + the Brain form in `static/forms.js` + `docs/local_models.md`.
+   Finds Ollama / LM Studio / llama.cpp, starts Ollama, suggests a model from the graphics card, downloads it with
+   progress, and "Test the connection" sends a real message for local models. Hidden reasoning is switched off for
+   Ollama (`reasoning_effort: none`) and llama.cpp. **Run for real here:** Start Ollama from the app, model list,
+   connection test (10 s), one chat turn with a `list_dir` tool call on `qwen3:8b`. **Not run:** the download button
+   against real Ollama (only a fake one in tests), LM Studio, llama.cpp's server, a PC without Ollama installed.
+   Gotcha found: starting `ollama serve` with `DETACHED_PROCESS` makes it accept connections and never answer.
+4. **Avatar viewport.** `static/room.js` lighting (key, fill, two palette-coloured rims, floor pool, contact shadow,
+   gradient backdrop) and framing to the panel; `static/avatar_motion.js` moves the avatar per state. Looked at in
+   the running app with LumiMain.vrm for idle, thinking, working, waiting. **Not looked at:** another VRM, a VRM 0.x
+   model, the speaking gestures with real audio, the done/error reactions (they last about two seconds).
+5. **Top bar.** It was 6 px tall because `.bar` was also the progress bar's class; it is `.topbar` now (progress bars
+   are `.meter`). Name + live state, folder + branch, model, git level, Both / Chat / Mind map, Settings.
+
 ## Deadline and rules
 
 - Budget ends Tuesday 17 November 2026, 8:59 PM NZ time. It may end sooner. Commit after every working step.
@@ -99,7 +123,7 @@ Compare `luminite/agent.py`, `hermes.py`, `tools.py`, `approvals.py` with Lumi's
 
 ## Commands
 
-- Tests: `python -m pytest tests -q` (96+ pass).
+- Tests: `python -m pytest tests -q` (140 pass).
 - Dev in a browser: `$env:LUMINITE_HOME="<fresh folder>"; python -u -m luminite.main --serve` (prints the URL with its token).
 - Build app + installer: `build.bat` (or `powershell -File scripts\build_windows.ps1 [-SkipTests] [-SkipInstaller]`). Needs Inno Setup 6 (`winget install JRSoftware.InnoSetup`, already installed per-user on this PC).
 - Silent test install: `dist\Lumi-Nite-Setup-0.1.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NOICONS /TASKS="" /DIR="<folder>"`.

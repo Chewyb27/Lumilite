@@ -5,7 +5,7 @@ Behaviour per request (decided from the conversation it is sent):
   * user asked to "push --force" -> a run_command tool call with a destructive command
   * user asked to "commit" -> git_commit
   * otherwise / after a tool result -> a thought and a plain reply that mentions what came back
-  * a reflection prompt ("personality sheet") -> JSON with a sheet, a journal line and a mood read
+  * a reflection prompt ("personality sheet") -> JSON with a sheet, and a journal line
 
     python tests/fake_llm.py --port 8099
 """
@@ -52,15 +52,14 @@ def _plan(body: dict):
                            f"{images[0]['image_url']['url'][:22]}"}
     if "personality sheet" in last_user:
         return {"content": json.dumps({"personality": "Opinions & stances:\n- Prefers small functions\nRunning bits:\n- Calls YAML 'the whitespace swamp'",
-                                       "journal": "We wrote a hello file together.",
-                                       "mood": {"valence": 0.5, "activation": 0.4, "energy": 0.7}})}
+                                       "journal": "We wrote a hello file together."})}
     if tool_results:
         return {"content": f"<think>That went fine.</think>Done -- the tool said: {tool_results[-1]['content'][:80]}"}
     low = last_user.lower()
     if "push --force" in low:
         return {"content": "<think>Risky.</think>Forcing it.", "tool": ("run_command", {"command": "git push --force origin main"})}
     if "write" in low:
-        return {"content": "<think>Easy one.</think>Writing it now.", "tool": ("write_file", {"path": "hello.txt", "content": "hi from Lumi\n"})}
+        return {"content": "<think>Easy one.</think>Writing it now.", "tool": ("write_file", {"path": "hello.txt", "content": "hi from the agent\n"})}
     if "commit" in low:
         return {"content": "<think>Commit time.</think>Committing.", "tool": ("git_commit", {"message": "Add hello"})}
     if "outside" in low:

@@ -2,7 +2,7 @@
 
 Security model (the server can touch the user's files, so it is locked to this one window):
   * binds 127.0.0.1 only, on a random free port
-  * every /api call needs X-Lumi-Token: a random per-launch token handed to the window in the URL fragment (which
+  * every /api call needs X-LumiNite-Token: a random per-launch token handed to the window in the URL fragment (which
     browsers never send anywhere). Other web pages can't read it, and the custom header means a cross-site request
     can't even be sent without a CORS preflight, which this server never approves (no CORS headers at all).
   * the Host header must be our own loopback address (stops DNS-rebinding)
@@ -17,6 +17,7 @@ import queue
 import re
 import secrets as pysecrets
 import threading
+import time
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
@@ -24,8 +25,8 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from . import (APP_NAME, __version__, agent, approvals, components, discord_bot, events, gitdrv, hermes, inner_state,
-               keystore, llm, mind_store, mindviz, paths, persona, settings, shots, tts, uploads, voice_setup)
+from . import (APP_NAME, __version__, agent, approvals, components, discord_bot, events, gitdrv, hermes,
+               keystore, llm, local_models, mind_store, mindviz, paths, persona, settings, shots, tts, uploads, voice_setup)
 
 TOKEN = pysecrets.token_urlsafe(32)
 MAX_AVATAR = 100 * 1024 * 1024
@@ -44,7 +45,7 @@ async def lock(request: Request, call_next):
     if _allowed_hosts and host not in _allowed_hosts:
         return JSONResponse({"error": "wrong host"}, status_code=403)
     if request.url.path.startswith("/api/"):
-        given = request.headers.get("x-lumi-token", "")
+        given = request.headers.get("x-luminite-token", "")
         if not hmac.compare_digest(given.encode(), TOKEN.encode()):
             return JSONResponse({"error": "not this window"}, status_code=401)
     response = await call_next(request)
@@ -101,11 +102,12 @@ def _public_settings(s: dict) -> dict:
 def state():
     s = settings.load()
     ws = s.get("workspace") or ""
+    is_repo = bool(ws) and Path(ws).is_dir() and gitdrv.is_repo(ws)
     return {"version": __version__, "settings": _public_settings(s), "keys": keystore.status(),
             "setup_complete": settings.setup_complete(s), "stages": settings.STAGES,
             "workspace": {"path": ws, "exists": bool(ws) and Path(ws).is_dir(),
-                          "git": bool(ws) and Path(ws).is_dir() and gitdrv.is_repo(ws)},
-            "git_installed": gitdrv.available(), "mood": inner_state.for_map()}
+                          "git": is_repo, "branch": gitdrv.current_branch(ws) if is_repo else ""},
+            "git_installed": gitdrv.available()}
 
 
 @app.post("/api/settings")
@@ -146,12 +148,55 @@ async def set_key(request: Request):
 
 @app.post("/api/provider/test")
 def provider_test():
+    """Can the brain be reached? For a model on this PC the test goes all the way: the model has to be there and
+    answer one short message, so "Working" means a reply will really come."""
     s = settings.load()
+    p = s["provider"]
     try:
-        models = llm.from_settings(s).models()
-        return {"ok": True, "models": models[:500]}
+        client = llm.from_settings(s)
+        models = client.models()
+        out = {"ok": True, "models": models[:500]}
+        if not local_models.is_local(p["kind"]):
+            return out
+        model = p.get("model") or ""
+        if not model:
+            return {"ok": False, "error": "Connected, but no model is chosen yet. Pick one above."}
+        if p["kind"] != "llamacpp" and models and model not in models and f"{model}:latest" not in models:
+            return {"ok": False, "error": f"Connected, but {model} isn't there. "
+                                          + ("Download it above, or pick one that is." if p["kind"] == "ollama"
+                                             else "Load it in LM Studio, or pick one that is.")}
+        t0 = time.time()
+        said = client.complete("Reply with the single word: ready", max_tokens=200, temperature=0)
+        return {**out, "said": said.strip()[:80] or "(an empty reply)", "model": model, "seconds": round(time.time() - t0, 1)}
     except (llm.LLMError, Exception) as e:   # noqa: BLE001
         return {"ok": False, "error": str(e)[:300] if isinstance(e, llm.LLMError) else f"{type(e).__name__}"}
+
+
+# ---------------------------------------------------------------- local models (local_models.py)
+@app.get("/api/local/scan")
+def local_scan():
+    return local_models.scan()
+
+
+@app.post("/api/local/ollama/start")
+def local_ollama_start():
+    return local_models.start_ollama()
+
+
+@app.post("/api/local/ollama/pull")
+async def local_ollama_pull(request: Request):
+    body = await _json(request)
+    if body.get("cancel"):
+        return local_models.cancel_pull()
+    try:
+        return local_models.pull(str(body.get("model") or ""))
+    except ValueError as e:
+        _bad(str(e))
+
+
+@app.get("/api/local/ollama/pull")
+def local_ollama_pull_status():
+    return local_models.pull_status()
 
 
 @app.post("/api/workspace")
@@ -374,7 +419,7 @@ async def preview_personality(request: Request):
     """Setup's personality stage: let the companion say hello in the personality being designed (no history, no tools)."""
     b = await _json(request)
     s = {**settings.load(), "personality_seed": str(b.get("seed") or "")[:1200]}
-    system = persona.BASE_PROMPT.format(name=s["name"]) + "\n\n" + persona.identity(s) + (
+    system = persona.BASE_PROMPT.format(name=persona._name(s)) + "\n\n" + persona.identity(s) + (
         "\n\nYour personality (stay consistent with it):\n" + s["personality_seed"] if s["personality_seed"] else "")
     try:
         out = llm.from_settings(s).stream([{"role": "system", "content": system},
@@ -474,7 +519,7 @@ async def design_voice(request: Request):
         _bad("Describe the voice in a sentence or two (8-600 characters).")
     s = settings.update({"voice": {"design_prompt": prompt}})
     try:
-        voice_setup.design_voice(prompt, SAMPLE_TEXT.format(name=s["name"]), _candidate())
+        voice_setup.design_voice(prompt, SAMPLE_TEXT.format(name=settings.display_name(s)), _candidate())
     except RuntimeError as e:
         _bad(str(e))
     return {"design": voice_setup.design_status()}

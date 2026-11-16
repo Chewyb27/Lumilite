@@ -1,7 +1,7 @@
 // First run (or "Run setup again"): name -> avatar -> voice -> personality -> keys, in stages you can move back and
 // forth through freely. Only the name and keys are needed to finish; the rest can be skipped and done later.
 
-import { get, post, toast } from "./api.js";
+import { get, post, toast, esc } from "./api.js";
 import { afterSettingsChange, ui } from "./app.js";
 import { nameForm, avatarForm, voiceForm, personalityForm, keysForm } from "./forms.js";
 
@@ -10,7 +10,7 @@ const STAGES = [
   ["avatar", "Avatar", avatarForm],
   ["voice", "Voice", voiceForm],
   ["personality", "Personality", personalityForm],
-  ["keys", "Keys", keysForm],
+  ["keys", "Brain", keysForm],
 ];
 
 export async function openSetup(startAt = 0) {
@@ -22,7 +22,7 @@ export async function openSetup(startAt = 0) {
     const done = st.settings.setup_done || [];
     modal.innerHTML = `
       <div class="sheet">
-        <header><h2>Make your Lumi</h2><div class="spacer"></div>
+        <header><h2>${st.settings.name ? `Set up ${esc(st.settings.name)}` : "Make your AI"}</h2><div class="spacer"></div>
           <div class="stages">${STAGES.map(([k, t], n) => `<button data-n="${n}" class="${n === i ? "on" : ""} ${done.includes(k) ? "done" : ""}">${n + 1}. ${t}</button>`).join("")}</div>
         </header>
         <div class="pane"></div>
@@ -50,7 +50,7 @@ export async function openSetup(startAt = 0) {
     await afterSettingsChange();
     if (closing || to >= STAGES.length) {
       if (!st.setup_complete) {
-        toast("Your Lumi needs a name and a working brain (the Keys stage) before you can start.");
+        toast("Your AI needs a name (stage 1) and a working brain (the last stage) before you can start.");
         i = st.settings.setup_done.includes("name") ? STAGES.length - 1 : 0;
         return show();
       }

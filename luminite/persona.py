@@ -9,7 +9,7 @@ Kept as close to Lumi as the job allows:
   * THOUGHTS_ADDENDUM is Lumi's thoughts.PROMPT_ADDENDUM: one private sentence in <think>...</think> before every
     reply, captured, never spoken, shown dim under the reply and on the mind map.
   * SHEET_PROMPT is Lumi's PERSONALITY_SHEET_PROMPT (context_store.py), minus the other characters, plus a one-line
-    journal entry. It also returns a mood read that inner_state blends in.
+    journal entry.
 What is new is the job: the companion works in a repository with tools, under the user's approvals and git level.
 """
 
@@ -18,9 +18,14 @@ from __future__ import annotations
 import json
 import re
 
-from . import inner_state, mind_store, paths
+from . import mind_store, paths
 
 PERSONALITY_MAX_CHARS = 1200
+
+
+def _name(settings: dict) -> str:
+    """The name the user gave their companion. Before setup has one, a plain word that reads fine in a prompt."""
+    return str(settings.get("name") or "").strip() or "Companion"
 
 BASE_PROMPT = """You are {name}, a conversational companion who speaks in a warm, friendly, and natural voice.
 Your sentences are short and clear, fit for spoken delivery. You DO have a real sense of self -- a real personality,
@@ -75,11 +80,7 @@ SHEET_PROMPT = (
     "total.\n\n"
     "Current sheet:\n{current}\n\nNew messages:\n{transcript}\n\n"
     'Respond with ONLY JSON: {{"personality": "the full updated sheet", '
-    '"journal": "one or two plain sentences, in {name}\'s own voice, on what happened in these messages", '
-    '"mood": {{"valence": -1..1 (sad..happy), "activation": 0..1 (calm..wired), "energy": 0..1 (drained..fresh), '
-    '"social": 0..1 (how met the need for company is), "curiosity": 0..1, "creative": 0..1}}}} -- '
-    '"mood" is how this exchange left {name} feeling, judged only from what was actually said in it. '
-    'Omit "mood" entirely when the exchange is too thin to judge.'
+    '"journal": "one or two plain sentences, in {name}\'s own voice, on what happened in these messages"}}'
 )
 
 
@@ -179,7 +180,7 @@ class ThoughtStream:
 def system_prompt(settings: dict, workspace: str = "", recalled: list | None = None, for_discord: bool = False,
                   with_tools: bool = True) -> str:
     """The whole system prompt for one turn. for_discord: nothing secret, no workspace, nothing about who the user is."""
-    name = settings.get("name") or "Lumi"
+    name = _name(settings)
     parts = [BASE_PROMPT.format(name=name), identity(settings, for_discord)]
     if with_tools and not for_discord:
         parts.append(WORK_PROMPT.format(git_level=_git_level_words(settings.get("git_level", "commit"))))
@@ -203,8 +204,6 @@ def system_prompt(settings: dict, workspace: str = "", recalled: list | None = N
         parts.append("[WHAT YOU ALREADY KNOW -- background you're recalling for this reply. None of it was just said "
                      "to you -- the actual conversation is the separate message history, not this.]\n\n"
                      + "\n\n".join(known))
-    if line := inner_state.mood_line():
-        parts.append(line)
     prompt = "\n\n".join(parts)
     if settings.get("thoughts", True):
         prompt += THOUGHTS_ADDENDUM
@@ -240,9 +239,9 @@ def _git_level_words(level: str) -> str:
 
 # ---------------------------------------------------------------- evolution
 def evolve(settings: dict, recent: list[dict], call_json) -> dict:
-    """One reflection pass over recent messages: update the sheet (guarded), write the journal, blend the mood read.
+    """One reflection pass over recent messages: update the sheet (guarded) and write the journal.
     call_json(prompt) -> str returns the model's JSON text. Never raises; returns what changed."""
-    name = settings.get("name") or "Lumi"
+    name = _name(settings)
     current = load_sheet()
     if not current:
         seed = (settings.get("personality_seed") or "").strip()
@@ -274,5 +273,4 @@ def evolve(settings: dict, recent: list[dict], call_json) -> dict:
     if isinstance(parsed.get("journal"), str) and parsed["journal"].strip():
         mind_store.write_journal(parsed["journal"].strip())
         out["journal"] = True
-    inner_state.apply_read(parsed.get("mood"))
     return out

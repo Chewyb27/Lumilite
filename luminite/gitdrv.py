@@ -72,6 +72,14 @@ def is_repo(workspace: str) -> bool:
         return False
 
 
+def current_branch(workspace: str) -> str:
+    """The branch that is checked out; empty on a detached HEAD or when git can't say."""
+    try:
+        return run(workspace, "branch", "--show-current").strip()[:80]
+    except GitError:
+        return ""
+
+
 def status(workspace: str) -> str:
     return run(workspace, "status", "--short", "--branch") or "(clean)"
 

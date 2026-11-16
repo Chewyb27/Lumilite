@@ -1,5 +1,5 @@
-// Lumi-Nite's window: the room and the chat on the left, the mind map on the right (Lumi's split screen, with the
-// mind map as the main display). Setup runs first if the companion hasn't been made yet. The UI never needs a
+// Lumi-Nite's window: the room and the chat on the left, the mind map on the right (the mind map is the main
+// display). Setup runs first if the companion hasn't been made yet. The UI never needs a
 // pronoun for the companion: it says their name (any gender works).
 
 import { marked } from "marked";
@@ -14,7 +14,8 @@ import { createAttachments, renderAttachments } from "./attachments.js";
 
 const $ = (s) => document.querySelector(s);
 export const app = { state: null, room: null, map: null, palette: null };
-const aiName = () => app.state?.settings?.name || "Lumi";
+// The companion's name is whatever the user chose; until they have, the UI says "your AI".
+export const aiName = () => app.state?.settings?.name || "your AI";
 
 // ---------------------------------------------------------------- audio (the voice -> visualizer + mind map)
 let audioCtx = null, analyser = null, speakingNow = 0;
@@ -152,13 +153,13 @@ async function loadAvatar(settings) {
   }
 }
 
-// ---------------------------------------------------------------- the mind map's feeds (as Lumi's mind_view.js)
+// ---------------------------------------------------------------- the mind map's feeds
 const mindPoll = (() => {
   let timers = [], cursor = null;
   const BACKLOG_S = 20;
   async function graph() {
-    try { app.map?.feed({ lumi: { online: true, version: app.state?.version, graph: await get("/api/mind/graph"), activity: {} } }); }
-    catch { app.map?.feed({ lumi: { online: false, graph: {}, activity: {} } }); }
+    try { app.map?.feed({ self: { online: true, version: app.state?.version, graph: await get("/api/mind/graph"), activity: {} } }); }
+    catch { app.map?.feed({ self: { online: false, graph: {}, activity: {} } }); }
   }
   async function nodes() {
     try {
@@ -186,23 +187,41 @@ const mindPoll = (() => {
   };
 })();
 
-// ---------------------------------------------------------------- header
+// ---------------------------------------------------------------- top bar
+const PROVIDER_NAMES = { nim: "NVIDIA NIM", openai: "Custom endpoint", ollama: "Ollama", lmstudio: "LM Studio", llamacpp: "llama.cpp" };
+const GIT_WORDS = { none: "Look only", commit: "Commit", branch: "Commit + branch", full: "Commit, branch, push" };
+const STATE_WORDS = { idle: "Ready", thinking: "Thinking", working: "Working", waiting: "Waiting for you", replying: "Replying", error: "Something went wrong" };
+
+// What the agent is doing right now: the dot and words beside the name, and how the avatar holds themselves.
+export function setAgentState(kind, detail = "") {
+  const who = $(".who");
+  who.dataset.state = kind;
+  $(".state-text").textContent = detail || STATE_WORDS[kind] || "";
+  app.room?.setState(kind === "error" ? "idle" : kind);
+}
+
 export async function refresh() {
   const st = await get("/api/state");
   app.state = st;
-  const s = st.settings;
-  $(".ai-name").textContent = s.name;
-  document.title = `${s.name} · Lumi-Nite`;
-  $(".mood-line").textContent = st.mood?.line || "";
-  const ws = st.workspace;
-  $(".ws-name").textContent = ws.path ? `${ws.path.split(/[\\/]/).pop()}${ws.git ? "" : " (no git)"}` : "No workspace";
-  $(".ws").title = ws.path || `Pick the folder ${s.name} works in`;
-  const eng = $(".engine-chip");
-  eng.textContent = s.engine === "hermes" ? "Hermes" : "builtin agent";
-  eng.classList.toggle("on", s.engine === "hermes");
-  const g = $(".git-chip");
-  g.textContent = `git: ${s.git_level}`;
-  g.classList.toggle("on", s.git_level !== "none");
+  const s = st.settings, name = aiName();
+  $(".ai-name").textContent = s.name || "Lumi-Nite";
+  document.title = s.name ? `${s.name} · Lumi-Nite` : "Lumi-Nite";
+  const ws = st.workspace, wsBtn = $(".ws");
+  $(".ws-name").textContent = ws.path ? ws.path.split(/[\\/]/).filter(Boolean).pop() : "Choose a folder";
+  wsBtn.classList.toggle("unset", !ws.path);
+  wsBtn.title = ws.path ? `${name} works in ${ws.path}${ws.git ? "" : " (not a git repository)"}. Click to change.`
+    : `Choose the folder ${name} works in`;
+  $(".ws-branch").hidden = !ws.branch;
+  $(".ws-branch-name").textContent = ws.branch || "";
+  const p = s.provider, hermes = s.engine === "hermes";
+  const model = (hermes && s.hermes?.model) || p.model || "";
+  const short = model.split("/").pop();
+  $(".brain-name").textContent = hermes ? `Hermes${short ? ` · ${short}` : ""}` : (short || "Choose a model");
+  $(".brain-pill").classList.toggle("unset", !hermes && !model);
+  $(".brain-pill").title = `${name} thinks with ${model || "no model yet"} on ${PROVIDER_NAMES[p.kind] || p.kind}`
+    + `${hermes ? ", and Hermes Agent drives the work" : ""}. Click to change.`;
+  $(".git-name").textContent = GIT_WORDS[s.git_level] || s.git_level;
+  $(".git-pill").title = `How far ${name} may go with git: ${(GIT_WORDS[s.git_level] || s.git_level).toLowerCase()}. Click to change.`;
   $(".speak").checked = !!s.voice?.autoplay && s.voice?.engine !== "none";
   $(".speak").disabled = s.voice?.engine === "none";
   return st;
@@ -270,6 +289,7 @@ function addApproval(req) {
     try {
       await post(`/api/approvals/${req.id}`, { choice: b.dataset.c });
       el.classList.add("answered");
+      if (busy) setAgentState(b.dataset.c === "deny" ? "thinking" : "working");
       el.querySelector(".row").innerHTML = `<span class="note">${{ once: "Allowed once.", always: "Always allowed.", deny: "Denied." }[b.dataset.c]}</span>`;
     } catch (e) { toast(e.message); }
   }));
@@ -285,9 +305,8 @@ async function send(text, files = []) {
   $(".send").disabled = true;
   $(".stop").hidden = false;
   addMsg("user", text, null, files);
-  app.room.setState("thinking");
-  roomState("Thinking");
-  let bubble = null, said = "";
+  setAgentState("thinking");
+  let bubble = null, said = "", failed = false;
   const tools = new Map();
   controller = new AbortController();
   try {
@@ -295,7 +314,7 @@ async function send(text, files = []) {
       switch (ev.type) {
         case "text":
           said += ev.text;
-          if (!bubble) bubble = addMsg("ai", "");
+          if (!bubble) { bubble = addMsg("ai", ""); setAgentState("replying"); }
           bubble.innerHTML = md(said);
           scrollDown();
           break;
@@ -311,7 +330,7 @@ async function send(text, files = []) {
           if (ev.phase === "start") {
             bubble = null; said = "";
             tools.set(ev.name, addTool(ev.name, ev.summary));
-            roomState(`Working: ${ev.name}`);
+            setAgentState("working", `Working · ${ev.summary || ev.name}`);
             app.room.ripple("ripple");
           } else {
             const el = tools.get(ev.name) || addTool(ev.name, ev.name);
@@ -330,42 +349,44 @@ async function send(text, files = []) {
               }).catch(() => {});
             }
             tools.delete(ev.name);
-            roomState("Thinking");
+            setAgentState("thinking");
           }
           break;
         case "approval":
           addApproval(ev);
-          roomState("Waiting for you");
+          setAgentState("waiting");
+          app.room.react("notice");
           break;
         case "done":
           app.room.ripple("done");
+          app.room.react("done");
           if (ev.reply && $(".speak").checked) speak(ev.reply);
           break;
         case "error":
           addMsg("error", ev.message);
+          failed = true;
+          app.room.react("error");
           break;
       }
     }, controller.signal);
   } catch (e) {
-    if (e.name !== "AbortError") addMsg("error", e.message || String(e));
+    if (e.name !== "AbortError") { addMsg("error", e.message || String(e)); failed = true; app.room.react("error"); }
   } finally {
     busy = false;
     $(".send").disabled = false;
     $(".stop").hidden = true;
-    app.room.setState("idle");
-    roomState("");
+    setAgentState(failed ? "error" : "idle");
+    if (failed) setTimeout(() => { if (!busy) setAgentState("idle"); }, 6000);
     refresh().catch(() => {});
     mindPoll.nodesNow();
   }
 }
 
-function roomState(text) { $(".room-state").innerHTML = text ? `<b>${esc(text)}</b>` : ""; }
-
 async function loadHistory() {
   const { history } = await get("/api/history");
   log.innerHTML = "";
   if (!history.length) {
-    log.innerHTML = `<div class="empty">Say hi to ${esc(aiName())}. They work in the folder you pick up top, and ask before changing anything.</div>`;
+    log.innerHTML = `<div class="empty">Say hi to ${esc(aiName())}. ${esc(aiName())} works in the folder you choose in the top bar, and asks before changing anything.</div>`;
     return;
   }
   for (const m of history.slice(-60)) {
@@ -378,7 +399,19 @@ async function loadHistory() {
 }
 
 // ---------------------------------------------------------------- layout: focus + drag bars
-function setFocus(on) { $(".layout").classList.toggle("focus", on); app.map?.resize(); }
+// What the window shows: "split" (chat beside the mind map), "chat" or "map".
+let view = "split";
+function setView(v) {
+  view = v;
+  $(".layout").classList.toggle("focus", v === "map");
+  $(".layout").classList.toggle("chat-only", v === "chat");
+  document.querySelectorAll(".view-seg button").forEach((b) => {
+    b.classList.toggle("on", b.dataset.view === v);
+    b.setAttribute("aria-pressed", String(b.dataset.view === v));
+  });
+  app.map?.resize();
+}
+const setFocus = (on) => setView(on ? "map" : "split");
 function dragBars() {
   const root = document.documentElement.style;
   const bar = (el, axis, set) => el.addEventListener("pointerdown", (e) => {
@@ -442,13 +475,13 @@ async function start() {
   $(".stop").addEventListener("click", () => post("/api/chat/stop").catch(() => {}));
   $(".ws").addEventListener("click", pickWorkspace);
   $(".settings-btn").addEventListener("click", () => openSettings());
-  $(".git-chip").addEventListener("click", () => openSettings("git"));
-  $(".engine-chip").addEventListener("click", () => openSettings("brain"));
-  $(".focus-btn").addEventListener("click", () => setFocus(!$(".layout").classList.contains("focus")));
+  $(".git-pill").addEventListener("click", () => openSettings("git"));
+  $(".brain-pill").addEventListener("click", () => openSettings("brain"));
+  document.querySelectorAll(".view-seg button").forEach((b) => b.addEventListener("click", () => setView(b.dataset.view)));
   $(".speak").addEventListener("change", (e) => { ensureAudio(); post("/api/settings", { voice: { autoplay: e.target.checked } }).catch(() => {}); });
   $(".parallax-btn").addEventListener("click", toggleParallax);
   document.addEventListener("keydown", (e) => {
-    if (e.key.toLowerCase() === "f" && !/input|textarea|select/i.test(document.activeElement.tagName)) $(".focus-btn").click();
+    if (e.key.toLowerCase() === "f" && !/input|textarea|select/i.test(document.activeElement.tagName)) setFocus(view !== "map");
   });
   if (!st.setup_complete) openSetup();
   else if (st.settings.voice?.engine === "chatterbox") {

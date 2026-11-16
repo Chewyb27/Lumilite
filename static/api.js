@@ -5,16 +5,16 @@ let token = "";
 const m = location.hash.match(/[#&]t=([^&]+)/);
 if (m) {
   token = decodeURIComponent(m[1]);
-  try { sessionStorage.setItem("lumi-token", token); } catch { /* storage off: fine for this session */ }
+  try { sessionStorage.setItem("luminite-token", token); } catch { /* storage off: fine for this session */ }
   history.replaceState(null, "", location.pathname);
 } else {
-  try { token = sessionStorage.getItem("lumi-token") || ""; } catch { /* none */ }
+  try { token = sessionStorage.getItem("luminite-token") || ""; } catch { /* none */ }
 }
 
 export class ApiError extends Error {}
 
 export async function api(path, { method = "GET", body, raw = false, signal } = {}) {
-  const headers = { "X-Lumi-Token": token };
+  const headers = { "X-LumiNite-Token": token };
   let payload = body;
   if (body !== undefined && !(body instanceof Blob) && !(body instanceof ArrayBuffer)) {
     headers["Content-Type"] = "application/json";

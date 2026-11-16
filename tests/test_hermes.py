@@ -70,12 +70,13 @@ def run_with(gw, answer):
 def test_handshake_persona_and_approved_action():
     gw = FakeGateway()
     try:
+        settings.update({"name": "Juno"})
         reply, thought, out = run_with(gw, "once")
         methods = [m["method"] for m in gw.seen]
         assert methods[:3] == ["client.capabilities", "session.create", "prompt.submit"]
         assert gw.seen[0]["params"] == {"server_requests": True}
         assert "tok123" in gw.tokens[0]
-        assert "You are Lumi" in gw.seen[2]["params"]["text"]           # the companion speaks as themselves
+        assert "You are Juno" in gw.seen[2]["params"]["text"]           # the companion speaks as themselves
         asked = [e for e in out if isinstance(e, dict) and e.get("tool") == "hermes_action"]
         assert asked and asked[0]["dangerous"]                          # rm -rf: always asked, never "always"
         assert gw.answers[0]["result"] == {"choice": "once"}

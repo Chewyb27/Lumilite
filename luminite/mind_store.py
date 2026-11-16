@@ -7,7 +7,7 @@
   history.json     the conversation (most recent HISTORY_KEEP turns)
 
 Secret entries: the user can mark a memory or note secret. Its text then lives in the OS credential store
-(keystore "memory.<id>"), never on disk, never in Discord / cross-Lumi context (guard.py), and is scrubbed from
+(keystore "memory.<id>"), never on disk, never in Discord / bot-to-bot context (guard.py), and is scrubbed from
 anything sent out. Locally the companion still knows it.
 
 Mind-map node ids: "mem:<id>", "kb:<id>", "journal:<date>", "thought:<id>" -- recall events use the same ids.
@@ -233,7 +233,7 @@ _STOP = set("""a an the and or but if then so to of in on at by for with from as
 this that these those i you he she we they me my your our their them him his her hers what which who whom how why when where
 do does did done have has had not no yes can could would should will just about into over than too very also there
 here some any all more most much many get got make made like want need know think really one two lot thing things
-please lumi okay ok hey hi""".split())
+please okay ok hey hi""".split())
 
 
 def _terms(text: str) -> set:

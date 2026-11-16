@@ -2,7 +2,7 @@
 the companion's mind exactly as it draws Lumi's.
 
   GET /api/mind/nodes   every memory as a star: {rev, nodes, links, groups, processes, process_links, services, traits}
-  GET /api/mind/graph   the mood and what is happening now (cheap; polled every 5 s)
+  GET /api/mind/graph   what is happening now (cheap; polled every 5 s)
 
 Where a star sits is the meaning map (ported from Lumi's _meaning_map): every memory's text becomes a TF-IDF
 vector, each links to the few it is most like, a small 3D force layout turns the links into positions, and the
@@ -18,7 +18,7 @@ import random
 import re
 import time
 
-from . import events, inner_state, mind_store, persona, settings
+from . import events, mind_store, persona, settings
 
 IMPORTANT_R, EDGE_R = 0.12, 2.9
 LINKS_PER_MEMORY = 4
@@ -38,22 +38,21 @@ _SELF_TITLE = re.compile(r"^(i\b|i'm\b|i've\b|my\b|me\b|how i\b|how my\b|what i\
 PROCESSES = [
     ("server", "luminite/server.py", "the local API: the window, chat, settings"),
     ("agent", "luminite/agent.py", "a turn: recall, think, use tools, reply"),
-    ("llm", "luminite/llm.py", "the model client (NIM, OpenAI-compatible, Ollama, llama.cpp)"),
+    ("llm", "luminite/llm.py", "the model client (NIM, OpenAI-compatible, Ollama, LM Studio, llama.cpp)"),
     ("persona", "luminite/persona.py", "who the companion is: prompt, private thoughts, personality sheet"),
-    ("inner_state", "luminite/inner_state.py", "mood and needs"),
     ("mind_store", "luminite/mind_store.py", "memories, knowledge, journal, thoughts"),
     ("tools", "luminite/tools.py", "coding tools, locked to the workspace"),
     ("approvals", "luminite/approvals.py", "the user's say over every tool call"),
     ("gitdrv", "luminite/gitdrv.py", "git, within the freedom level"),
     ("hermes", "luminite/hermes.py", "the bridge to Hermes, when it is the engine"),
     ("tts", "luminite/tts.py", "the voice"),
-    ("discord_bot", "luminite/discord_bot.py", "Discord, and the other Lumis"),
+    ("discord_bot", "luminite/discord_bot.py", "Discord, and other people's companions"),
     ("guard", "luminite/guard.py", "keeps secrets out of anything sent out"),
     ("events", "luminite/events.py", "this map's live event feed"),
 ]
 PROCESS_LINKS = [("server", "agent"), ("agent", "llm"), ("agent", "persona"), ("agent", "mind_store"),
-                 ("agent", "tools"), ("agent", "inner_state"), ("agent", "hermes"), ("tools", "approvals"),
-                 ("tools", "gitdrv"), ("tools", "mind_store"), ("persona", "inner_state"), ("persona", "mind_store"),
+                 ("agent", "tools"), ("agent", "hermes"), ("tools", "approvals"),
+                 ("tools", "gitdrv"), ("tools", "mind_store"), ("persona", "mind_store"),
                  ("hermes", "approvals"), ("hermes", "persona"), ("server", "tts"), ("server", "discord_bot"),
                  ("discord_bot", "guard"), ("discord_bot", "persona"), ("discord_bot", "llm"),
                  ("mind_store", "events"), ("server", "events")]
@@ -323,8 +322,9 @@ def _services() -> list:
     s = settings.load()
     p = s["provider"]
     where = "cloud" if p["kind"] in ("nim", "openai") else "PC"
-    names = {"nim": "NVIDIA NIM", "openai": "OpenAI-compatible", "ollama": "Ollama", "llamacpp": "llama.cpp"}
-    out = [(names[p["kind"]], "Thinking models", where, "llm", f"the model: {p.get('model') or '(not set)'}")]
+    names = {"nim": "NVIDIA NIM", "openai": "OpenAI-compatible", "ollama": "Ollama", "llamacpp": "llama.cpp",
+             "lmstudio": "LM Studio"}
+    out = [(names.get(p["kind"], p["kind"]), "Thinking models", where, "llm", f"the model: {p.get('model') or '(not set)'}")]
     v = s["voice"]["engine"]
     if v == "chatterbox":
         out.append(("Chatterbox", "Voice", "PC", "tts", "the local voice (Chatterbox, MIT)"))
@@ -332,7 +332,7 @@ def _services() -> list:
         out.append(("Fish Audio", "Voice", "cloud", "tts", "the voice, from Fish Audio"))
     if s["engine"] == "hermes":
         out.append(("Hermes", "Agent", "PC", "hermes", "Hermes Agent, doing the work"))
-    out.append(("Discord", "Media & social", "cloud", "discord_bot", "Discord, and the other Lumis"))
+    out.append(("Discord", "Media & social", "cloud", "discord_bot", "Discord, and other people's companions"))
     return [{"id": f"svc:{hashlib.sha1(n.encode()).hexdigest()[:8]}", "name": n, "group": g, "where": w,
              "caller": f"proc:{c}", "role": r} for n, g, w, c, r in out]
 
@@ -377,11 +377,11 @@ def nodes() -> dict:
                                + "|".join(s["name"] for s in services)).encode()).hexdigest()[:12]
     if not raw:
         # the renderer only builds once there is a star: the core sphere of traits is enough of a mind to show
-        out["nodes"] = [{"id": "self:name", "store": "kb", "label": settings.load()["name"],
+        out["nodes"] = [{"id": "self:name", "store": "kb", "label": settings.display_name(),
                          "detail": "Nothing remembered yet -- this fills in as you work together.",
                          "importance": 0.6, "pos": [0.0, 1.6, 0.0], "grp": -1, "recalls": 0}]
     return out
 
 
 def graph() -> dict:
-    return {"mood": inner_state.for_map(), "activity": {}}
+    return {"activity": {}}

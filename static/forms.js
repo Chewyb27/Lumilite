@@ -9,7 +9,7 @@ const q = (el, s) => el.querySelector(s);
 const qa = (el, s) => [...el.querySelectorAll(s)];
 const saveSettings = (patch) => post("/api/settings", patch);
 // The UI says the companion's name wherever it would otherwise need a pronoun: no guessing, any gender works.
-const nm = () => esc(app.state?.settings?.name || "Lumi");
+const nm = () => esc(app.state?.settings?.name || "your AI");
 
 // A pronoun picker: common sets as chips, plus anything typed.
 const PRONOUNS = ["she/her", "he/him", "they/them"];
@@ -40,8 +40,8 @@ export function nameForm(el, st) {
   const s = st.settings, u = s.user || {};
   el.innerHTML = `
     <h3>Who are they?</h3>
-    <p class="lead">Your own Lumi, any way you like -- a name, and the pronouns they go by. You can change both later.</p>
-    <input type="text" class="big-name" maxlength="40" value="${esc(s.name)}">
+    <p class="lead">Your own coding companion, any way you like -- a name, and the pronouns they go by. You can change both later.</p>
+    <input type="text" class="big-name" maxlength="40" value="${esc(s.name)}" placeholder="Give them a name" aria-label="Their name" autofocus>
     <label class="field"><span>Their pronouns</span>${pronounPicker("ai-p", s.pronouns || "they/them")}</label>
     <h4>And you?</h4>
     <div class="grid2">
@@ -59,7 +59,7 @@ export function nameForm(el, st) {
   return {
     async save() {
       const name = q(el, ".big-name").value.trim();
-      if (!name) throw new Error("Your Lumi needs a name.");
+      if (!name) throw new Error("Give your AI a name first.");
       await saveSettings({ name, pronouns: aiP() || "they/them",
         user: { call_me: q(el, ".call-me").value.trim(), pronouns: userP() } });
       await look.save?.();
@@ -114,7 +114,7 @@ export function lookForm(el, st, { compact = false } = {}) {
     q(el, ".pal-del")?.addEventListener("click", async () => {
       const rest = { ...(s.custom_palettes || {}) };
       delete rest[s.palette];
-      s = (await saveSettings({ palette: "lumi", custom_palettes: rest })).settings;
+      s = (await saveSettings({ palette: "midnight", custom_palettes: rest })).settings;
       applyLook(s);
       render();
     });
@@ -335,7 +335,7 @@ export function voiceForm(el, st) {
     const note = b.parentElement.querySelector(".try-msg");
     await form.save();
     note.textContent = "One moment… (the first line after starting takes longest)";
-    await speak(`Hi, I'm ${app.state?.settings?.name || "Lumi"}. This is what I sound like.`);
+    await speak(app.state?.settings?.name ? `Hi, I'm ${app.state.settings.name}. This is what I sound like.` : "Hi. This is what I sound like.");
     note.textContent = "";
   }));
   return form;
@@ -349,7 +349,7 @@ function stepRow(s) {
     const pct = s.total_bytes ? Math.min(97, Math.round((100 * s.done_bytes) / s.total_bytes)) : 0;
     const amount = s.total_bytes ? `${gb(s.done_bytes)} of about ${gb(s.total_bytes)}` : s.done_bytes ? `${gb(s.done_bytes)} so far` : "working…";
     detail = `<span class="hint">${esc(s.why)}</span>
-      <div class="bar${s.total_bytes ? "" : " busy"}"><i style="width:${s.total_bytes ? pct : 100}%"></i></div>
+      <div class="meter${s.total_bytes ? "" : " busy"}"><i style="width:${s.total_bytes ? pct : 100}%"></i></div>
       <span class="hint">${amount}</span>`;
   }
   return `<div class="step ${s.state}"><b><span class="mark">${mark}</span> ${esc(s.label)}</b>${detail}</div>`;
@@ -375,18 +375,18 @@ export function personalityForm(el, st) {
   const s = st.settings;
   el.innerHTML = `
     <h3>${nm()}'s personality</h3>
-    <p class="lead">Lumi was never given a personality -- Lumi grew one from what Lumi actually said, and ${nm()}
-      will too: every few conversations ${nm()} reflects and updates their own sheet (you can read, edit and undo it any
+    <p class="lead">${nm()} isn't handed a personality -- ${nm()} grows one from what ${nm()} actually says: every few
+      conversations ${nm()} reflects and updates their own sheet (you can read, edit and undo it any
       time in Settings → Personality). You can give ${nm()} a modest place to start, or leave it blank.</p>
     <div class="row">${STARTS.map(([t, v]) => `<button class="start" data-v="${esc(v)}">${esc(t)}</button>`).join("")}</div>
     <label class="field"><span>Starting point (optional, a few lines)</span>
       <textarea class="seed" rows="6" maxlength="1200" placeholder="e.g. Likes Rust. Thinks most YAML is a mistake. Teases me about my variable names.">${esc(s.personality_seed)}</textarea></label>
     <label class="row"><input type="checkbox" class="thoughts" ${s.thoughts ? "checked" : ""}> Private thoughts: one
-      unspoken line before each reply, shown dim under it (Lumi's own habit)</label>
+      unspoken line before each reply, shown dim under it</label>
     <label class="row"><input type="checkbox" class="evolve" ${s.evolve?.enabled ? "checked" : ""}> Let ${nm()}'s personality grow
       (a reflection every <input type="number" class="every" min="3" max="100" value="${s.evolve?.every_turns || 8}" style="width:64px"> messages)</label>
     <div class="row" style="margin-top:8px"><button class="hello">Say hello in this personality</button>
-      <span class="hint hello-hint">${st.keys.nim || st.settings.provider.kind !== "nim" ? "" : "(works once a key is in, on the last stage)"}</span></div>
+      <span class="hint hello-hint">${st.keys.nim || st.settings.provider.kind !== "nim" ? "" : "(works once a brain is set up, on the last stage)"}</span></div>
     <div class="preview-hello" hidden></div>`;
   qa(el, ".start").forEach((b) => b.addEventListener("click", () => { q(el, ".seed").value = b.dataset.v; }));
   q(el, ".hello").addEventListener("click", async () => {
@@ -405,24 +405,38 @@ export function personalityForm(el, st) {
 }
 
 // ---------------------------------------------------------------- brain + keys
+// Where the thinking happens. The local servers come first: they are free, private and need no key, and for Ollama
+// the app can start the server and download a model itself (luminite/local_models.py).
 const KINDS = {
-  nim: ["NVIDIA NIM (default)", "Free key at build.nvidia.com. Cloud, fast, good models."],
-  openai: ["OpenAI-compatible", "Any service that speaks the OpenAI API (OpenRouter, Groq, your own server…)."],
-  ollama: ["Ollama", "Local models on this PC. No key."],
-  llamacpp: ["llama.cpp server", "A local llama-server. No key."],
+  ollama: ["Ollama", "Easiest way to run a model on this PC. Lumi-Nite can start it and download a model for you.", "local"],
+  lmstudio: ["LM Studio", "A desktop app with its own model browser. Load a model there and switch its server on.", "local"],
+  llamacpp: ["llama.cpp server", "For people who already run llama-server with their own .gguf file.", "local"],
+  nim: ["NVIDIA NIM", "Free key from build.nvidia.com. Fast, nothing to download.", "cloud"],
+  openai: ["OpenAI-compatible", "Any service that speaks the OpenAI API (OpenRouter, Groq, your own server…).", "cloud"],
 };
 const DEFAULT_URLS = {
   nim: "https://integrate.api.nvidia.com/v1", openai: "https://api.openai.com/v1",
-  ollama: "http://127.0.0.1:11434/v1", llamacpp: "http://127.0.0.1:8080/v1",
+  ollama: "http://127.0.0.1:11434/v1", llamacpp: "http://127.0.0.1:8080/v1", lmstudio: "http://127.0.0.1:1234/v1",
 };
+const DEFAULT_MODELS = { nim: "z-ai/glm-5.3-flash", ollama: "", llamacpp: "local", lmstudio: "", openai: "" };
+const GUIDE = "https://github.com/Chewyb27/Lumi-Nite/blob/main/docs/local_models.md";
+const link = (href, text) => `<a href="${href}" target="_blank" rel="noopener">${text}</a>`;
+
 export function keysForm(el, st) {
   const s = st.settings, p = s.provider;
-  let kind = p.kind;
+  let kind = p.kind, scan = null, pullTimer = null;
+  const level = ([k, [t, d]]) => `<div class="level${k === kind ? " on" : ""}" data-k="${k}" role="button" tabindex="0"><b>${t}</b><span>${d}</span></div>`;
+  const group = (g) => Object.entries(KINDS).filter(([, v]) => v[2] === g).map(level).join("");
   el.innerHTML = `
-    <h3>Brain and keys</h3>
-    <p class="lead">Pick where ${nm()}'s thinking happens. Keys go into Windows Credential Manager -- never into files, never
-      shown again, and each key is only ever sent to its own provider.</p>
-    ${Object.entries(KINDS).map(([k, [t, d]]) => `<div class="level${k === kind ? " on" : ""}" data-k="${k}"><b>${t}</b><span>${d}</span></div>`).join("")}
+    <h3>${nm()}'s brain</h3>
+    <p class="lead">Pick where ${nm()}'s thinking happens: a model running on this PC, or one in the cloud. You can switch
+      any time. Keys go into Windows Credential Manager -- never into files, never shown again, and each key is only
+      ever sent to its own provider.</p>
+    <div class="group-title">On this PC -- free, private, no key</div>
+    ${group("local")}
+    <div class="local" hidden></div>
+    <div class="group-title">In the cloud</div>
+    ${group("cloud")}
     <div class="grid2">
       <label class="field"><span>Address</span><input type="url" class="url" value="${esc(p.base_url)}"></label>
       <label class="field"><span>Model</span><input type="text" class="model" list="models" value="${esc(p.model)}"><datalist id="models"></datalist></label>
@@ -442,19 +456,157 @@ export function keysForm(el, st) {
       <span class="hint">(only ever sent to the host it was saved for -- change the address and you'll re-enter it)</span></span>
       <input type="password" class="k-openai" autocomplete="off" placeholder="${st.keys.openai_compat ? "saved -- type to replace" : "optional for some servers"}"></label>
     <div class="row"><button class="test">Test the connection</button><span class="test-msg hint"></span></div>`;
+  const isLocal = () => KINDS[kind][2] === "local";
+  const box = q(el, ".local");
+  const pick = (model, url) => {
+    q(el, ".model").value = model;
+    if (url) q(el, ".url").value = url;
+    qa(box, "[data-model]").forEach((b) => b.classList.toggle("on", b.dataset.model === model));
+    q(el, ".test-msg").textContent = "";
+  };
+
+  // ---- the local panel: what is running on this PC, what is missing, and the next step
+  function renderLocal() {
+    box.hidden = !isLocal();
+    if (!isLocal()) return;
+    if (!scan) { box.innerHTML = `<p class="hint">Looking for model servers on this PC…</p>`; return; }
+    const srv = scan.servers.find((x) => x.kind === kind) || { models: [] };
+    const hw = scan.hardware, sug = scan.suggestion, pull = scan.pull || {};
+    const chosen = q(el, ".model").value.trim();
+    const chips = srv.models.length ? `<div class="models">${srv.models.map((m) =>
+      `<button type="button" class="chip-btn${m === chosen ? " on" : ""}" data-model="${esc(m)}">${esc(m)}</button>`).join("")}</div>` : "";
+    const pc = hw.gpu ? `${esc(hw.gpu)}, ${hw.vram_gb} GB` : `no NVIDIA graphics card found${hw.ram_gb ? `, ${hw.ram_gb} GB memory` : ""}`;
+    let body = "";
+    if (kind === "ollama") {
+      const have = srv.models.some((m) => m === sug.model || m.startsWith(sug.model + "-"));
+      const pulling = pull.state === "running";
+      const pct = pull.total ? Math.round(100 * pull.done / pull.total) : 0;
+      const status = srv.running ? `<i class="dot on"></i><b>Ollama is running</b><span class="hint">${srv.models.length ? `${srv.models.length} model${srv.models.length > 1 ? "s" : ""} downloaded -- pick one:` : "no models downloaded yet"}</span>`
+        : srv.installed ? `<i class="dot off"></i><b>Ollama is installed but not running</b><button type="button" class="primary l-start">Start Ollama</button>`
+          : `<i class="dot off"></i><b>Ollama isn't installed yet</b>`;
+      const steps = srv.installed ? "" : `<ol>
+          <li>Download Ollama from ${link("https://ollama.com/download", "ollama.com/download")} and run the installer (no admin rights needed).</li>
+          <li>Come back here and press <b>Check again</b>. Lumi-Nite then offers to download a model that suits this PC.</li>
+        </ol>`;
+      const suggest = !srv.running ? "" : `<div class="suggest">
+          <div class="row"><span>${have ? "Downloaded and suggested for this PC:" : "Suggested for this PC:"} <b>${esc(sug.model)}</b>
+            <span class="hint">(${have ? "" : `${sug.download_gb} GB download; `}${esc(sug.why)})</span></span></div>
+          <div class="row" style="margin-top:6px">
+            ${have ? `<button type="button" class="primary l-use" data-model="${esc(srv.models.find((m) => m === sug.model || m.startsWith(sug.model + "-")))}">Use ${esc(sug.model)}</button>`
+              : `<button type="button" class="primary l-pull" data-m="${esc(sug.model)}" ${pulling ? "disabled" : ""}>Download ${esc(sug.model)}</button>`}
+            <input type="text" class="l-other" placeholder="or another model name, e.g. qwen3:14b" style="max-width:260px">
+            <button type="button" class="l-pull-other" ${pulling ? "disabled" : ""}>Download</button>
+          </div>
+          ${pulling ? `<div style="margin-top:8px"><div class="meter${pull.total ? "" : " busy"}"><i style="width:${pull.total ? pct : 100}%"></i></div>
+            <div class="row hint" style="margin-top:4px">Downloading ${esc(pull.model)}${pull.total ? ` · ${gb(pull.done)} of ${gb(pull.total)} (${pct}%)` : ` · ${esc(pull.status || "starting")}`}
+              <button type="button" class="l-stop">Pause</button></div></div>` : ""}
+          ${pull.state === "failed" ? `<p class="bad-text" style="margin:6px 0 0">${esc(pull.error)}</p>` : ""}
+          ${pull.state === "done" ? `<p class="ok-text" style="margin:6px 0 0">${esc(pull.model)} is downloaded.</p>` : ""}
+          <p class="hint" style="margin:8px 0 0">Any model marked <b>tools</b> at ${link("https://ollama.com/search?c=tools", "ollama.com/search")} works.
+            ${nm()} sends a lot of text each turn: if long tasks lose track, raise <b>Context length</b> to 16k or more in the Ollama app's settings.</p>
+        </div>`;
+      body = `<div class="status">${status}</div>${chips}${steps}${suggest}`;
+    } else if (kind === "lmstudio") {
+      body = srv.running
+        ? `<div class="status"><i class="dot on"></i><b>LM Studio's server is running</b><span class="hint">${srv.models.length ? "pick the model you loaded:" : "but no model is loaded -- load one in LM Studio, then Check again"}</span></div>${chips}`
+        : `<div class="status"><i class="dot off"></i><b>LM Studio's server isn't answering</b></div>
+        <ol>
+          <li>Install LM Studio from ${link("https://lmstudio.ai/download", "lmstudio.ai")} and open it.</li>
+          <li>In <b>Discover</b>, download a model that supports tool use (a hammer icon) -- for this PC (${pc}) something around <b>${esc(sug.model.replace(":", " "))}</b> size is a good start.</li>
+          <li>Open the <b>Developer</b> tab, load the model, and switch the server on (it says <i>Running</i>, port 1234).</li>
+          <li>Set the model's <b>Context length</b> to 16,000 or more, then press <b>Check again</b> here.</li>
+        </ol>`;
+    } else {
+      body = srv.running
+        ? `<div class="status"><i class="dot on"></i><b>llama-server is running</b><span class="hint">it serves the one model it was started with</span></div>${chips}`
+        : `<div class="status"><i class="dot off"></i><b>No llama-server is answering on port 8080</b></div>
+        <ol>
+          <li>Get <code>llama-server</code> from ${link("https://github.com/ggml-org/llama.cpp/releases", "the llama.cpp releases")} (the <i>cuda</i> build for an NVIDIA card).</li>
+          <li>Start it with tool calling on and a 16k window (this downloads the model the first time):<br>
+            <code>llama-server -hf Qwen/Qwen3-8B-GGUF:Q4_K_M --jinja -c 16384 -ngl 99 --port 8080</code></li>
+          <li>Press <b>Check again</b> here.</li>
+        </ol>`;
+    }
+    box.innerHTML = `${body}
+      <div class="row" style="margin-top:8px"><button type="button" class="l-check">Check again</button>
+        <span class="hint">This PC: ${pc}. ${link(GUIDE, "The full guide to local models")}</span></div>`;
+    q(box, ".l-check").addEventListener("click", () => rescan(true));
+    qa(box, "[data-model]").forEach((b) => b.addEventListener("click", () => pick(b.dataset.model, srv.base_url)));
+    q(box, ".l-start")?.addEventListener("click", async (e) => {
+      e.target.disabled = true;
+      e.target.textContent = "Starting…";
+      const r = await post("/api/local/ollama/start").catch((x) => ({ ok: false, error: x.message }));
+      if (!r.ok) toast(r.error, 12000);
+      rescan();
+    });
+    const startPull = async (model) => {
+      if (!model) return;
+      try { await post("/api/local/ollama/pull", { model }); } catch (e) { toast(e.message, 10000); }
+      watchPull();
+    };
+    q(box, ".l-pull")?.addEventListener("click", (e) => startPull(e.target.dataset.m));
+    q(box, ".l-pull-other")?.addEventListener("click", () => startPull(q(box, ".l-other").value.trim()));
+    q(box, ".l-stop")?.addEventListener("click", () => post("/api/local/ollama/pull", { cancel: true }).then(() => rescan()));
+  }
+  async function rescan(say = false) {
+    if (!isLocal()) return;
+    try { scan = await get("/api/local/scan"); } catch (e) { box.innerHTML = `<p class="bad-text">${esc(e.message)}</p>`; return; }
+    if (!el.isConnected) return;
+    const keep = q(box, ".l-other")?.value || "";
+    renderLocal();
+    if (keep && q(box, ".l-other")) q(box, ".l-other").value = keep;
+    const srv = scan.servers.find((x) => x.kind === kind);
+    // nothing chosen yet and the server has exactly what is needed: choose it
+    if (srv?.running && srv.models.length && !srv.models.includes(q(el, ".model").value.trim()) && kind !== "llamacpp") {
+      const sug = srv.models.find((m) => m === scan.suggestion.model) || srv.models[0];
+      pick(sug, srv.base_url);
+    }
+    if (say) toast(srv?.running ? `${KINDS[kind][0]} is running.` : `${KINDS[kind][0]} isn't answering yet.`);
+    if (scan.pull?.state === "running") watchPull();
+  }
+  function watchPull() {
+    if (pullTimer) return;
+    pullTimer = setInterval(async () => {
+      if (!el.isConnected) { clearInterval(pullTimer); pullTimer = null; return; }
+      const before = scan?.pull?.state;
+      // only the download's own progress while it runs; the servers are looked at again when it ends
+      try { scan = { ...scan, pull: await get("/api/local/ollama/pull") }; } catch { return; }
+      const keep = q(box, ".l-other")?.value || "";
+      renderLocal();
+      if (keep && q(box, ".l-other")) q(box, ".l-other").value = keep;
+      if (scan?.pull?.state !== "running") {
+        clearInterval(pullTimer);
+        pullTimer = null;
+        await rescan();
+        if (before === "running" && scan?.pull?.state === "done") {
+          pick(scan.pull.model, DEFAULT_URLS.ollama);
+          renderLocal();
+          toast(`${scan.pull.model} is ready. Press "Test the connection".`, 8000);
+        }
+      }
+    }, 1500);
+  }
+
   const showKeys = () => {
     qa(el, ".key-nim").forEach((x) => { x.hidden = kind !== "nim" || (x.classList.contains("howto") && st.keys.nim); });
     q(el, ".key-openai").hidden = kind !== "openai";
+    renderLocal();
+    if (isLocal()) rescan();
   };
   showKeys();
-  qa(el, ".level").forEach((l) => l.addEventListener("click", () => {
-    if (l.dataset.k === kind) return;
-    kind = l.dataset.k;
-    qa(el, ".level").forEach((x) => x.classList.toggle("on", x === l));
-    q(el, ".url").value = DEFAULT_URLS[kind];
-    q(el, ".model").value = { nim: "z-ai/glm-5.3-flash", ollama: "qwen3:8b", llamacpp: "local", openai: "" }[kind];
-    showKeys();
-  }));
+  qa(el, ".level").forEach((l) => {
+    const choose = () => {
+      if (l.dataset.k === kind) return;
+      kind = l.dataset.k;
+      qa(el, ".level").forEach((x) => x.classList.toggle("on", x === l));
+      q(el, ".url").value = DEFAULT_URLS[kind];
+      q(el, ".model").value = DEFAULT_MODELS[kind];
+      q(el, ".test-msg").textContent = "";
+      showKeys();
+    };
+    l.addEventListener("click", choose);
+    l.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); choose(); } });
+  });
   const form = {
     async save() {
       const nim = q(el, ".k-nim").value.trim(), oa = q(el, ".k-openai").value.trim();
@@ -467,12 +619,12 @@ export function keysForm(el, st) {
   };
   q(el, ".test").addEventListener("click", async () => {
     const msg = q(el, ".test-msg");
-    msg.textContent = "Testing…";
+    msg.textContent = isLocal() ? "Testing… (a local model can take a minute to load the first time)" : "Testing…";
     try {
       await form.save();
       const r = await post("/api/provider/test");
       if (r.ok) {
-        msg.innerHTML = `<span class="ok-text">Connected · ${r.models.length} models</span>`;
+        msg.innerHTML = `<span class="ok-text">${esc(r.said ? `Working · ${r.model} answered in ${r.seconds} s` : `Connected · ${r.models.length} models`)}</span>`;
         q(el, "#models").innerHTML = r.models.map((m) => `<option value="${esc(m)}">`).join("");
       } else msg.innerHTML = `<span class="bad-text">${esc(r.error)}</span>`;
     } catch (e) { msg.innerHTML = `<span class="bad-text">${esc(e.message)}</span>`; }
@@ -630,7 +782,7 @@ export async function memoryForm(el) {
   el.innerHTML = `
     <h3>${nm()}'s memory</h3>
     <p class="lead">Everything ${nm()} keeps, readable and editable. <span class="badge secret">secret</span> entries live in
-      Windows Credential Manager, never in files, and never reach Discord or other Lumis.</p>
+      Windows Credential Manager, never in files, and never reach Discord or anyone else's AI.</p>
     <h4>Standing memories</h4>
     <div class="row"><input type="text" class="m-new" placeholder="Something ${nm()} should always know…" style="flex:1">
       <label class="row"><input type="checkbox" class="m-secret"> secret</label><button class="m-add">Add</button></div>
@@ -695,7 +847,7 @@ export async function discordForm(el, st) {
   const status = await get("/api/discord");
   el.innerHTML = `
     <h3>Discord</h3>
-    <p class="lead">Let ${nm()} sit in a Discord server as a bot -- including a shared server where other people's Lumis hang out
+    <p class="lead">Let ${nm()} sit in a Discord server as a bot -- including a shared server where other people's AI companions hang out
       and chat with each other.</p>
     <div class="warn">On Discord ${nm()} has <b>no tools, no access to your files or workspace, and none of your private chat</b>.
       Secret memories are never shown there, and every message sent is checked for keys and secrets first --
@@ -706,15 +858,15 @@ export async function discordForm(el, st) {
       <li>Install the Discord component (Components tab), then Start.</li>
     </ol>
     <label class="field"><span>Channel ids (comma separated)</span><input type="text" class="chan" value="${esc((d.channel_ids || []).join(", "))}"></label>
-    <label class="row"><input type="checkbox" class="lumis" ${d.talk_to_lumis ? "checked" : ""}> Chat with other Lumis (bots) when they mention ${nm()}</label>
-    <label class="row">At most <input type="number" class="maxt" min="1" max="20" value="${d.max_lumi_turns}" style="width:64px"> replies in a row to bots (stops endless loops)</label>
+    <label class="row"><input type="checkbox" class="bots" ${d.talk_to_bots ? "checked" : ""}> Chat with other people's AI companions (bots) when they mention ${nm()}</label>
+    <label class="row">At most <input type="number" class="maxt" min="1" max="20" value="${d.max_bot_turns}" style="width:64px"> replies in a row to bots (stops endless loops)</label>
     <label class="row"><input type="checkbox" class="auto" ${d.autostart ? "checked" : ""}> Start with the app</label>
     <div class="row" style="margin-top:10px"><button class="primary go">${status.running ? "Stop" : "Start"}</button>
       <span class="hint">${status.running ? `Online as ${esc(status.user || "…")}` : status.error ? `<span class="bad-text">${esc(status.error)}</span>` : status.token_set ? "Token saved." : "No token yet."}</span></div>`;
   const form = {
     async save() {
       await saveSettings({ discord: { channel_ids: q(el, ".chan").value.split(/[\s,]+/).filter((x) => /^\d+$/.test(x)),
-        talk_to_lumis: q(el, ".lumis").checked, max_lumi_turns: Math.max(1, +q(el, ".maxt").value || 4), autostart: q(el, ".auto").checked } });
+        talk_to_bots: q(el, ".bots").checked, max_bot_turns: Math.max(1, +q(el, ".maxt").value || 4), autostart: q(el, ".auto").checked } });
     },
   };
   q(el, ".go").addEventListener("click", async () => {

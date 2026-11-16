@@ -1,4 +1,4 @@
-"""Keeps secrets out of anything the companion sends to other people (Discord, other Lumis).
+"""Keeps secrets out of anything the companion sends to other people (Discord, other people's companions).
 
 Two layers:
   1. exclusion -- secret memories/notes never enter a Discord prompt at all (persona.system_prompt(for_discord=True),

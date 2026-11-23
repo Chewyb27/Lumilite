@@ -16,7 +16,7 @@
 use crate::approvals::MANAGER;
 use crate::llm::{self, Client, Delta, LlmError};
 use crate::settings::s;
-use crate::{events, hermes, mind_store, persona, settings, shots, tools, uploads, vision};
+use crate::{conversations, events, hermes, mind_store, persona, settings, shots, tools, uploads, vision};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -35,13 +35,18 @@ static SINCE_EVOLVE: AtomicUsize = AtomicUsize::new(0);
 
 pub type Emit = Arc<dyn Fn(Value) + Send + Sync>;
 
+/// Is a turn running right now?
+pub fn busy() -> bool {
+    TURN.try_lock().is_err()
+}
+
 pub fn cancel() {
     CANCEL.store(true, Ordering::Relaxed);
     MANAGER.cancel_all();
 }
 
-fn past() -> Vec<Value> {
-    let h = mind_store::history();
+fn past(conv: &str) -> Vec<Value> {
+    let h = conversations::messages(conv);
     h[h.len().saturating_sub(HISTORY_TURNS)..]
         .iter()
         .filter(|m| matches!(m["role"].as_str(), Some("user" | "assistant")) && m["content"].as_str().is_some_and(|c| !c.is_empty()))
@@ -68,6 +73,8 @@ pub fn run_turn(text: &str, emit: Emit, attachments: &[String]) -> Result<String
     CANCEL.store(false, Ordering::Relaxed);
     let st = settings::load();
     let started = Instant::now();
+    // the conversation this turn belongs to: its reply goes there even if the user switches mid-turn
+    let conv = conversations::active_id();
     {
         let e = emit.clone();
         MANAGER.set_listener(Some(Arc::new(move |req: Value| {
@@ -88,7 +95,7 @@ pub fn run_turn(text: &str, emit: Emit, attachments: &[String]) -> Result<String
     if !files.is_empty() {
         entry["attachments"] = json!(files);
     }
-    mind_store::append_history(entry);
+    conversations::append(&conv, entry);
     let images: Vec<Value> = files.iter().filter(|f| f["kind"] == "image").cloned().collect();
 
     let result = if s(&st, &["engine"]) == "hermes" {
@@ -97,7 +104,7 @@ pub fn run_turn(text: &str, emit: Emit, attachments: &[String]) -> Result<String
         }
         hermes::run(&text, &st, &recalled, &emit, &CANCEL).map(|(r, t, u)| (r, t, u, Value::Null))
     } else {
-        builtin(&text, &st, &recalled, &emit, &images)
+        builtin(&text, &st, &recalled, &emit, &images, &conv)
     };
     MANAGER.set_listener(None);
     match result {
@@ -106,7 +113,7 @@ pub fn run_turn(text: &str, emit: Emit, attachments: &[String]) -> Result<String
                 mind_store::add_thought(t, "reply");
                 emit(json!({"type": "thought", "text": t}));
             }
-            mind_store::append_history(json!({"role": "assistant", "content": reply, "thought": thought, "tools": used,
+            conversations::append(&conv, json!({"role": "assistant", "content": reply, "thought": thought, "tools": used,
                                               "took": (started.elapsed().as_secs_f64() * 10.0).round() / 10.0}));
             let mut stats = if stats.is_object() { stats } else { json!({}) };
             stats["seconds"] = json!((started.elapsed().as_secs_f64() * 10.0).round() / 10.0);
@@ -194,7 +201,7 @@ fn in_words(messages: &mut [Value], reason: &str) {
 
 type TurnOut = (String, Option<String>, Value, Value);
 
-fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Value]) -> Result<TurnOut, String> {
+fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Value], conv: &str) -> Result<TurnOut, String> {
     let mut client = llm::from_settings(st);
     let main_model = client.model.clone();
     let ws = s(st, &["workspace"]).to_string();
@@ -208,7 +215,7 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
         system.push_str(SHOT_HINT);
     }
     let mut messages = vec![json!({"role": "system", "content": system})];
-    messages.extend(past());
+    messages.extend(past(conv));
     if messages.last().map(|m| m["content"].as_str() != Some(text)).unwrap_or(true) {
         messages.push(json!({"role": "user", "content": text}));
     }

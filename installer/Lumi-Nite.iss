@@ -1,7 +1,8 @@
 ; The Lumi-Nite installer (Inno Setup 6). Built by scripts\build_windows.ps1 after the app folder:
 ;   ISCC /DAppVersion=0.1.0 installer\Lumi-Nite.iss   ->   dist\Lumi-Nite-Setup-0.1.0.exe
 ;
-; One file, no admin rights: installs for the current user under %LOCALAPPDATA%\Programs\Lumi-Nite, adds Start menu
+; One file, no admin rights: installs for the current user (by default under %LOCALAPPDATA%\Programs\Lumi-Nite; the
+; folder page always shows, so it can go anywhere the user can write), adds Start menu
 ; (and optionally desktop) shortcuts, makes sure the Microsoft Edge WebView2 runtime the window needs is present
 ; (downloading Microsoft's own small installer if it is not), and starts the app. The companion's data lives in
 ; %APPDATA%\LumiNite and is kept across upgrades; uninstalling asks before deleting it.
@@ -19,7 +20,8 @@ AppPublisherURL=https://github.com/Chewyb27/Lumi-Nite
 DefaultDirName={localappdata}\Programs\Lumi-Nite
 DefaultGroupName=Lumi-Nite
 DisableProgramGroupPage=yes
-DisableDirPage=auto
+DisableDirPage=no
+SetupIconFile=..\assets\icon\lumi-nite.ico
 DisableWelcomePage=no
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
@@ -38,7 +40,7 @@ RestartApplications=no
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Messages]
-WelcomeLabel2=This installs [name/ver] for you only -- no administrator password is needed.%n%nLumi-Nite starts in text chat within a couple of minutes. Voice is optional and is set up later from inside the app.
+WelcomeLabel2=This installs [name/ver] for you only -- no administrator password is needed.%n%nNext you choose where the app goes. When Lumi-Nite first starts, it asks where your companion's data and the (optional, large) voice files should go.
 FinishedLabel=Lumi-Nite is installed. It will walk you through naming your companion and adding a free key for its brain.
 
 [Tasks]
@@ -113,8 +115,12 @@ end;
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usPostUninstall then
-    if DirExists(ExpandConstant('{userappdata}\LumiNite')) then
+    if DirExists(ExpandConstant('{userappdata}\LumiNite')) or DirExists(ExpandConstant('{localappdata}\LumiNite')) then
       if MsgBox('Also delete your companion''s memories, settings and downloaded voice files?' + #13#10 + #13#10
-        + 'Choose No to keep them for a later reinstall.', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
+        + 'Choose No to keep them for a later reinstall. (Folders you chose yourself in Settings -> Storage are left '
+        + 'alone; delete those by hand if you want them gone.)', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
+      begin
         DelTree(ExpandConstant('{userappdata}\LumiNite'), True, True, True);
+        DelTree(ExpandConstant('{localappdata}\LumiNite'), True, True, True);
+      end;
 end;

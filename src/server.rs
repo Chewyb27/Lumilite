@@ -10,7 +10,7 @@
 
 use crate::settings::s;
 use crate::{
-    agent, approvals, discord, events, gitdrv, hermes, keystore, llm, local_models, mind_store, mindviz, paths, persona, settings, shots, storage, sys,
+    agent, approvals, conversations, discord, events, gitdrv, hermes, keystore, llm, local_models, mind_store, mindviz, paths, persona, settings, shots, storage, sys,
     tts, uploads, voice,
 };
 use base64::Engine;
@@ -396,6 +396,40 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
         (Get, ["history"]) => {
             let h = mind_store::history();
             ok(json!({"history": h[h.len().saturating_sub(200)..]}))
+        }
+        // ------------------------------------------------ conversations (the sidebar's sessions)
+        (Get, ["conversations"]) => {
+            let mut l = conversations::list();
+            l["busy"] = json!(agent::busy());
+            ok(l)
+        }
+        (Post, ["conversations"]) => {
+            if agent::busy() {
+                return Err(bad("Wait for the reply to finish (or press Stop) before starting a new conversation."));
+            }
+            ok(json!({"conversation": conversations::create()}))
+        }
+        (Post, ["conversations", id, "activate"]) => {
+            if agent::busy() && *id != conversations::active_id() {
+                return Err(bad("Wait for the reply to finish (or press Stop) before switching conversations."));
+            }
+            let item = conversations::activate(id).ok_or_else(|| err(404, "no such conversation"))?;
+            // back to the folder this conversation was working in, if it is still there
+            let ws = item["workspace"].as_str().unwrap_or("");
+            if !ws.is_empty() && Path::new(ws).is_dir() && ws != s(&settings::load(), &["workspace"]) {
+                let _ = settings::update(&json!({"workspace": ws}));
+            }
+            ok(json!({"conversation": item, "state": state()}))
+        }
+        (Patch, ["conversations", id]) => {
+            let b = read_json(req)?;
+            ok(json!({"conversation": conversations::rename(id, b["title"].as_str().unwrap_or("")).map_err(bad)?}))
+        }
+        (Delete, ["conversations", id]) => {
+            if agent::busy() && *id == conversations::active_id() {
+                return Err(bad("This conversation is still replying. Press Stop first."));
+            }
+            ok(conversations::delete(id).map_err(bad)?)
         }
         (Post, ["history", "clear"]) => {
             mind_store::clear_history();

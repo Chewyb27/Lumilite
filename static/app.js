@@ -12,6 +12,7 @@ import { openSetup } from "./setup.js";
 import { openSettings } from "./settings.js";
 import { createAttachments, renderAttachments } from "./attachments.js";
 import { startTask, loadDurations, toolLabel, resultLine, fmtDuration } from "./task_bubbles.js";
+import { initSessions, refreshSessions } from "./sessions.js";
 
 const $ = (s) => document.querySelector(s);
 export const app = { state: null, room: null, map: null, palette: null };
@@ -418,7 +419,9 @@ async function send(text, files = []) {
   $(".send").disabled = true;
   $(".stop").hidden = false;
   addMsg("user", text, null, files);
+  log.querySelector(".empty")?.remove();
   setAgentState("thinking");
+  setTimeout(refreshSessions, 400);      // the conversation's title and its "replying" dot
   let bubble = null, said = "", failed = false;
   const tasks = turnTasks();
   controller = new AbortController();
@@ -499,6 +502,7 @@ async function send(text, files = []) {
     setAgentState(failed ? "error" : "idle");
     if (failed) setTimeout(() => { if (!busy) setAgentState("idle"); }, 6000);
     refresh().catch(() => {});
+    refreshSessions();
     mindPoll.nodesNow();
   }
 }
@@ -580,6 +584,13 @@ async function start() {
   dragBars();
   loadDurations();
   const st = await refresh();
+  initSessions({
+    isBusy: () => busy,
+    open: st.settings.ui?.sessions_open !== false,
+    // another conversation: its messages, and the folder it worked in (the top bar), and the map's thoughts
+    onSwitch: async () => { await refresh(); await loadHistory(); mindPoll.nodesNow(); },
+    onResize: () => setTimeout(() => app.map?.resize(), 240),
+  });
   applyLook(st.settings);
   loadAvatar(st.settings);
   await loadHistory();

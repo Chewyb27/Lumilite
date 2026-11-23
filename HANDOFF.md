@@ -2,6 +2,58 @@
 
 Written for a model that has never seen the original conversation. Keep it current after every milestone.
 
+## Latest: 2026-11-24, the native rewrite (branch `remake`, not pushed)
+
+The user asked for: a rewrite in something lighter (Rust), choosing the install location and where voice goes, an
+orbit camera, natural procedural movement timed with speech (no AI model), Lumi's progress bubbles and extra chat
+info, an icon, and (mid-way) Lumi-style conversations in a collapsible sidebar. All done; details below.
+
+1. **Backend is Rust** (`src/`, 27 modules, `cargo build`). Same `/api` as the Python app, so the UI carried over.
+   tiny_http (thread per request), ureq, tungstenite, wry/tao, rfd, windows-sys. No async runtime, no Python in the
+   app. The Python package `luminite/` and its pytest suite are gone (history has them, commit `10bd33c`).
+   Keys: Win32 Credential Manager, targets `<name>@LumiNite` (the names Python's keyring used, so old keys are
+   found). Discord is a native gateway client (no discord.py). Voice model downloads are native
+   (`model_fetch.rs`: Range resume, SHA-256). The two voice engines stay Python in `engines/`.
+2. **Where things go.** `paths.rs` + `storage.rs`: data folder and voice ("components") folder, kept in
+   `%APPDATA%\LumiNite\locations.json`. Setup stage 1 is Storage; Settings -> Storage moves folders (voice moves in
+   the background with progress, then the venvs are reinstalled on Continue because they can't be moved). Upgrades:
+   with no locations.json and an old `%APPDATA%\LumiNite\componentsoice_setup.json`, voice stays there. The
+   installer's folder page always shows (`DisableDirPage=no`).
+3. **Chat**: `static/task_bubbles.js` (from Lumi) driven by new SSE `phase` events and tool ids/durations; estimates
+   in `<data>/task_times.json` (server-side because the window's origin changes each launch). Timestamps, a stats line
+   per reply.
+4. **Room**: orbit camera in `room.js` (drag / wheel / pinch / right- or Shift-drag pan / double-click or button reset /
+   drift back after 25 s, optional), idle frame-rate cap, configurable pixel ratio.
+5. **Motion**: `static/avatar_motion.js` rewritten (see its header). Two-bone IK, beat detection (Lumi's rule), word
+   cues from the clip text (`app.js` passes each clip's text and duration through `room.speak`), visemes from
+   frequency bands, camera-following head, idle habits and resting poses. Settings -> Avatar has energy / gestures /
+   habits / camera / smoothness.
+6. **Icon**: `assets/icon/` (SVG source, PNGs, multi-size ICO); exe resource id 1 (also the window icon), installer
+   icon, favicon (`static/icon.svg`).
+7. **Conversations**: `src/conversations.rs` + `static/sessions.js`. Old `history.json` becomes the first
+   conversation (renamed to `history.before-conversations.json`). Each remembers its folder and restores it.
+
+### Verified for real (this PC)
+- `cargo test` 18 pass; `node tests/room_pose_test.mjs` passes; `tests/e2e_api.py` against `tests/fake_llm.py` passes
+  (turn with approval, refused force push, mind map, reflection, memories, task times, conversations).
+- In the browser pane with the user's VRM (copied into a throwaway `LUMINITE_HOME`): storage stage, chat bubbles
+  through a write_file approval and a git commit, timestamps and stats, orbit drag and zoom, reset, thinking pose,
+  waiting pose (clasped hands), a synthetic speech clip (talking hands, shrug cue, mouth), the sessions sidebar
+  (new, switch, rename, collapse saved, multi-delete), migration of an old history.
+- The release exe opens its WebView2 window with the icon and the companion's name as title (`docs/native_window.png`).
+- Measurements: backend alone 16.8 MB working set / 2.1 MB private (Python backend from `10bd33c`, same data:
+  60.9 MB / 49.3 MB); with the window host 34 MB / 5 MB; exe 8 MB; app folder 50.8 MB (uv is ~32 MB);
+  installer 17.5 MB (was 42.9 MB).
+
+### Not verified
+- Anything voice on the Rust side: the setup steps, the native model downloader against Hugging Face, the speech
+  engine and voice design were not run (they take ~16 GB and an hour). The code paths are ported 1:1 from the Python
+  ones, but the HF API call (`/api/models/<repo>?blobs=true`) and Range resume through ureq's redirects are untested.
+- Real audio driving the gestures (only a synthetic clip); a VRM 0.x model; another VRM build; a real NIM or local
+  model with the Rust client (only the fake model); Hermes and Discord against real servers; the screenshot tool
+  from the Rust side; Storage -> moving a real voice folder; the installer's wizard pages (built, not clicked through).
+- `docs/roadmap.md` and `docs/remake_plan.md` still describe the Python code; they are history.
+
 ## Latest: 2026-11-16, five changes the user asked for (pushed to `origin/main` at their request)
 
 1. **Mood removed.** `luminite/inner_state.py` is gone, with every call to it, the mood read in the reflection prompt,
@@ -123,8 +175,9 @@ Compare `luminite/agent.py`, `hermes.py`, `tools.py`, `approvals.py` with Lumi's
 
 ## Commands
 
-- Tests: `python -m pytest tests -q` (140 pass).
-- Dev in a browser: `$env:LUMINITE_HOME="<fresh folder>"; python -u -m luminite.main --serve` (prints the URL with its token).
+- Tests: `$env:LUMINITE_FAKE_KEYRING="1"; cargo test` and `node tests/room_pose_test.mjs`; end to end: see README.
+- Dev in a browser: `$env:LUMINITE_HOME="<fresh folder>"; $env:LUMINITE_FAKE_KEYRING="1"; cargo run -- --serve` (prints the URL with its token). Never test against the real `%APPDATA%\LumiNite` (the user's companion lives there).
+- (The Python-era notes below are kept for history.)
 - Build app + installer: `build.bat` (or `powershell -File scripts\build_windows.ps1 [-SkipTests] [-SkipInstaller]`). Needs Inno Setup 6 (`winget install JRSoftware.InnoSetup`, already installed per-user on this PC).
 - Silent test install: `dist\Lumi-Nite-Setup-0.1.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NOICONS /TASKS="" /DIR="<folder>"`.
 - Installed app in a browser: `$env:LUMINITE_HOME=...; <folder>\Lumi-Nite.exe --serve`, then read the URL from `<data>\luminite.log`.

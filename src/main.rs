@@ -10,6 +10,7 @@
 
 mod agent;
 mod approvals;
+mod conversations;
 mod discord;
 mod events;
 mod gitdrv;
@@ -96,7 +97,9 @@ mod window {
     use wry::{NewWindowResponse, WebContext, WebViewBuilder};
 
     pub fn run(url: &str, debug: bool) -> Result<(), String> {
-        let event_loop = EventLoopBuilder::new().build();
+        // the page's title (the companion's name) becomes the window's, through the event loop
+        let event_loop = EventLoopBuilder::<String>::with_user_event().build();
+        let proxy = event_loop.create_proxy();
         #[allow(unused_mut)]
         let mut wb = WindowBuilder::new()
             .with_title("Lumi-Nite")
@@ -128,6 +131,9 @@ mod window {
                     false
                 }
             })
+            .with_document_title_changed_handler(move |title: String| {
+                let _ = proxy.send_event(title);
+            })
             .with_new_window_req_handler(|to: String, _features| {
                 crate::sys::open_url(&to);
                 NewWindowResponse::Deny
@@ -137,11 +143,15 @@ mod window {
         let mut webview = Some(webview);
         event_loop.run(move |event, _, control_flow| {
             *control_flow = ControlFlow::Wait;
-            if let Event::WindowEvent { event: WindowEvent::CloseRequested, .. } = event {
-                webview.take();
-                crate::discord::stop();
-                crate::voice::shutdown();
-                *control_flow = ControlFlow::Exit;
+            match event {
+                Event::UserEvent(title) => window.set_title(&title),
+                Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
+                    webview.take();
+                    crate::discord::stop();
+                    crate::voice::shutdown();
+                    *control_flow = ControlFlow::Exit;
+                }
+                _ => {}
             }
         });
     }

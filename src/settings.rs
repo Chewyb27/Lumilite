@@ -35,6 +35,7 @@ pub fn defaults() -> Value {
                   "fish_model": "s1", "autoplay": true, "fish_nc_ack": false},
         "avatar": {"file": "", "enabled": false},
         "camera": {"orbit": true, "auto_return": true},
+        "ui": {"sessions_open": true},
         "motion": {"energy": 0.55, "gestures": true, "idle_life": true},
         "performance": {"fps_idle": 30, "pixel_ratio": 1.5},
         "vision": {"enabled": true, "native": "auto",

@@ -5,7 +5,7 @@
 //!   knowledge.json   titled notes ({id, title, content, category, secret, t, source})
 //!   journal.json     one recap per day, written by the reflection pass
 //!   thoughts.json    the private one-line thoughts before each reply (most recent THOUGHTS_KEEP)
-//!   history.json     the conversation (most recent HISTORY_KEEP messages)
+//!   conversations/   the conversations, one file each (conversations.rs)
 //!
 //! Secret entries keep their text in the credential store ("memory.<id>"), never on disk, never in Discord context
 //! (guard.rs), and are scrubbed from anything sent out. Locally the companion still knows them.
@@ -227,24 +227,13 @@ pub fn clear_thoughts() {
 }
 
 // ---------------------------------------------------------------- conversation
+// Each conversation has its own history (conversations.rs); these read and write the active one.
 pub fn history() -> Vec<Value> {
-    read("history.json")
-}
-
-pub fn append_history(mut entry: Value) {
-    if entry.get("t").and_then(Value::as_f64).is_none() {
-        entry["t"] = json!(sys::now());
-    }
-    let _g = LOCK.lock().unwrap();
-    let mut items = read("history.json");
-    items.push(entry);
-    let n = items.len();
-    write("history.json", &items[n.saturating_sub(HISTORY_KEEP)..]);
+    crate::conversations::messages(&crate::conversations::active_id())
 }
 
 pub fn clear_history() {
-    let _g = LOCK.lock().unwrap();
-    write("history.json", &[]);
+    crate::conversations::clear(&crate::conversations::active_id());
 }
 
 // ---------------------------------------------------------------- recall

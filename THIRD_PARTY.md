@@ -15,14 +15,14 @@ Lumi-Nite must be legally distributable in at least New Zealand, the United Stat
 
 | Package | License | Role |
 | --- | --- | --- |
-| pywebview | BSD-3-Clause | The native window (WebView2 on Windows) |
-| FastAPI | MIT | Local API server |
-| Starlette (via FastAPI) | BSD-3-Clause | ASGI toolkit |
-| Pydantic (via FastAPI) | MIT | Data validation |
-| uvicorn | BSD-3-Clause | API server runtime |
-| httpx | BSD-3-Clause | HTTP client for model providers, Fish Audio, Hermes |
-| keyring | MIT | Windows Credential Manager access |
-| websockets | BSD-3-Clause | Hermes gateway client |
+| Rust crates compiled into `Lumi-Nite.exe` (full list: `cargo tree`) | MIT and/or Apache-2.0 for nearly all; also BSD-3-Clause, ISC, Zlib, Unlicense, Unicode-3.0 (ICU data, via `url`), CDLA-Permissive-2.0 (`webpki-roots`: the list of trusted TLS roots) | -- |
+| wry, tao (Tauri) | MIT OR Apache-2.0 | The native window (WebView2 on Windows) |
+| tiny_http | MIT OR Apache-2.0 | Local API server |
+| ureq, rustls, ring | MIT OR Apache-2.0 (ring: Apache-2.0 AND ISC) | HTTP(S) client for model providers, Fish Audio, Hugging Face, Discord |
+| tungstenite | MIT OR Apache-2.0 | WebSockets: Hermes gateway, Discord gateway, the screenshot browser |
+| rfd | MIT | Native folder picker |
+| windows-sys | MIT OR Apache-2.0 | Windows Credential Manager, memory and disk queries |
+| serde, serde_json, regex, similar, walkdir, sha2, sha1_smol, base64, rand, chrono, url, percent-encoding | MIT and/or Apache-2.0 (sha1_smol: BSD-3-Clause) | Plumbing |
 | three.js r169 (`static/vendor/three`) | MIT | 3D rendering (mind map, room) -- LICENSE kept alongside |
 | GLTFLoader, BufferGeometryUtils (three.js examples) | MIT | Loading VRM/glTF avatars |
 | @pixiv/three-vrm (`static/vendor/three-vrm`) | MIT | VRM avatars -- LICENSE kept alongside |
@@ -32,15 +32,14 @@ Lumi-Nite must be legally distributable in at least New Zealand, the United Stat
 
 | uv (Astral, `bin/uv.exe`) | MIT OR Apache-2.0 | Sets up the optional voice engines with a private Python, so the user's PC needs none |
 
-Build-time only: Inno Setup (its own permissive licence; makes the installer), PyInstaller (GPL-2.0 **with the bootloader exception**, which explicitly allows distributing the
-bundled output under any license) and pytest (MIT). numpy (BSD-3-Clause) is optional in development and is not
-bundled; the mind map uses a pure-Python layout without it.
+Build-time only: the Rust toolchain, Inno Setup (its own permissive licence; makes the installer) and winresource
+(MIT; puts the icon in the exe). A few MPL-2.0 crates appear in `Cargo.lock` (cssparser, selectors, option-ext) but
+are only for Linux builds of wry and are not compiled into the Windows app.
 
-## Installed only when the user asks (Settings -> Components)
+## Installed only when the user asks (Settings -> Voice), into the folder they chose
 
 | Component | License | Note |
 | --- | --- | --- |
-| discord.py | MIT | Discord bot mode |
 | chatterbox-tts (Resemble AI) | MIT (code **and** weights) | Default local voice; runs in its own venv with PyTorch (BSD-3-Clause) |
 | qwen-tts + Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign (Alibaba Qwen) | Apache-2.0 (code **and** weights) | Voice design: turns the user's written description into the one sample Chatterbox clones; its own venv |
 
@@ -61,9 +60,12 @@ from "Project Riko" (github.com/rayenfeng/riko_project):
 | --- | --- |
 | `static/mind_map.js` | `server/static/mind_map.js`, vendored with small marked "Lumi-Nite" edits |
 | `static/room.js` grid shader + visualizer ring | `server/static/app.js` "Environment: floor grid + circular audio-visualizer wall" |
-| `luminite/persona.py` base prompt, thoughts addendum, sheet prompt | `character_config.yaml` persona, `thoughts.py`, `context_store.py` |
-| `luminite/events.py`, `luminite/mindviz.py` | `server/process/mind_events.py`, `mind_viz.py` (event feed, meaning map) |
-| `luminite/hermes.py` protocol | `server/process/hermes_ws_bridge.py`, `static/hermes_tui_gateway_client.js` |
+| `src/persona.rs` base prompt, thoughts addendum, sheet prompt | `character_config.yaml` persona, `thoughts.py`, `context_store.py` |
+| `src/events.rs`, `src/mindviz.rs` | `server/process/mind_events.py`, `mind_viz.py` (event feed, meaning map), ported to Rust |
+| `src/hermes.rs` protocol | `server/process/hermes_ws_bridge.py`, `static/hermes_tui_gateway_client.js` |
+| `static/task_bubbles.js` | `server/static/task_bubbles.js` (progress bubbles), adapted |
+| talking-hand poses and beat timing in `static/avatar_motion.js` | `server/static/motion_layer.js` (TALK_STYLES, beats); the rest of the motion is new |
+| `static/sessions.js` (conversation sidebar) | the layout of Lumi's chat sidebar (`server/static/app.js` loadSidebar); written fresh |
 
 **Nothing comes from Riko.** Checked on 2026-10-30 by comparing every Lumi-Nite source file (vendor libraries
 excluded) with the Riko repository: no shared line of 30+ characters and no shared 6-word run beyond generic library

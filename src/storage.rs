@@ -49,6 +49,12 @@ fn nested(a: &Path, b: &Path) -> bool {
     a != b && (a.starts_with(&b) || b.starts_with(&a))
 }
 
+/// Is `child` strictly inside `parent` (case-insensitive, whole path parts)?
+fn inside(child: &Path, parent: &Path) -> bool {
+    let (c, p) = (PathBuf::from(child.to_string_lossy().to_lowercase()), PathBuf::from(parent.to_string_lossy().to_lowercase()));
+    c != p && c.starts_with(&p)
+}
+
 fn same(a: &Path, b: &Path) -> bool {
     a.to_string_lossy().trim_end_matches(['\\', '/']).eq_ignore_ascii_case(b.to_string_lossy().trim_end_matches(['\\', '/']))
 }
@@ -121,8 +127,9 @@ pub fn set(data: Option<&str>, components: Option<&str>) -> Result<Value, String
         Some(c) => check_folder(c, "voice")?,
         None => old_comp.clone(),
     };
-    if same(&new_data, &new_comp) || nested(&new_data, &new_comp) {
-        return Err("Use two separate folders: one for your companion's data and one for voice (neither inside the other).".into());
+    // voice may live inside the data folder (the old layout did), but not the other way round
+    if same(&new_data, &new_comp) || (nested(&new_data, &new_comp) && !inside(&new_comp, &new_data)) {
+        return Err("Use two separate folders: one for your companion's data and one for voice (the data folder can't be inside the voice folder).".into());
     }
     let comp_changes = !same(&new_comp, &old_comp);
     if comp_changes && voice::busy() {
@@ -133,8 +140,18 @@ pub fn set(data: Option<&str>, components: Option<&str>) -> Result<Value, String
         if nested(&new_data, &old_data) {
             return Err("The new data folder can't be inside the old one (or the other way round).".into());
         }
-        let skip: &[&str] = if same(&old_data, &paths::anchor()) { &["locations.json", "luminite.log", "components"] } else { &[] };
-        move_tree(&old_data, &new_data, skip, &|_| {})?;
+        let mut skip: Vec<String> = vec![];
+        if same(&old_data, &paths::anchor()) {
+            skip.extend(["locations.json".to_string(), "luminite.log".to_string()]);
+        }
+        // a voice folder inside the old data folder stays where it is (it moves only when its own folder changes)
+        if inside(&old_comp, &old_data) {
+            if let Some(first) = old_comp.strip_prefix(&old_data).ok().and_then(|r| r.components().next()) {
+                skip.push(first.as_os_str().to_string_lossy().into_owned());
+            }
+        }
+        let skip: Vec<&str> = skip.iter().map(String::as_str).collect();
+        move_tree(&old_data, &new_data, &skip, &|_| {})?;
     }
     paths::save_locations(&new_data, &if comp_changes { old_comp.clone() } else { new_comp.clone() }).map_err(|e| e.to_string())?;
     if comp_changes {
@@ -186,5 +203,7 @@ mod tests {
         assert!(nested(Path::new(r"C:\a"), Path::new(r"C:\a\b")));
         assert!(!nested(Path::new(r"C:\a"), Path::new(r"C:\ab")));
         assert!(same(Path::new(r"C:\A\"), Path::new(r"c:\a")));
+        assert!(inside(Path::new(r"C:\a\voice"), Path::new(r"c:\A")));
+        assert!(!inside(Path::new(r"C:\a"), Path::new(r"C:\a\voice")));
     }
 }

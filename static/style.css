@@ -281,3 +281,31 @@ pre.log-box { max-height: 220px; overflow: auto; font-size: 11.5px; background: 
 .room-canvas.dragging { cursor: grabbing; }
 .cam-reset { position: absolute; left: 8px; bottom: 8px; opacity: 0; transition: opacity .2s; }
 .room:hover .cam-reset:not([hidden]) { opacity: .85; }
+
+/* ---------------------------------------------------------------- conversations sidebar (sessions.js) */
+.sessions { flex: none; width: 236px; display: flex; flex-direction: column; min-height: 0; background: var(--panel);
+  border-right: 1px solid var(--line); padding: 10px 8px; gap: 6px; transition: margin-left .2s ease, opacity .2s; }
+body.sessions-closed .sessions { margin-left: -236px; opacity: 0; pointer-events: none; }
+@media (prefers-reduced-motion: reduce) { .sessions { transition: none; } }
+.sessions-toggle { padding: 6px 8px; }
+.sessions-toggle svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
+.sessions-toggle[aria-pressed="true"] { color: var(--accent-ink); border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.sess-new { text-align: left; color: var(--accent-ink); font-weight: 600; background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); }
+.sess-bar { display: flex; gap: 6px; }
+.sess-bar button { font-size: 11.5px; padding: 3px 9px; }
+.sess-list { flex: 1; overflow-y: auto; min-height: 0; display: flex; flex-direction: column; gap: 1px; margin: 0 -4px; padding: 0 4px; }
+.sess-group { padding: 10px 6px 4px; font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+.sess-item { display: flex; align-items: center; gap: 6px; padding: 6px 6px 6px 8px; border-radius: 7px; cursor: pointer; border-left: 2px solid transparent; }
+.sess-item:hover, .sess-item:focus-visible { background: color-mix(in srgb, var(--text) 7%, transparent); outline: none; }
+.sess-item.active { background: color-mix(in srgb, var(--accent) 14%, transparent); border-left-color: var(--accent); }
+.sess-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.sess-title { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sess-item.active .sess-title { color: var(--text); font-weight: 600; }
+.sess-meta { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.sess-folder { font-family: var(--mono); font-size: 10.5px; }
+.sess-item.busy .sess-title::after { content: " ●"; color: var(--accent); animation: state-pulse 1.4s ease-in-out infinite; }
+.sess-x { flex: none; border: none; background: none; color: var(--muted); opacity: .45; font-size: 15px; line-height: 1; padding: 2px 6px; border-radius: 5px; }
+.sess-item:hover .sess-x, .sess-x:focus-visible { opacity: 1; }
+.sess-x:hover { background: color-mix(in srgb, var(--danger) 25%, transparent); color: var(--text); }
+.sess-check { flex: none; margin: 0; }
+.sess-rename { width: 100%; font-size: 13px; padding: 2px 4px; }

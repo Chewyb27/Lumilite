@@ -49,3 +49,14 @@ print("task-times", call("/api/task-times", {"key": "tool:write_file", "ms": 120
 print("mem", call("/api/memories", {"text": "Likes Rust"})[1]["text"])
 print("reflect", call("/api/personality/reflect", {})[1])
 print("404", call("/api/nope"))
+# conversations (the sidebar's sessions)
+c = call("/api/conversations")[1]; first = c["active"]
+new = call("/api/conversations", {})[1]["conversation"]["id"]
+assert call("/api/history")[1]["history"] == [], "a new conversation starts empty"
+chat("hello there")
+assert call("/api/conversations")[1]["conversations"][0]["title"] == "hello there"
+call(f"/api/conversations/{first}/activate", {})
+assert len(call("/api/history")[1]["history"]) > 2, "switching back shows the old messages"
+print("rename", call(f"/api/conversations/{new}", {"title": "Greeting"}, method="PATCH")[1]["conversation"]["title"])
+print("delete", call(f"/api/conversations/{new}", method="DELETE")[1])
+print("conversations ok:", [x["title"] for x in call("/api/conversations")[1]["conversations"]])

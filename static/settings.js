@@ -34,8 +34,13 @@ const TABS = [
         and where each part comes from is listed in THIRD_PARTY.md.</p>
       <p class="hint">Your data lives in <code>${esc(st.storage?.data || "")}</code> and voice in <code>${esc(st.storage?.components || "")}</code> (Settings → Storage changes them). Keys live in Windows Credential Manager.</p>
       <p class="hint">A native app: one small Rust process, with the system's WebView2 drawing the window.</p>
-      <div class="row"><button class="again">Run setup again</button><button class="danger clear">Clear the conversation</button></div>`;
+      <div class="row"><button class="again">Run setup again</button><button class="danger clear">Clear the conversation</button><button class="danger uninstall">Uninstall Lumi-Nite…</button></div>
+      <p class="hint">Also in Windows Settings → Apps and in the Start menu. Uninstalling asks before deleting your companion's data and voice files.</p>`;
     el.querySelector(".again").addEventListener("click", () => { close(); openSetup(); });
+    el.querySelector(".uninstall").addEventListener("click", async () => {
+      if (!confirm("Uninstall Lumi-Nite? It closes now and the uninstaller opens; it will ask whether to keep your companion's data.")) return;
+      try { await post("/api/uninstall"); } catch (e) { toast(e.message, 9000); }
+    });
     el.querySelector(".clear").addEventListener("click", async () => {
       if (!confirm("Clear the conversation? Memories, journal and personality stay.")) return;
       await post("/api/history/clear");

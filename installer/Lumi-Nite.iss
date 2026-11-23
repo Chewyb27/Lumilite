@@ -51,6 +51,7 @@ Source: "..\dist\Lumi-Nite\*"; DestDir: "{app}"; Flags: recursesubdirs createall
 
 [Icons]
 Name: "{group}\Lumi-Nite"; Filename: "{app}\Lumi-Nite.exe"
+Name: "{group}\Uninstall Lumi-Nite"; Filename: "{uninstallexe}"
 Name: "{userdesktop}\Lumi-Nite"; Filename: "{app}\Lumi-Nite.exe"; Tasks: desktopicon
 
 [Run]

@@ -307,6 +307,20 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
             sys::reveal(&target);
             ok(json!({"ok": true}))
         }
+        (Post, ["uninstall"]) => {
+            // the installer's own uninstaller, next to the exe; this app closes so its files can be removed
+            let un = paths::app_root().join("unins000.exe");
+            if !un.is_file() {
+                return Err(bad("This copy wasn't installed with the installer, so there's nothing to uninstall: just delete its folder."));
+            }
+            sys::command(&un).spawn().map_err(|e| err(500, e.to_string()))?;
+            std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                voice::shutdown();
+                std::process::exit(0);
+            });
+            ok(json!({"ok": true}))
+        }
         (Get, ["task-times"]) => ok(std::fs::read_to_string(paths::data_dir().join("task_times.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(json!({}))),
         (Post, ["task-times"]) => {
             let b = read_json(req)?;

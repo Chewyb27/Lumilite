@@ -1,0 +1,683 @@
+//! The local API the window talks to.
+//!
+//! Security model (the server can touch the user's files, so it is locked to this one window):
+//!   * binds 127.0.0.1 only, on a random free port
+//!   * every /api call needs X-LumiNite-Token: a random per-launch token handed to the window in the URL fragment
+//!     (which browsers never send anywhere). Other web pages can't read it, and the custom header means a cross-site
+//!     request can't even be sent without a CORS preflight, which this server never approves (no CORS headers).
+//!   * the Host header must be our own loopback address (stops DNS rebinding)
+//!   * secrets go in through /api/keys and never come back out; uploads are size-capped and saved under fixed names
+
+use crate::settings::s;
+use crate::{
+    agent, approvals, discord, events, gitdrv, hermes, keystore, llm, local_models, mind_store, mindviz, paths, persona, settings, shots, storage, sys,
+    tts, uploads, voice,
+};
+use base64::Engine;
+use serde_json::{Value, json};
+use sha2::Digest;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::{LazyLock, Mutex};
+use tiny_http::{Header, Method, Request, Response, StatusCode};
+
+pub static TOKEN: LazyLock<String> = LazyLock::new(|| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sys::random_bytes(32)));
+static PORT: AtomicU16 = AtomicU16::new(0);
+pub static WINDOWED: AtomicBool = AtomicBool::new(false);
+const MAX_AVATAR: usize = 100 * 1024 * 1024;
+const SAMPLE_TEXT: &str = "Hi, it's {name}. I'm really looking forward to working on your code with you. Let's see what we can build together today.";
+
+pub fn port() -> u16 {
+    PORT.load(Ordering::Relaxed)
+}
+
+/// Start serving on a random loopback port, in the background. Returns the port.
+pub fn start() -> std::io::Result<u16> {
+    let server = tiny_http::Server::http("127.0.0.1:0").map_err(|e| std::io::Error::other(e.to_string()))?;
+    let port = server.server_addr().to_ip().map(|a| a.port()).unwrap_or(0);
+    PORT.store(port, Ordering::Relaxed);
+    std::thread::Builder::new()
+        .name("api".into())
+        .spawn(move || {
+            for req in server.incoming_requests() {
+                std::thread::spawn(move || handle(req));
+            }
+        })?;
+    Ok(port)
+}
+
+// ---------------------------------------------------------------- responses
+enum Out {
+    Json(u16, Value),
+    Bytes(u16, Vec<u8>, String),
+    File(PathBuf, String),
+    /// A chat turn: answered as server-sent events by chat_stream.
+    Chat(String, Vec<String>),
+}
+
+fn ok(v: Value) -> Out {
+    Out::Json(200, v)
+}
+fn bad(msg: impl Into<String>) -> Out {
+    Out::Json(400, json!({"detail": msg.into()}))
+}
+fn err(code: u16, msg: impl Into<String>) -> Out {
+    Out::Json(code, json!({"detail": msg.into()}))
+}
+
+static IMPORTMAP_HASH: LazyLock<String> = LazyLock::new(|| {
+    let html = std::fs::read_to_string(paths::static_dir().join("index.html")).unwrap_or_default();
+    let re = regex::Regex::new(r#"(?s)<script type="importmap">(.*?)</script>"#).unwrap();
+    re.captures(&html)
+        .map(|c| format!("'sha256-{}'", base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(c[1].as_bytes()))))
+        .unwrap_or_default()
+});
+
+fn security_headers(path: &str) -> Vec<(String, String)> {
+    // Only the head-tracking worker may compile WebAssembly; a worker has its own CSP, so the page stays without it.
+    let wasm = if path == "/headtrack_worker.js" { " 'wasm-unsafe-eval'" } else { "" };
+    vec![
+        ("X-Content-Type-Options".into(), "nosniff".into()),
+        ("Referrer-Policy".into(), "no-referrer".into()),
+        ("Cache-Control".into(), "no-store".into()),
+        (
+            "Content-Security-Policy".into(),
+            format!(
+                "default-src 'self'; script-src 'self'{wasm} {}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' blob:; worker-src 'self' blob:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",
+                *IMPORTMAP_HASH
+            ),
+        ),
+    ]
+}
+
+fn header(k: &str, v: &str) -> Header {
+    Header::from_bytes(k.as_bytes(), v.as_bytes()).unwrap()
+}
+
+fn mime_for(p: &Path) -> &'static str {
+    match p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase().as_str() {
+        "html" => "text/html; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "json" => "application/json",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "ico" => "image/x-icon",
+        "wasm" => "application/wasm",
+        "md" | "txt" => "text/plain; charset=utf-8",
+        "wav" => "audio/wav",
+        _ => "application/octet-stream",
+    }
+}
+
+fn respond(req: Request, path: &str, out: Out) {
+    let mut headers: Vec<Header> = security_headers(path).iter().map(|(k, v)| header(k, v)).collect();
+    let _ = match out {
+        Out::Json(code, v) => {
+            headers.push(header("Content-Type", "application/json"));
+            let mut r = Response::from_data(serde_json::to_vec(&v).unwrap()).with_status_code(StatusCode(code));
+            for h in headers {
+                r.add_header(h);
+            }
+            req.respond(r)
+        }
+        Out::Bytes(code, data, mime) => {
+            headers.push(header("Content-Type", &mime));
+            let mut r = Response::from_data(data).with_status_code(StatusCode(code));
+            for h in headers {
+                r.add_header(h);
+            }
+            req.respond(r)
+        }
+        Out::File(p, mime) => match std::fs::File::open(&p) {
+            Ok(f) => {
+                headers.push(header("Content-Type", &mime));
+                let mut r = Response::from_file(f);
+                for h in headers {
+                    r.add_header(h);
+                }
+                req.respond(r)
+            }
+            Err(_) => {
+                let mut r = Response::from_string("{\"detail\":\"not found\"}").with_status_code(404);
+                r.add_header(header("Content-Type", "application/json"));
+                req.respond(r)
+            }
+        },
+        Out::Chat(text, ids) => {
+            chat_stream(req, text, ids);
+            Ok(())
+        }
+    };
+}
+
+// ---------------------------------------------------------------- requests
+fn read_body(req: &mut Request, cap: usize) -> Result<Vec<u8>, Out> {
+    let mut data = Vec::new();
+    let mut buf = [0u8; 64 * 1024];
+    let r = req.as_reader();
+    loop {
+        match r.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                data.extend_from_slice(&buf[..n]);
+                if data.len() > cap {
+                    return Err(err(413, format!("file is larger than {} MB", cap / (1024 * 1024))));
+                }
+            }
+            Err(e) => return Err(bad(format!("couldn't read the request ({e})"))),
+        }
+    }
+    Ok(data)
+}
+
+fn read_json(req: &mut Request) -> Result<Value, Out> {
+    let body = read_body(req, 25 * 1024 * 1024)?;
+    if body.is_empty() {
+        return Ok(json!({}));
+    }
+    match serde_json::from_slice::<Value>(&body) {
+        Ok(v) if v.is_object() => Ok(v),
+        Ok(_) => Err(bad("expected a JSON object")),
+        Err(_) => Err(bad("expected JSON")),
+    }
+}
+
+fn query(url: &str) -> std::collections::HashMap<String, String> {
+    url.split_once('?')
+        .map(|(_, q)| {
+            q.split('&')
+                .filter_map(|kv| {
+                    let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
+                    let dec = |s: &str| percent_encoding::percent_decode_str(&s.replace('+', " ")).decode_utf8_lossy().into_owned();
+                    Some((dec(k), dec(v)))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn handle(mut req: Request) {
+    let url = req.url().to_string();
+    let path = url.split('?').next().unwrap_or("/").to_string();
+    let host = req.headers().iter().find(|h| h.field.equiv("Host")).map(|h| h.value.as_str().to_string()).unwrap_or_default();
+    let p = port();
+    if host != format!("127.0.0.1:{p}") && host != format!("localhost:{p}") {
+        return respond(req, &path, err(403, "wrong host"));
+    }
+    if path.starts_with("/api/") {
+        let given = req.headers().iter().find(|h| h.field.equiv("X-LumiNite-Token")).map(|h| h.value.as_str().to_string()).unwrap_or_default();
+        if !constant_eq(given.as_bytes(), TOKEN.as_bytes()) {
+            return respond(req, &path, err(401, "not this window"));
+        }
+        let method = req.method().clone();
+        let q = query(&url);
+        let parts: Vec<String> = path.trim_start_matches("/api/").split('/').map(|s| percent_encoding::percent_decode_str(s).decode_utf8_lossy().into_owned()).collect();
+        let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
+        let out = match route(&mut req, &method, &parts, &q) {
+            Ok(o) => o,
+            Err(o) => o,
+        };
+        return respond(req, &path, out);
+    }
+    if req.method() != &Method::Get && req.method() != &Method::Head {
+        return respond(req, &path, err(405, "method not allowed"));
+    }
+    // static files
+    let rel = if path == "/" { "index.html".to_string() } else { percent_encoding::percent_decode_str(path.trim_start_matches('/')).decode_utf8_lossy().into_owned() };
+    if rel.split(['/', '\\']).any(|seg| seg == ".." || seg.contains(':')) {
+        return respond(req, &path, err(404, "not found"));
+    }
+    let file = paths::static_dir().join(&rel);
+    let mime = mime_for(&file).to_string();
+    respond(req, &path, Out::File(file, mime));
+}
+
+fn constant_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collections::HashMap<String, String>) -> Result<Out, Out> {
+    use Method::*;
+    Ok(match (method, parts) {
+        // ------------------------------------------------ state & settings
+        (Get, ["state"]) => ok(state()),
+        (Post, ["settings"]) => {
+            let b = read_json(req)?;
+            match settings::update(&b) {
+                Ok(st) => ok(json!({"settings": st})),
+                Err(e) => bad(e),
+            }
+        }
+        (Post, ["setup", "stage"]) => {
+            let b = read_json(req)?;
+            let stage = b["stage"].as_str().unwrap_or("");
+            if stage == "storage" && !paths::locations_chosen() {
+                let _ = paths::save_locations(&paths::data_dir(), &paths::components_dir());
+            }
+            let st = settings::mark_stage(stage).map_err(bad)?;
+            if stage == "personality" && persona::load_sheet().is_empty() && !s(&st, &["personality_seed"]).is_empty() {
+                persona::save_sheet(s(&st, &["personality_seed"]), false);
+            }
+            ok(json!({"settings": st, "setup_complete": settings::setup_complete(&st)}))
+        }
+        (Post, ["keys"]) => {
+            let b = read_json(req)?;
+            let name = b["name"].as_str().unwrap_or("");
+            if !keystore::NAMES.contains(&name) {
+                return Err(bad("unknown key name"));
+            }
+            keystore::set_secret(name, b["value"].as_str().unwrap_or("")).map_err(|e| err(500, e))?;
+            if name == "openai_compat" {
+                let host = llm::host_of(s(&settings::load(), &["provider", "base_url"]));
+                let _ = settings::update(&json!({"openai_key_host": host}));
+            }
+            ok(json!({"keys": keystore::status()}))
+        }
+        (Post, ["provider", "test"]) => ok(provider_test()),
+        // ------------------------------------------------ storage (where things go)
+        (Get, ["storage"]) => ok(storage::status(q.get("measure").is_some_and(|v| v == "true"))),
+        (Post, ["storage"]) => {
+            let b = read_json(req)?;
+            ok(storage::set(b["data"].as_str(), b["components"].as_str()).map_err(bad)?)
+        }
+        (Post, ["storage", "confirm"]) => {
+            let b = read_json(req)?;
+            ok(storage::confirm(b["data"].as_str().unwrap_or(""), b["components"].as_str().unwrap_or("")).map_err(bad)?)
+        }
+        (Post, ["pick-folder"]) => {
+            let b = read_json(req)?;
+            let mut d = rfd::FileDialog::new().set_title(b["title"].as_str().unwrap_or("Choose a folder"));
+            if let Some(start) = b["start"].as_str().filter(|s| Path::new(s).is_dir()) {
+                d = d.set_directory(start);
+            }
+            ok(json!({"path": d.pick_folder().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()}))
+        }
+        (Post, ["reveal"]) => {
+            let b = read_json(req)?;
+            let target = match b["what"].as_str() {
+                Some("data") => paths::data_dir(),
+                Some("components") => paths::components_dir(),
+                Some("logs") => voice::root(),
+                _ => return Err(bad("data, components or logs")),
+            };
+            sys::reveal(&target);
+            ok(json!({"ok": true}))
+        }
+        (Get, ["task-times"]) => ok(std::fs::read_to_string(paths::data_dir().join("task_times.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(json!({}))),
+        (Post, ["task-times"]) => {
+            let b = read_json(req)?;
+            let (key, ms) = (b["key"].as_str().unwrap_or(""), b["ms"].as_f64().unwrap_or(-1.0));
+            if key.is_empty() || key.len() > 120 || !(0.0..=86_400_000.0).contains(&ms) {
+                return Err(bad("key and ms"));
+            }
+            let f = paths::data_dir().join("task_times.json");
+            static LOCK: Mutex<()> = Mutex::new(());
+            let _g = LOCK.lock().unwrap();
+            let mut all: Value = std::fs::read_to_string(&f).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(json!({}));
+            let mut list = all[key].as_array().cloned().unwrap_or_default();
+            list.push(json!(ms.round()));
+            let n = list.len();
+            all[key] = json!(list[n.saturating_sub(15)..]);
+            let _ = paths::write_atomic(&f, &all.to_string());
+            ok(json!({"ok": true}))
+        }
+        // ------------------------------------------------ local models
+        (Get, ["local", "scan"]) => ok(local_models::scan()),
+        (Post, ["local", "ollama", "start"]) => ok(local_models::start_ollama()),
+        (Post, ["local", "ollama", "pull"]) => {
+            let b = read_json(req)?;
+            if b["cancel"].as_bool().unwrap_or(false) {
+                ok(local_models::cancel_pull())
+            } else {
+                ok(local_models::pull(b["model"].as_str().unwrap_or("")).map_err(bad)?)
+            }
+        }
+        (Get, ["local", "ollama", "pull"]) => ok(local_models::pull_status()),
+        // ------------------------------------------------ workspace & git
+        (Post, ["workspace"]) => {
+            let b = read_json(req)?;
+            let raw = b["path"].as_str().unwrap_or("").trim().trim_matches('"').to_string();
+            if !raw.is_empty() && !Path::new(&raw).is_dir() {
+                return Err(bad("That folder doesn't exist."));
+            }
+            let path = if raw.is_empty() { String::new() } else { std::fs::canonicalize(&raw).map(|p| p.to_string_lossy().trim_start_matches(r"\\?\").to_string()).unwrap_or(raw) };
+            let st = settings::load();
+            let mut recent: Vec<String> = vec![];
+            for p in std::iter::once(path.clone()).chain(st["recent_workspaces"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from))) {
+                if !p.is_empty() && !recent.contains(&p) && recent.len() < 8 {
+                    recent.push(p);
+                }
+            }
+            settings::update(&json!({"workspace": path, "recent_workspaces": recent})).map_err(bad)?;
+            ok(state())
+        }
+        (Get, ["git", "status"]) => {
+            let ws = s(&settings::load(), &["workspace"]).to_string();
+            if !gitdrv::is_repo(&ws) {
+                ok(json!({"repo": false}))
+            } else {
+                match (gitdrv::status(&ws), gitdrv::log(&ws, 8)) {
+                    (Ok(st), Ok(lg)) => ok(json!({"repo": true, "status": st, "log": lg})),
+                    (Err(e), _) | (_, Err(e)) => ok(json!({"repo": true, "error": e.chars().take(300).collect::<String>()})),
+                }
+            }
+        }
+        // ------------------------------------------------ chat
+        (Post, ["chat"]) => {
+            let b = read_json(req)?;
+            let mut text = b["text"].as_str().unwrap_or("").trim().to_string();
+            let ids: Vec<String> = match &b["attachments"] {
+                Value::Null => vec![],
+                Value::Array(a) if a.len() <= uploads::MAX_FILES => a.iter().filter_map(|x| x.as_str().map(String::from)).collect(),
+                _ => return Err(bad(format!("You can attach up to {} files.", uploads::MAX_FILES))),
+            };
+            if ids.iter().any(|i| uploads::path_for(i).is_none()) {
+                return Err(bad("unknown attachment"));
+            }
+            if text.is_empty() && !ids.is_empty() {
+                text = if ids.len() == 1 { "Have a look at this.".into() } else { "Have a look at these.".into() };
+            }
+            if text.is_empty() {
+                return Err(bad("say something"));
+            }
+            if text.chars().count() > 20000 {
+                return Err(bad("that message is too long"));
+            }
+            Out::Chat(text, ids)
+        }
+        (Post, ["chat", "stop"]) => {
+            agent::cancel();
+            ok(json!({"ok": true}))
+        }
+        (Get, ["history"]) => {
+            let h = mind_store::history();
+            ok(json!({"history": h[h.len().saturating_sub(200)..]}))
+        }
+        (Post, ["history", "clear"]) => {
+            mind_store::clear_history();
+            ok(json!({"ok": true}))
+        }
+        // ------------------------------------------------ approvals
+        (Get, ["approvals"]) => ok(json!({"pending": approvals::MANAGER.pending()})),
+        (Post, ["approvals", "always", "remove"]) => {
+            let b = read_json(req)?;
+            let key = b["key"].as_str().unwrap_or("");
+            let st = settings::load();
+            let keep: Vec<Value> = st["always_allow"].as_array().into_iter().flatten().filter(|k| k.as_str() != Some(key)).cloned().collect();
+            ok(json!({"settings": settings::update(&json!({"always_allow": keep})).map_err(bad)?}))
+        }
+        (Post, ["approvals", rid]) => {
+            let b = read_json(req)?;
+            ok(json!({"ok": approvals::MANAGER.answer(rid, b["choice"].as_str().unwrap_or("")).map_err(bad)?}))
+        }
+        // ------------------------------------------------ the mind map
+        (Get, ["mind", "nodes"]) => ok(mindviz::nodes()),
+        (Get, ["mind", "graph"]) => ok(mindviz::graph()),
+        (Get, ["mind", "events"]) => ok(events::since(q.get("since").and_then(|v| v.parse().ok()).unwrap_or(0), 200)),
+        (Get, ["mind", "all"]) => {
+            let th = mind_store::thoughts();
+            ok(json!({"memories": mind_store::memories(true), "knowledge": mind_store::knowledge(true), "journal": mind_store::journal(),
+                      "thoughts": th[th.len().saturating_sub(100)..], "personality": persona::load_sheet(), "seed": s(&settings::load(), &["personality_seed"])}))
+        }
+        (Post, ["memories"]) => {
+            let b = read_json(req)?;
+            ok(mind_store::add_memory(b["text"].as_str().unwrap_or(""), b["pinned"].as_bool().unwrap_or(false), b["secret"].as_bool().unwrap_or(false), "user").map_err(bad)?)
+        }
+        (Patch, ["memories", id]) => {
+            let b = read_json(req)?;
+            mind_store::update_memory(id, &b).map(ok).ok_or_else(|| err(404, "no such memory"))?
+        }
+        (Delete, ["memories", id]) => {
+            if !mind_store::delete_memory(id) {
+                return Err(err(404, "no such memory"));
+            }
+            ok(json!({"ok": true}))
+        }
+        (Post, ["knowledge"]) => {
+            let b = read_json(req)?;
+            ok(mind_store::add_knowledge(b["title"].as_str().unwrap_or(""), b["content"].as_str().unwrap_or(""), b["category"].as_str().unwrap_or(""), b["secret"].as_bool().unwrap_or(false), "user")
+                .map_err(bad)?)
+        }
+        (Patch, ["knowledge", id]) => {
+            let b = read_json(req)?;
+            mind_store::update_knowledge(id, &b).map(ok).ok_or_else(|| err(404, "no such note"))?
+        }
+        (Delete, ["knowledge", id]) => {
+            if !mind_store::delete_knowledge(id) {
+                return Err(err(404, "no such note"));
+            }
+            ok(json!({"ok": true}))
+        }
+        (Delete, ["journal", date]) => {
+            mind_store::delete_journal(date);
+            ok(json!({"ok": true}))
+        }
+        (Post, ["thoughts", "clear"]) => {
+            mind_store::clear_thoughts();
+            ok(json!({"ok": true}))
+        }
+        (Put, ["personality"]) => {
+            let b = read_json(req)?;
+            persona::save_sheet(b["text"].as_str().unwrap_or(""), true);
+            ok(json!({"personality": persona::load_sheet()}))
+        }
+        (Post, ["personality", "undo"]) => ok(json!({"personality": persona::undo_sheet().map_err(bad)?})),
+        (Post, ["personality", "reset"]) => ok(json!({"personality": persona::reset_sheet(s(&settings::load(), &["personality_seed"]))})),
+        (Post, ["personality", "reflect"]) => ok(json!({"result": agent::reflect_now(), "personality": persona::load_sheet()})),
+        (Post, ["personality", "preview"]) => {
+            let b = read_json(req)?;
+            let mut st = settings::load();
+            st["personality_seed"] = json!(b["seed"].as_str().unwrap_or("").chars().take(1200).collect::<String>());
+            let seed = s(&st, &["personality_seed"]).to_string();
+            let mut system = format!("{}\n\n{}", persona::base_prompt(&st), persona::identity(&st, false));
+            if !seed.is_empty() {
+                system.push_str(&format!("\n\nYour personality (stay consistent with it):\n{seed}"));
+            }
+            let msgs = vec![json!({"role": "system", "content": system}), json!({"role": "user", "content": "Hi! Introduce yourself in two or three sentences."})];
+            let never = AtomicBool::new(false);
+            match llm::from_settings(&st).stream_max(&msgs, None, &mut |_| {}, &never, 300) {
+                Ok(o) => ok(json!({"text": persona::extract_thought(&o.content).0.trim()})),
+                Err(e) => ok(json!({"error": e.message})),
+            }
+        }
+        // ------------------------------------------------ avatar
+        (Post, ["avatar"]) => {
+            let name = q.get("name").cloned().unwrap_or_else(|| "avatar.vrm".into());
+            if !name.to_lowercase().ends_with(".vrm") {
+                return Err(bad("expected a .vrm file"));
+            }
+            let data = read_body(req, MAX_AVATAR)?;
+            if !data.starts_with(b"glTF") {
+                return Err(bad("that doesn't look like a VRM (glTF binary) file"));
+            }
+            paths::write_atomic_bytes(&paths::sub("avatars").join("avatar.vrm"), &data).map_err(|e| err(500, e.to_string()))?;
+            settings::update(&json!({"avatar": {"file": "avatar.vrm", "enabled": true}})).map_err(bad)?;
+            ok(json!({"ok": true}))
+        }
+        (Get, ["avatar"]) => {
+            let p = paths::sub("avatars").join("avatar.vrm");
+            if !p.is_file() {
+                return Err(err(404, "no avatar"));
+            }
+            Out::File(p, "model/gltf-binary".into())
+        }
+        (Delete, ["avatar"]) => {
+            let _ = std::fs::remove_file(paths::sub("avatars").join("avatar.vrm"));
+            settings::update(&json!({"avatar": {"file": "", "enabled": false}})).map_err(bad)?;
+            ok(json!({"ok": true}))
+        }
+        // ------------------------------------------------ attachments & screenshots
+        (Post, ["uploads"]) => {
+            let data = read_body(req, uploads::MAX_IMAGE_BYTES)?;
+            let r = uploads::save(&data, q.get("name").map(String::as_str).unwrap_or("file"), q.get("type").map(String::as_str).unwrap_or("")).map_err(|e| err(415, e))?;
+            ok(r)
+        }
+        (Get, ["uploads", id]) => {
+            let info = uploads::describe(id).ok_or_else(|| err(404, "no such file"))?;
+            Out::File(uploads::path_for(id).unwrap(), info["type"].as_str().unwrap_or("text/plain").into())
+        }
+        (Get, ["shots", id]) => Out::File(shots::path_for(id).ok_or_else(|| err(404, "no such screenshot"))?, "image/jpeg".into()),
+        // ------------------------------------------------ voice
+        (Post, ["voice", "design"]) => {
+            let b = read_json(req)?;
+            let prompt = b["prompt"].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
+            let n = prompt.chars().count();
+            if !(8..=600).contains(&n) {
+                return Err(bad("Describe the voice in a sentence or two (8-600 characters)."));
+            }
+            let st = settings::update(&json!({"voice": {"design_prompt": prompt}})).map_err(bad)?;
+            voice::design_voice(&prompt, &SAMPLE_TEXT.replace("{name}", &settings::display_name(&st)), &candidate()).map_err(bad)?;
+            ok(json!({"design": voice::design_status()}))
+        }
+        (Get, ["voice", "design"]) => ok(json!({"design": voice::design_status(), "candidate": candidate().is_file(), "reference": tts::reference_path(&settings::load()).is_some()})),
+        (Get, ["voice", "setup"]) => {
+            let mut out = voice::status();
+            if q.get("hardware").is_some_and(|v| v == "true") {
+                out["hardware"] = voice::hardware();
+            }
+            ok(out)
+        }
+        (Post, ["voice", "setup", action]) => {
+            match *action {
+                "start" => voice::start_setup().map_err(bad)?,
+                "pause" => voice::pause_setup(),
+                "repair" => voice::repair().map_err(bad)?,
+                "remove" => {
+                    voice::remove();
+                    let _ = settings::update(&json!({"voice": {"engine": "none", "reference": ""}}));
+                }
+                _ => return Err(bad("start, pause, repair or remove")),
+            }
+            ok(voice::status())
+        }
+        (Get, ["voice", "candidate"]) => {
+            if !candidate().is_file() {
+                return Err(err(404, "no designed voice yet"));
+            }
+            Out::File(candidate(), "audio/wav".into())
+        }
+        (Post, ["voice", "keep"]) => {
+            if !candidate().is_file() {
+                return Err(bad("Design a voice first."));
+            }
+            std::fs::rename(candidate(), paths::sub("voices").join("reference.wav")).map_err(|e| err(500, e.to_string()))?;
+            ok(json!({"settings": settings::update(&json!({"voice": {"reference": "reference.wav"}})).map_err(bad)?}))
+        }
+        (Post, ["tts"]) => {
+            let b = read_json(req)?;
+            match tts::synthesize(b["text"].as_str().unwrap_or(""), &settings::load()) {
+                Ok((audio, mime)) => Out::Bytes(200, audio, mime.into()),
+                Err(e) => Out::Json(409, json!({"error": e})),
+            }
+        }
+        // ------------------------------------------------ components, discord, hermes
+        (Get, ["components"]) => ok(json!({"tool": voice::uv_path().is_some(), "discord": {"installed": true, "built_in": true}})),
+        (Get, ["discord"]) => ok(discord::status()),
+        (Post, ["discord", action]) => match *action {
+            "start" => ok(discord::start().map_err(bad)?),
+            "stop" => ok(discord::stop()),
+            _ => return Err(bad("start or stop")),
+        },
+        (Post, ["hermes", "check"]) => ok(hermes::check(&settings::load())),
+        _ => err(404, "no such endpoint"),
+    })
+}
+
+fn candidate() -> PathBuf {
+    paths::sub("voices").join("candidate.wav")
+}
+
+pub fn state() -> Value {
+    let st = settings::load();
+    let ws = s(&st, &["workspace"]).to_string();
+    let exists = !ws.is_empty() && Path::new(&ws).is_dir();
+    let is_repo = exists && gitdrv::is_repo(&ws);
+    json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "settings": st,
+        "keys": keystore::status(),
+        "setup_complete": settings::setup_complete(&st),
+        "stages": settings::STAGES,
+        "workspace": {"path": ws, "exists": exists, "git": is_repo, "branch": if is_repo { gitdrv::current_branch(&ws) } else { String::new() }},
+        "git_installed": gitdrv::available(),
+        "storage": {"chosen": paths::locations_chosen(), "data": paths::data_dir(), "components": paths::components_dir()},
+        "windowed": WINDOWED.load(Ordering::Relaxed),
+        "native": true,
+    })
+}
+
+/// Can the brain be reached? For a model on this PC the test goes all the way: the model has to be there and answer
+/// one short message, so "Working" means a reply will really come.
+fn provider_test() -> Value {
+    let st = settings::load();
+    let kind = s(&st, &["provider", "kind"]).to_string();
+    let client = llm::from_settings(&st);
+    let models = match client.models() {
+        Ok(m) => m,
+        Err(e) => return json!({"ok": false, "error": e.message.chars().take(300).collect::<String>()}),
+    };
+    let out = json!({"ok": true, "models": models.iter().take(500).collect::<Vec<_>>()});
+    if !local_models::is_local(&kind) {
+        return out;
+    }
+    let model = s(&st, &["provider", "model"]).to_string();
+    if model.is_empty() {
+        return json!({"ok": false, "error": "Connected, but no model is chosen yet. Pick one above."});
+    }
+    if kind != "llamacpp" && !models.is_empty() && !models.contains(&model) && !models.contains(&format!("{model}:latest")) {
+        let hint = if kind == "ollama" { "Download it above, or pick one that is." } else { "Load it in LM Studio, or pick one that is." };
+        return json!({"ok": false, "error": format!("Connected, but {model} isn't there. {hint}")});
+    }
+    let t0 = std::time::Instant::now();
+    match client.complete("Reply with the single word: ready", 200, 0.0) {
+        Ok(said) => {
+            let said: String = said.trim().chars().take(80).collect();
+            let mut o = out;
+            o["said"] = json!(if said.is_empty() { "(an empty reply)".to_string() } else { said });
+            o["model"] = json!(model);
+            o["seconds"] = json!((t0.elapsed().as_secs_f64() * 10.0).round() / 10.0);
+            o
+        }
+        Err(e) => json!({"ok": false, "error": e.message.chars().take(300).collect::<String>()}),
+    }
+}
+
+// ---------------------------------------------------------------- the chat stream (server-sent events)
+/// Answer a chat request with a stream: each event is written as its own HTTP chunk and flushed at once.
+pub fn chat_stream(req: Request, text: String, ids: Vec<String>) {
+    let mut w = req.into_writer();
+    let mut head = String::from("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n");
+    for (k, v) in security_headers("/api/chat") {
+        head.push_str(&format!("{k}: {v}\r\n"));
+    }
+    head.push_str("\r\n");
+    if w.write_all(head.as_bytes()).and_then(|_| w.flush()).is_err() {
+        return;
+    }
+    let (tx, rx) = std::sync::mpsc::channel::<Value>();
+    let emit: agent::Emit = std::sync::Arc::new(move |ev: Value| {
+        let _ = tx.send(ev);
+    });
+    std::thread::spawn(move || {
+        if let Err(busy) = agent::run_turn(&text, emit.clone(), &ids) {
+            emit(json!({"type": "error", "message": busy}));
+        }
+    });
+    let mut alive = true;
+    for ev in rx {
+        if !alive {
+            continue; // the window went away: let the turn finish quietly
+        }
+        let data = format!("data: {ev}\n\n");
+        let chunk = format!("{:x}\r\n{data}\r\n", data.len());
+        if w.write_all(chunk.as_bytes()).and_then(|_| w.flush()).is_err() {
+            alive = false;
+        }
+    }
+    if alive {
+        let _ = w.write_all(b"0\r\n\r\n").and_then(|_| w.flush());
+    }
+}

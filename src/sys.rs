@@ -1,0 +1,233 @@
+//! Small things the rest of the app needs from the operating system: processes with timeouts, the graphics card,
+//! memory, disk space, random ids, the time, and a message box for when there is no window to say something in.
+
+use std::io::Read;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+
+/// A command that never flashes a console window.
+pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    #[allow(unused_mut)]
+    let mut c = Command::new(program);
+    #[cfg(windows)]
+    c.creation_flags(CREATE_NO_WINDOW);
+    c
+}
+
+pub struct Output {
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    pub timed_out: bool,
+}
+
+/// Run to completion (or until `timeout`), capturing stdout and stderr as text. stdin is closed.
+pub fn run_capture(mut cmd: Command, timeout: Duration) -> std::io::Result<Output> {
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn()?;
+    let mut so = child.stdout.take().unwrap();
+    let mut se = child.stderr.take().unwrap();
+    let t1 = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = so.read_to_end(&mut b);
+        b
+    });
+    let t2 = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = se.read_to_end(&mut b);
+        b
+    });
+    let start = Instant::now();
+    let mut timed_out = false;
+    let code = loop {
+        if let Some(st) = child.try_wait()? {
+            break st.code();
+        }
+        if start.elapsed() > timeout {
+            timed_out = true;
+            kill_tree(&mut child);
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    let stdout = String::from_utf8_lossy(&t1.join().unwrap_or_default()).into_owned();
+    let stderr = String::from_utf8_lossy(&t2.join().unwrap_or_default()).into_owned();
+    Ok(Output { code, stdout, stderr, timed_out })
+}
+
+/// End a process and everything it started.
+pub fn kill_tree(child: &mut Child) {
+    if let Ok(Some(_)) = child.try_wait() {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        let ok = command("taskkill")
+            .args(["/T", "/F", "/PID", &child.id().to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if ok {
+            return;
+        }
+    }
+    let _ = child.kill();
+}
+
+pub fn which(name: &str) -> Option<std::path::PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    let exts: Vec<String> = if cfg!(windows) {
+        std::env::var("PATHEXT").unwrap_or(".EXE;.CMD;.BAT".into()).split(';').map(|s| s.to_lowercase()).collect()
+    } else {
+        vec![String::new()]
+    };
+    for dir in std::env::split_paths(&path) {
+        let base = dir.join(name);
+        if base.is_file() && !cfg!(windows) {
+            return Some(base);
+        }
+        for e in &exts {
+            let p = dir.join(format!("{name}{e}"));
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+// ---------------------------------------------------------------- ids, time
+
+pub fn random_bytes(n: usize) -> Vec<u8> {
+    let mut v = vec![0u8; n];
+    rand::fill(&mut v[..]);
+    v
+}
+
+pub fn hex_id(chars: usize) -> String {
+    random_bytes(chars.div_ceil(2)).iter().map(|b| format!("{b:02x}")).collect::<String>()[..chars].to_string()
+}
+
+pub fn now() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
+
+pub fn round3(x: f64) -> f64 {
+    (x * 1000.0).round() / 1000.0
+}
+
+// ---------------------------------------------------------------- hardware
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct Gpu {
+    pub name: String,
+    pub total_mb: u64,
+    pub free_mb: u64,
+}
+
+pub fn parse_gpus(text: &str) -> Vec<Gpu> {
+    text.lines()
+        .filter_map(|line| {
+            let p: Vec<&str> = line.split(',').map(str::trim).collect();
+            if p.len() < 3 {
+                return None;
+            }
+            Some(Gpu { name: p[0].to_string(), total_mb: p[1].parse::<f64>().ok()? as u64, free_mb: p[2].parse::<f64>().ok()? as u64 })
+        })
+        .collect()
+}
+
+/// NVIDIA cards (all nvidia-smi can see); empty when there is none or no driver.
+pub fn gpus() -> Vec<Gpu> {
+    let exe = which("nvidia-smi").or_else(|| {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        let p = Path::new(&root).join("System32").join("nvidia-smi.exe");
+        p.is_file().then_some(p)
+    });
+    let Some(exe) = exe else { return vec![] };
+    let mut c = command(exe);
+    c.args(["--query-gpu=name,memory.total,memory.free", "--format=csv,noheader,nounits"]);
+    match run_capture(c, Duration::from_secs(15)) {
+        Ok(o) if o.code == Some(0) => parse_gpus(&o.stdout),
+        _ => vec![],
+    }
+}
+
+pub fn ram_gb() -> f64 {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        let mut ms: MEMORYSTATUSEX = std::mem::zeroed();
+        ms.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+        if GlobalMemoryStatusEx(&mut ms) != 0 {
+            return ms.ullTotalPhys as f64 / (1u64 << 30) as f64;
+        }
+    }
+    0.0
+}
+
+pub fn disk_free(p: &Path) -> u64 {
+    #[cfg(windows)]
+    unsafe {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+        let wide: Vec<u16> = p.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut free: u64 = 0;
+        if GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) != 0 {
+            return free;
+        }
+    }
+    let _ = p;
+    0
+}
+
+// ---------------------------------------------------------------- talking to the user without a window
+
+pub fn message_box(text: &str) {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW};
+        let t: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+        let c: Vec<u16> = "Lumi-Nite".encode_utf16().chain(Some(0)).collect();
+        MessageBoxW(std::ptr::null_mut(), t.as_ptr(), c.as_ptr(), MB_ICONERROR);
+    }
+    #[cfg(not(windows))]
+    eprintln!("{text}");
+}
+
+/// Open an http(s) link in the user's own browser (never in the app's window, which holds the API token).
+pub fn open_url(url: &str) {
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return;
+    }
+    #[cfg(windows)]
+    let _ = command("rundll32").args(["url.dll,FileProtocolHandler", url]).spawn();
+    #[cfg(not(windows))]
+    let _ = Command::new("xdg-open").arg(url).spawn();
+}
+
+/// Show a folder in Explorer.
+pub fn reveal(path: &Path) {
+    #[cfg(windows)]
+    let _ = Command::new("explorer").arg(path).spawn();
+    #[cfg(not(windows))]
+    let _ = Command::new("xdg-open").arg(path).spawn();
+}
+
+pub fn log(line: &str) {
+    use std::io::Write;
+    let p = crate::paths::data_dir().join("luminite.log");
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+        let _ = writeln!(f, "{} {}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"), line);
+    }
+}

@@ -1,0 +1,148 @@
+//! Lumi-Nite: a small, distributable coding companion with a personality of its own.
+//!
+//! One native process: the local API (a few threads, no runtime) and a WebView2 window showing the UI.
+//!
+//!     Lumi-Nite.exe            the app
+//!     Lumi-Nite.exe --serve    API + UI only, URL printed (development in a normal browser)
+//!     Lumi-Nite.exe --debug    allow the window's developer tools
+
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod agent;
+mod approvals;
+mod discord;
+mod events;
+mod gitdrv;
+mod guard;
+mod hermes;
+mod keystore;
+mod llm;
+mod local_models;
+mod mind_store;
+mod mindviz;
+mod model_fetch;
+mod net;
+mod paths;
+mod persona;
+mod server;
+mod settings;
+mod shots;
+mod storage;
+mod sys;
+mod tools;
+mod tts;
+mod uploads;
+mod vision;
+mod voice;
+
+use std::sync::atomic::Ordering;
+
+fn attach_console() {
+    #[cfg(windows)]
+    unsafe {
+        windows_sys::Win32::System::Console::AttachConsole(windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS);
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let serve = args.iter().any(|a| a == "--serve");
+    let debug = args.iter().any(|a| a == "--debug");
+    std::panic::set_hook(Box::new(|info| sys::log(&format!("panic: {info}"))));
+
+    let port = match server::start() {
+        Ok(p) => p,
+        Err(e) => {
+            sys::message_box(&format!("Lumi-Nite couldn't start its local server ({e})."));
+            return;
+        }
+    };
+    let url = format!("http://127.0.0.1:{port}/#t={}", *server::TOKEN);
+    let st = settings::load();
+    if settings::b(&st, &["discord", "autostart"], false) {
+        let _ = discord::start();
+    }
+    if settings::s(&st, &["voice", "engine"]) == "chatterbox" {
+        voice::warm_up(); // the speech engine loads in the background, so the first reply isn't kept waiting
+    }
+
+    if serve {
+        attach_console();
+        let line = format!("Lumi-Nite is at {url}  (this link carries the window's token -- keep it to yourself)");
+        println!("{line}");
+        sys::log(&line);
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(3600));
+        }
+    }
+
+    server::WINDOWED.store(true, Ordering::Relaxed);
+    if let Err(e) = window::run(&url, debug) {
+        sys::log(&format!("the window could not open: {e}"));
+        sys::message_box(&format!(
+            "Lumi-Nite could not open its window.\n\nThis usually means Microsoft Edge WebView2 is missing. Install it from\nhttps://go.microsoft.com/fwlink/p/?LinkId=2124703\nand start Lumi-Nite again.\n\n({})",
+            e.chars().take(200).collect::<String>()
+        ));
+    }
+    discord::stop();
+    voice::shutdown();
+}
+
+mod window {
+    use tao::dpi::LogicalSize;
+    use tao::event::{Event, WindowEvent};
+    use tao::event_loop::{ControlFlow, EventLoopBuilder};
+    use tao::window::WindowBuilder;
+    use wry::{NewWindowResponse, WebContext, WebViewBuilder};
+
+    pub fn run(url: &str, debug: bool) -> Result<(), String> {
+        let event_loop = EventLoopBuilder::new().build();
+        #[allow(unused_mut)]
+        let mut wb = WindowBuilder::new()
+            .with_title("Lumi-Nite")
+            .with_inner_size(LogicalSize::new(1440.0, 900.0))
+            .with_min_inner_size(LogicalSize::new(900.0, 600.0));
+        #[cfg(windows)]
+        {
+            use tao::platform::windows::IconExtWindows;
+            if let Ok(icon) = tao::window::Icon::from_resource(1, None) {
+                wb = wb.with_window_icon(Some(icon));
+            }
+        }
+        let window = wb.build(&event_loop).map_err(|e| e.to_string())?;
+        // the window's own browser data (caches, storage) lives with the app's local data, never next to the exe
+        let local = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let mut ctx = WebContext::new(Some(local.join("LumiNite").join("webview")));
+        let origin = url.split("/#").next().unwrap_or("").to_string();
+        let webview = WebViewBuilder::new_with_web_context(&mut ctx)
+            .with_url(url)
+            .with_background_color((8, 11, 16, 255))
+            .with_devtools(debug)
+            .with_clipboard(true)
+            // the window holds the API token: it never navigates away from the app, and links open in the browser
+            .with_navigation_handler(move |to: String| {
+                if to.starts_with(&origin) || to.starts_with("about:") || to.starts_with("blob:") || to.starts_with("data:") {
+                    true
+                } else {
+                    crate::sys::open_url(&to);
+                    false
+                }
+            })
+            .with_new_window_req_handler(|to: String, _features| {
+                crate::sys::open_url(&to);
+                NewWindowResponse::Deny
+            })
+            .build(&window)
+            .map_err(|e| e.to_string())?;
+        let mut webview = Some(webview);
+        event_loop.run(move |event, _, control_flow| {
+            *control_flow = ControlFlow::Wait;
+            if let Event::WindowEvent { event: WindowEvent::CloseRequested, .. } = event {
+                webview.take();
+                crate::discord::stop();
+                crate::voice::shutdown();
+                *control_flow = ControlFlow::Exit;
+            }
+        });
+    }
+}

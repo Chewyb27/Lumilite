@@ -1,0 +1,557 @@
+//! The companion's coding tools. Every path is locked to the workspace; every call goes through approvals first.
+//!
+//! Each tool has a schema (what the model sees), a gate (what the approval card says, or a hard refusal) and a
+//! runner (does it). `call` puts the three together and never fails: the model always gets a text result.
+
+use crate::approvals::{self, Gate, MANAGER, Refused, level_rank};
+use crate::{gitdrv, mind_store, shots, sys, uploads};
+use regex::RegexBuilder;
+use serde_json::{Value, json};
+use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
+
+const MAX_READ: usize = 200_000;
+const MAX_OUTPUT: usize = 12_000;
+const SKIP_DIRS: &[&str] = &[".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", ".mypy_cache", ".pytest_cache", ".idea", ".vs", "target", ".next"];
+
+pub struct Ctx {
+    pub workspace: String,
+    pub settings: Value,
+    /// Pictures taken this round (the agent shows them to the model after the tool results).
+    pub images: Vec<Value>,
+}
+
+pub enum PathErr {
+    Refused(String),
+    Tool(String),
+}
+
+enum Fail {
+    Refused(String),
+    Failed(String),
+}
+impl From<PathErr> for Fail {
+    fn from(e: PathErr) -> Self {
+        match e {
+            PathErr::Refused(r) => Fail::Refused(r),
+            PathErr::Tool(t) => Fail::Failed(t),
+        }
+    }
+}
+impl From<String> for Fail {
+    fn from(s: String) -> Self {
+        Fail::Failed(s)
+    }
+}
+impl From<std::io::Error> for Fail {
+    fn from(e: std::io::Error) -> Self {
+        Fail::Failed(e.to_string())
+    }
+}
+
+/// Normalise a path without touching the disk (resolves `.` and `..`), then follow symlinks of the parts that exist.
+fn canonical_lexical(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            other => out.push(other),
+        }
+    }
+    // resolve symlinks in the longest existing prefix
+    let mut existing = out.clone();
+    let mut rest = vec![];
+    while !existing.exists() {
+        match existing.file_name() {
+            Some(n) => {
+                rest.push(n.to_os_string());
+                existing.pop();
+            }
+            None => break,
+        }
+    }
+    let mut real = dunce(std::fs::canonicalize(&existing).unwrap_or(existing));
+    for r in rest.into_iter().rev() {
+        real.push(r);
+    }
+    real
+}
+
+/// Strip Windows' \\?\ prefix so paths compare and print normally.
+fn dunce(p: PathBuf) -> PathBuf {
+    let s = p.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\") {
+        if !rest.starts_with("UNC\\") {
+            return PathBuf::from(rest);
+        }
+    }
+    p
+}
+
+pub fn resolve(ws: &str, rel: &str, for_write: bool) -> Result<PathBuf, PathErr> {
+    if ws.is_empty() {
+        return Err(PathErr::Tool("No workspace is open. Ask your user to pick one.".into()));
+    }
+    let root = canonical_lexical(Path::new(ws));
+    let rel = if rel.is_empty() { "." } else { rel };
+    let p = canonical_lexical(&root.join(rel));
+    let inside = p == root || p.starts_with(&root);
+    // Windows paths are case-insensitive: compare whole components, lower-cased (never a plain string prefix,
+    // which would let C:\work2 pass for C:\work)
+    let same_case = cfg!(windows)
+        && PathBuf::from(p.to_string_lossy().to_lowercase()).starts_with(PathBuf::from(root.to_string_lossy().to_lowercase()));
+    if !inside && !same_case {
+        return Err(PathErr::Refused(format!("{rel} is outside the workspace.")));
+    }
+    if for_write {
+        let tail = p.strip_prefix(&root).map(Path::to_path_buf).unwrap_or_default();
+        if tail.components().any(|c| c.as_os_str().eq_ignore_ascii_case(".git")) {
+            return Err(PathErr::Refused("I don't write inside .git directly -- that's what the git tools are for.".into()));
+        }
+    }
+    Ok(p)
+}
+
+fn rel_of(ws: &str, p: &Path) -> String {
+    let root = canonical_lexical(Path::new(ws));
+    let r = p.strip_prefix(&root).map(|x| x.to_string_lossy().replace('\\', "/")).unwrap_or_else(|_| p.to_string_lossy().into_owned());
+    if r.is_empty() { ".".into() } else { r }
+}
+
+fn clip(text: &str, limit: usize) -> String {
+    let n = text.chars().count();
+    if n <= limit { text.to_string() } else { format!("{}\n... ({} more characters cut)", text.chars().take(limit).collect::<String>(), n - limit) }
+}
+
+fn walk(root: &Path) -> impl Iterator<Item = PathBuf> {
+    walkdir::WalkDir::new(root)
+        .into_iter()
+        .filter_entry(|e| !(e.file_type().is_dir() && e.depth() > 0 && SKIP_DIRS.contains(&e.file_name().to_string_lossy().as_ref())))
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_file())
+        .map(|e| e.into_path())
+}
+
+/// Shell-style wildcard match (`*` matches anything, `/` included, like Python's fnmatch). Case-insensitive on Windows.
+pub fn fnmatch(name: &str, pat: &str) -> bool {
+    let mut rx = String::from("^");
+    let mut chars = pat.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '*' => rx.push_str(".*"),
+            '?' => rx.push('.'),
+            '[' => {
+                let mut cls = String::new();
+                let mut closed = false;
+                for d in chars.by_ref() {
+                    if d == ']' {
+                        closed = true;
+                        break;
+                    }
+                    cls.push(d);
+                }
+                if closed {
+                    let cls = if let Some(r) = cls.strip_prefix('!') { format!("^{r}") } else { cls };
+                    rx.push('[');
+                    rx.push_str(&cls.replace('\\', "\\\\"));
+                    rx.push(']');
+                } else {
+                    rx.push_str("\\[");
+                    rx.push_str(&regex::escape(&cls));
+                }
+            }
+            other => rx.push_str(&regex::escape(&other.to_string())),
+        }
+    }
+    rx.push('$');
+    RegexBuilder::new(&rx).case_insensitive(cfg!(windows)).dot_matches_new_line(true).build().map(|r| r.is_match(name)).unwrap_or(false)
+}
+
+fn a_str<'a>(a: &'a Value, k: &str) -> &'a str {
+    a.get(k).and_then(Value::as_str).unwrap_or("")
+}
+fn need_str<'a>(a: &'a Value, k: &str) -> Result<&'a str, Fail> {
+    a.get(k).and_then(Value::as_str).ok_or_else(|| Fail::Failed(format!("missing argument '{k}'")))
+}
+fn a_int(a: &Value, k: &str) -> Option<i64> {
+    a.get(k).and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)).or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+}
+fn a_bool(a: &Value, k: &str) -> bool {
+    a.get(k).and_then(Value::as_bool).unwrap_or(false)
+}
+
+fn numbered(lines: &[&str], a: &Value) -> String {
+    let start = a_int(a, "start_line").unwrap_or(1).max(1) as usize;
+    let end = (a_int(a, "end_line").map(|e| e as usize).unwrap_or(start + 799)).min(lines.len());
+    let body: Vec<String> = (start..=end).filter(|i| *i >= 1 && *i <= lines.len()).map(|i| format!("{i:>5}  {}", lines[i - 1])).collect();
+    let more = if end < lines.len() || start > 1 { format!("\n({} lines total; showed {start}-{end})", lines.len()) } else { String::new() };
+    clip(&(body.join("\n") + &more), 60_000)
+}
+
+// ---------------------------------------------------------------- runners
+fn run_tool(name: &str, a: &Value, ctx: &mut Ctx) -> Result<String, Fail> {
+    let ws = ctx.workspace.clone();
+    let level = ctx.settings["git_level"].as_str().unwrap_or("none").to_string();
+    match name {
+        "read_file" => {
+            let rel = need_str(a, "path")?;
+            let p = resolve(&ws, rel, false)?;
+            if !p.is_file() {
+                return Err(Fail::Failed(format!("{rel} isn't a file.")));
+            }
+            let mut data = std::fs::read(&p)?;
+            data.truncate(MAX_READ);
+            if data[..data.len().min(4096)].contains(&0) {
+                return Ok(format!("{rel} is a binary file ({} bytes).", p.metadata().map(|m| m.len()).unwrap_or(0)));
+            }
+            let text = String::from_utf8_lossy(&data);
+            let lines: Vec<&str> = text.lines().collect();
+            Ok(numbered(&lines, a))
+        }
+        "read_upload" => {
+            let info = uploads::describe(a_str(a, "id")).ok_or_else(|| Fail::Failed("No attached file with that id.".into()))?;
+            if info["kind"] != "text" {
+                return Ok(format!("{} is an image ({} bytes), not a text file.", info["name"].as_str().unwrap_or(""), info["size"]));
+            }
+            let text = uploads::text_of(a_str(a, "id"));
+            let lines: Vec<&str> = text.lines().collect();
+            Ok(numbered(&lines, a))
+        }
+        "screenshot" => {
+            let target = need_str(a, "target")?;
+            let w = a_int(a, "width").unwrap_or(1280).max(0) as u32;
+            let h = a_int(a, "height").unwrap_or(800).max(0) as u32;
+            let wait = a_int(a, "wait_ms").unwrap_or(800).max(0) as u64;
+            let r = shots::capture(&ws, target, w, h, wait)?;
+            ctx.images.push(json!({"id": r.id, "label": format!("{target} at {}x{}", r.width, r.height)}));
+            let mut text = format!("Took a screenshot of {target} at {}x{}. The picture follows.", r.width, r.height);
+            if !r.problems.is_empty() {
+                text.push_str("\nThe page reported problems while loading:\n");
+                text.push_str(&r.problems.iter().map(|p| format!("- {p}")).collect::<Vec<_>>().join("\n"));
+            }
+            Ok(text)
+        }
+        "list_dir" => {
+            let rel = a_str(a, "path");
+            let p = resolve(&ws, rel, false)?;
+            if !p.is_dir() {
+                return Err(Fail::Failed(format!("{rel} isn't a folder.")));
+            }
+            let mut entries: Vec<(bool, String, u64)> = std::fs::read_dir(&p)?
+                .flatten()
+                .map(|e| {
+                    let m = e.metadata().ok();
+                    (m.as_ref().is_some_and(|m| m.is_dir()), e.file_name().to_string_lossy().into_owned(), m.map(|m| m.len()).unwrap_or(0))
+                })
+                .collect();
+            entries.sort_by(|a, b| (!a.0, a.1.to_lowercase()).cmp(&(!b.0, b.1.to_lowercase())));
+            let rows: Vec<String> = entries.iter().take(400).map(|(d, n, s)| if *d { format!("{n}/") } else { format!("{n}  ({s} B)") }).collect();
+            Ok(if rows.is_empty() { "(empty)".into() } else { rows.join("\n") })
+        }
+        "glob" => {
+            let root = resolve(&ws, a_str(a, "path"), false)?;
+            let pat = need_str(a, "pattern")?;
+            let mut hits: Vec<String> = walk(&root)
+                .filter_map(|f| {
+                    let r = rel_of(&ws, &f);
+                    let base = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    (fnmatch(&r, pat) || fnmatch(&base, pat)).then_some(r)
+                })
+                .collect();
+            hits.sort();
+            hits.truncate(500);
+            Ok(if hits.is_empty() { "(no matches)".into() } else { hits.join("\n") })
+        }
+        "search" => {
+            let root = resolve(&ws, a_str(a, "path"), false)?;
+            let rx = RegexBuilder::new(need_str(a, "pattern")?)
+                .case_insensitive(!a_bool(a, "case_sensitive"))
+                .build()
+                .map_err(|e| Fail::Failed(format!("Bad regex: {e}")))?;
+            let glob = if a_str(a, "glob").is_empty() { "*" } else { a_str(a, "glob") };
+            let t0 = Instant::now();
+            let mut out = vec![];
+            for f in walk(&root) {
+                let base = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                if !fnmatch(&base, glob) || f.metadata().map(|m| m.len() > 2_000_000).unwrap_or(true) {
+                    continue;
+                }
+                let Ok(text) = std::fs::read_to_string(&f) else { continue };
+                for (n, line) in text.lines().enumerate() {
+                    if rx.is_match(line) {
+                        out.push(format!("{}:{}: {}", rel_of(&ws, &f), n + 1, line.trim().chars().take(200).collect::<String>()));
+                        if out.len() >= 300 {
+                            return Ok(out.join("\n") + "\n(stopped at 300 matches)");
+                        }
+                    }
+                }
+                if t0.elapsed() > Duration::from_secs(20) {
+                    out.push("(search stopped after 20s)".into());
+                    break;
+                }
+            }
+            Ok(if out.is_empty() { "(no matches)".into() } else { out.join("\n") })
+        }
+        "write_file" => {
+            let rel = need_str(a, "path")?;
+            let content = need_str(a, "content")?;
+            let p = resolve(&ws, rel, true)?;
+            if let Some(parent) = p.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let existed = p.exists();
+            std::fs::write(&p, content)?;
+            Ok(format!("{} {rel} ({} characters).", if existed { "Overwrote" } else { "Created" }, content.chars().count()))
+        }
+        "edit_file" => {
+            let rel = need_str(a, "path")?;
+            let (old, new) = (need_str(a, "old_text")?, need_str(a, "new_text")?);
+            let p = resolve(&ws, rel, true)?;
+            if !p.is_file() {
+                return Err(Fail::Failed(format!("{rel} doesn't exist -- use write_file to create it.")));
+            }
+            let text = std::fs::read_to_string(&p)?;
+            if old.is_empty() {
+                return Err(Fail::Failed("old_text is empty.".into()));
+            }
+            let count = text.matches(old).count();
+            if count == 0 {
+                return Err(Fail::Failed("old_text wasn't found. Read the file again and copy it exactly.".into()));
+            }
+            let all = a_bool(a, "replace_all");
+            if count > 1 && !all {
+                return Err(Fail::Failed(format!("old_text appears {count} times; add more context or set replace_all.")));
+            }
+            std::fs::write(&p, if all { text.replace(old, new) } else { text.replacen(old, new, 1) })?;
+            let n = if all { count } else { 1 };
+            Ok(format!("Edited {rel} ({n} replacement{}).", if n > 1 { "s" } else { "" }))
+        }
+        "delete_file" => {
+            let rel = need_str(a, "path")?;
+            let p = resolve(&ws, rel, true)?;
+            if !p.is_file() {
+                return Err(Fail::Failed(format!("{rel} isn't a file.")));
+            }
+            std::fs::remove_file(&p)?;
+            Ok(format!("Deleted {rel}."))
+        }
+        "run_command" => {
+            let command = need_str(a, "command")?;
+            let timeout = a_int(a, "timeout").unwrap_or(120).clamp(5, 600) as u64;
+            let mut c = if cfg!(windows) {
+                let mut c = sys::command("powershell.exe");
+                c.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command]);
+                c
+            } else {
+                let mut c = sys::command("/bin/bash");
+                c.args(["-c", command]);
+                c
+            };
+            c.current_dir(&ws).env("GIT_TERMINAL_PROMPT", "0");
+            let o = sys::run_capture(c, Duration::from_secs(timeout))?;
+            if o.timed_out {
+                return Ok(format!("(stopped after {timeout}s)"));
+            }
+            let mut out = o.stdout;
+            if !o.stderr.trim().is_empty() {
+                out.push_str("\n[stderr]\n");
+                out.push_str(&o.stderr);
+            }
+            Ok(clip(&format!("exit code {}\n{}", o.code.unwrap_or(-1), out.trim()), MAX_OUTPUT))
+        }
+        "git_status" => Ok(gitdrv::status(&ws)?),
+        "git_diff" => Ok(clip(&gitdrv::diff(&ws, a_bool(a, "staged"), a_str(a, "path"))?, MAX_OUTPUT)),
+        "git_log" => Ok(gitdrv::log(&ws, a_int(a, "count").unwrap_or(15))?),
+        "git_commit" => {
+            let files: Vec<String> = a.get("files").and_then(Value::as_array).map(|f| f.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+            Ok(gitdrv::commit(&ws, &level, need_str(a, "message")?, &files)?)
+        }
+        "git_branch" => Ok(gitdrv::branch(&ws, &level, need_str(a, "action")?, a_str(a, "name"))?),
+        "git_merge" => Ok(gitdrv::merge(&ws, &level, need_str(a, "branch")?)?),
+        "git_push" => {
+            let remote = if a_str(a, "remote").is_empty() { "origin" } else { a_str(a, "remote") };
+            Ok(gitdrv::push(&ws, &level, remote, a_str(a, "branch"))?)
+        }
+        "remember" => {
+            let text = need_str(a, "text")?;
+            if !a_str(a, "title").is_empty() {
+                let e = mind_store::add_knowledge(a_str(a, "title"), text, a_str(a, "category"), false, "companion")?;
+                return Ok(format!("Saved a note: {}", e["title"].as_str().unwrap_or("")));
+            }
+            mind_store::add_memory(text, false, false, "companion")?;
+            Ok("Remembered.".into())
+        }
+        "recall" => {
+            let hits = mind_store::recall(need_str(a, "query")?, 8, true);
+            let lines: Vec<String> = hits
+                .iter()
+                .map(|h| {
+                    let tag = h["title"].as_str().filter(|t| !t.is_empty()).or(h["store"].as_str()).unwrap_or("");
+                    format!("- [{tag}] {}", h["text"].as_str().unwrap_or("").chars().take(500).collect::<String>())
+                })
+                .collect();
+            Ok(if lines.is_empty() { "(nothing related)".into() } else { lines.join("\n") })
+        }
+        _ => Err(Fail::Failed(format!("There's no tool called {name}."))),
+    }
+}
+
+// ---------------------------------------------------------------- gates (what the approval card says)
+fn unified(old: &str, new: &str, path: &str, ctx_lines: usize) -> String {
+    similar::TextDiff::from_lines(old, new).unified_diff().context_radius(ctx_lines).header(path, path).to_string()
+}
+
+fn gate(name: &str, a: &Value, ctx: &Ctx) -> Result<(String, String, String, bool, String), Fail> {
+    let ws = &ctx.workspace;
+    let level = ctx.settings["git_level"].as_str().unwrap_or("none");
+    let git_gate = |required: &str, summary: String| {
+        let refuse = if level_rank(level) < level_rank(required) {
+            format!("Refused: that needs git level '{required}' and it's set to '{level}'.")
+        } else {
+            String::new()
+        };
+        Ok((summary, a_str(a, "message").to_string(), String::new(), false, refuse))
+    };
+    match name {
+        "read_file" | "list_dir" | "glob" | "search" | "delete_file" => {
+            let verb = if name == "delete_file" { "delete" } else { "read" };
+            resolve(ws, a_str(a, "path"), verb != "read")?;
+            Ok((format!("{verb} {}", a_str(a, "path")), String::new(), a_str(a, "path").to_string(), false, String::new()))
+        }
+        "write_file" => {
+            let rel = need_str(a, "path")?;
+            let p = resolve(ws, rel, true)?;
+            let old = std::fs::read_to_string(&p).unwrap_or_default();
+            Ok((format!("write {rel}"), unified(&old, a_str(a, "content"), rel, 2), rel.to_string(), false, String::new()))
+        }
+        "edit_file" => {
+            let rel = need_str(a, "path")?;
+            resolve(ws, rel, true)?;
+            Ok((format!("edit {rel}"), unified(a_str(a, "old_text"), a_str(a, "new_text"), rel, 1), rel.to_string(), false, String::new()))
+        }
+        "run_command" => {
+            let cmd = need_str(a, "command")?;
+            let refuse = match approvals::git_allowed(cmd, level) {
+                Ok(()) => String::new(),
+                Err(why) => format!("Refused: {why}. Your user can change the git level in Settings -> Git."),
+            };
+            Ok((format!("run: {}", cmd.chars().take(200).collect::<String>()), cmd.to_string(), cmd.to_string(), approvals::is_dangerous(cmd), refuse))
+        }
+        "screenshot" => {
+            let target = a_str(a, "target");
+            let url = shots::target_url(ws, target).map_err(|r| Fail::Refused(r.0))?;
+            Ok((
+                format!("screenshot {target}"),
+                format!("Opens {url} in a hidden browser window and takes a picture. The page can run its own scripts, but cannot reach the internet from there."),
+                target.to_string(),
+                false,
+                String::new(),
+            ))
+        }
+        "git_commit" => git_gate("commit", format!("commit: {}", a_str(a, "message").chars().take(120).collect::<String>())),
+        "git_branch" => git_gate(if a_str(a, "action") == "list" { "none" } else { "branch" }, format!("branch {} {}", a_str(a, "action"), a_str(a, "name"))),
+        "git_merge" => git_gate("branch", format!("merge {}", a_str(a, "branch"))),
+        "git_push" => git_gate("full", format!("push to {}", if a_str(a, "remote").is_empty() { "origin" } else { a_str(a, "remote") })),
+        "git_status" => Ok(("git status".into(), String::new(), String::new(), false, String::new())),
+        "git_diff" => Ok(("git diff".into(), String::new(), String::new(), false, String::new())),
+        "git_log" => Ok(("git log".into(), String::new(), String::new(), false, String::new())),
+        "read_upload" => Ok((format!("read attachment {}", a_str(a, "id")), String::new(), String::new(), false, String::new())),
+        "remember" => {
+            let what = if a_str(a, "title").is_empty() { a_str(a, "text").chars().take(80).collect() } else { a_str(a, "title").to_string() };
+            Ok((format!("remember: {what}"), String::new(), String::new(), false, String::new()))
+        }
+        "recall" => Ok((format!("recall {}", a_str(a, "query").chars().take(60).collect::<String>()), String::new(), String::new(), false, String::new())),
+        _ => Err(Fail::Failed(format!("There's no tool called {name}."))),
+    }
+}
+
+/// What the tool row in the chat says (the gate's summary), or the tool's name when the gate would refuse.
+pub fn summary(name: &str, a: &Value, ctx: &Ctx) -> String {
+    gate(name, a, ctx).map(|g| g.0).unwrap_or_else(|_| name.to_string())
+}
+
+/// Approve, then run one tool. Returns (ok, text for the model). Never fails.
+pub fn call(name: &str, args: &Value, ctx: &mut Ctx) -> (bool, String) {
+    if !NAMES.contains(&name) {
+        return (false, format!("There's no tool called {name}."));
+    }
+    let res = (|| -> Result<String, Fail> {
+        let (summary, detail, key, dangerous, refuse) = gate(name, args, ctx)?;
+        MANAGER.check(&Gate { tool: name, summary, detail, key, dangerous, refuse }).map_err(|Refused(r)| Fail::Refused(r))?;
+        run_tool(name, args, ctx)
+    })();
+    match res {
+        Ok(t) => (true, t),
+        Err(Fail::Refused(r)) => (false, format!("Not done: {r}")),
+        Err(Fail::Failed(f)) => (false, format!("Failed: {f}")),
+    }
+}
+
+pub const NAMES: &[&str] = &[
+    "read_file", "read_upload", "screenshot", "list_dir", "glob", "search", "write_file", "edit_file", "delete_file", "run_command",
+    "git_status", "git_diff", "git_log", "git_commit", "git_branch", "git_merge", "git_push", "remember", "recall",
+];
+
+fn f(name: &str, desc: &str, props: Value, required: &[&str]) -> Value {
+    json!({"type": "function", "function": {"name": name, "description": desc, "parameters": {"type": "object", "properties": props, "required": required}}})
+}
+
+pub fn schema(name: &str) -> Value {
+    let s = json!({"type": "string"});
+    let i = json!({"type": "integer"});
+    let b = json!({"type": "boolean"});
+    match name {
+        "read_file" => f(name, "Read a text file in the workspace, with line numbers.", json!({"path": s, "start_line": i, "end_line": i}), &["path"]),
+        "read_upload" => f(name, "Read a text file the user attached to the chat, by its id, with line numbers.", json!({"id": s, "start_line": i, "end_line": i}), &["id"]),
+        "screenshot" => f(name, "Take a screenshot of a web page on localhost (e.g. http://localhost:5173/) or of an HTML, SVG or image file in the workspace, and look at it. Use it after you change something visual. width/height in pixels (default 1280x800); wait_ms lets the page settle (default 800).", json!({"target": s, "width": i, "height": i, "wait_ms": i}), &["target"]),
+        "list_dir" => f(name, "List a folder in the workspace.", json!({"path": s}), &[]),
+        "glob" => f(name, "Find files by glob pattern, e.g. **/*.py or *.md.", json!({"pattern": s, "path": s}), &["pattern"]),
+        "search" => f(name, "Search file contents with a regex. Optional glob filters file names (e.g. *.py).", json!({"pattern": s, "path": s, "glob": s, "case_sensitive": b}), &["pattern"]),
+        "write_file" => f(name, "Create or overwrite a file with the full content given.", json!({"path": s, "content": s}), &["path", "content"]),
+        "edit_file" => f(name, "Replace exact text in a file. old_text must match exactly (read the file first).", json!({"path": s, "old_text": s, "new_text": s, "replace_all": b}), &["path", "old_text", "new_text"]),
+        "delete_file" => f(name, "Delete one file in the workspace.", json!({"path": s}), &["path"]),
+        "run_command" => f(name, "Run a shell command in the workspace (PowerShell on Windows). Use for tests, builds and project scripts. timeout in seconds (default 120, max 600).", json!({"command": s, "timeout": i}), &["command"]),
+        "git_status" => f(name, "Show git status.", json!({}), &[]),
+        "git_diff" => f(name, "Show the git diff (staged=true for the staged diff).", json!({"staged": b, "path": s}), &[]),
+        "git_log" => f(name, "Show recent commits.", json!({"count": i}), &[]),
+        "git_commit" => f(name, "Stage and commit. files: only these paths (default: everything changed).", json!({"message": s, "files": {"type": "array", "items": s}}), &["message"]),
+        "git_branch" => f(name, "List, create (and switch to) or switch branches.", json!({"action": {"type": "string", "enum": ["list", "create", "switch"]}, "name": s}), &["action"]),
+        "git_merge" => f(name, "Merge a branch into the current one (backs out on conflicts).", json!({"branch": s}), &["branch"]),
+        "git_push" => f(name, "Push the current branch (never forced).", json!({"remote": s, "branch": s}), &[]),
+        "remember" => f(name, "Save something worth keeping: a short fact (text), or a titled note (title + text).", json!({"text": s, "title": s, "category": s}), &["text"]),
+        "recall" => f(name, "Search your memories and notes.", json!({"query": s}), &["query"]),
+        _ => Value::Null,
+    }
+}
+
+pub fn schemas(names: &[&str]) -> Vec<Value> {
+    names.iter().map(|n| schema(n)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn globbing() {
+        assert!(fnmatch("src/main.rs", "*.rs"));
+        assert!(fnmatch("src/a/b.py", "**/*.py"));
+        assert!(!fnmatch("main.rs", "*.py"));
+        assert!(fnmatch("a1.txt", "a[0-9].txt"));
+    }
+
+    #[test]
+    fn paths_stay_inside_the_workspace() {
+        let dir = std::env::temp_dir().join(format!("ln-ws-{}", sys::hex_id(6)));
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        let ws = dir.to_string_lossy().to_string();
+        assert!(resolve(&ws, "src/x.rs", true).is_ok());
+        assert!(matches!(resolve(&ws, "../outside.txt", false), Err(PathErr::Refused(_))));
+        assert!(matches!(resolve(&ws, ".git/config", true), Err(PathErr::Refused(_))));
+        assert!(resolve(&ws, ".git/config", false).is_ok());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

@@ -1,0 +1,311 @@
+//! The companion's memory: plain JSON files under <data>/mind/, every one readable and editable by the user
+//! (Settings -> Memory).
+//!
+//!   memories.json    standing memories: short facts ({id, text, pinned, secret, t, source})
+//!   knowledge.json   titled notes ({id, title, content, category, secret, t, source})
+//!   journal.json     one recap per day, written by the reflection pass
+//!   thoughts.json    the private one-line thoughts before each reply (most recent THOUGHTS_KEEP)
+//!   history.json     the conversation (most recent HISTORY_KEEP messages)
+//!
+//! Secret entries keep their text in the credential store ("memory.<id>"), never on disk, never in Discord context
+//! (guard.rs), and are scrubbed from anything sent out. Locally the companion still knows them.
+//! Mind-map node ids: "mem:<id>", "kb:<id>", "journal:<date>", "thought:<id>".
+
+use crate::{events, keystore, paths, sys};
+use regex::Regex;
+use serde_json::{Value, json};
+use std::collections::HashSet;
+use std::sync::{LazyLock, Mutex};
+
+pub const THOUGHTS_KEEP: usize = 200;
+pub const HISTORY_KEEP: usize = 400;
+pub const SECRET_PLACEHOLDER: &str = "(secret -- stored in the credential store)";
+static LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+
+fn file(name: &str) -> std::path::PathBuf {
+    paths::mind_dir().join(name)
+}
+
+fn read(name: &str) -> Vec<Value> {
+    std::fs::read_to_string(file(name)).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v.as_array().cloned()).unwrap_or_default()
+}
+
+fn write(name: &str, data: &[Value]) {
+    let _ = paths::write_atomic(&file(name), &serde_json::to_string_pretty(&Value::Array(data.to_vec())).unwrap());
+}
+
+fn new_id() -> String {
+    sys::hex_id(10)
+}
+
+fn sv<'a>(v: &'a Value, k: &str) -> &'a str {
+    v.get(k).and_then(Value::as_str).unwrap_or("")
+}
+fn bv(v: &Value, k: &str) -> bool {
+    v.get(k).and_then(Value::as_bool).unwrap_or(false)
+}
+
+fn collapse(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn cut(s: &str, n: usize) -> String {
+    s.chars().take(n).collect()
+}
+
+// ---------------------------------------------------------------- secrets
+fn hide(mut entry: Value, field: &str) -> Value {
+    if bv(&entry, "secret") && !sv(&entry, field).is_empty() && sv(&entry, field) != SECRET_PLACEHOLDER {
+        let _ = keystore::set_secret(&format!("{}{}", keystore::MEMORY_PREFIX, sv(&entry, "id")), sv(&entry, field));
+        entry[field] = json!(SECRET_PLACEHOLDER);
+    }
+    entry
+}
+
+fn reveal(entry: &Value, field: &str) -> Value {
+    let mut e = entry.clone();
+    if bv(entry, "secret") {
+        e[field] = json!(keystore::get_secret(&format!("{}{}", keystore::MEMORY_PREFIX, sv(entry, "id"))));
+    }
+    e
+}
+
+// ---------------------------------------------------------------- standing memories
+pub fn memories(reveal_secrets: bool) -> Vec<Value> {
+    let items = read("memories.json");
+    if reveal_secrets { items.iter().map(|m| reveal(m, "text")).collect() } else { items }
+}
+
+pub fn add_memory(text: &str, pinned: bool, secret: bool, source: &str) -> Result<Value, String> {
+    let text = collapse(text);
+    if text.is_empty() {
+        return Err("a memory needs some text".into());
+    }
+    let entry = {
+        let _g = LOCK.lock().unwrap();
+        let mut items = read("memories.json");
+        if let Some(m) = items.iter().find(|m| !bv(m, "secret") && sv(m, "text").to_lowercase() == text.to_lowercase()) {
+            return Ok(m.clone());
+        }
+        let e = hide(
+            json!({"id": new_id(), "text": cut(&text, 600), "pinned": pinned, "secret": secret, "t": sys::now(), "source": source}),
+            "text",
+        );
+        items.push(e.clone());
+        write("memories.json", &items);
+        e
+    };
+    let title = if secret { "(secret)".to_string() } else { cut(&text, 60) };
+    events::emit("form", json!({"id": format!("mem:{}", sv(&entry, "id")), "store": "memory", "title": title}));
+    Ok(entry)
+}
+
+pub fn update_memory(mid: &str, fields: &Value) -> Option<Value> {
+    update_entry("memories.json", mid, fields, &["text", "pinned", "secret"], "text")
+}
+
+pub fn delete_memory(mid: &str) -> bool {
+    delete_entry("memories.json", mid)
+}
+
+fn update_entry(store: &str, id: &str, fields: &Value, allowed: &[&str], field: &str) -> Option<Value> {
+    let _g = LOCK.lock().unwrap();
+    let mut items = read(store);
+    let i = items.iter().position(|e| sv(e, "id") == id)?;
+    let mut e = items[i].clone();
+    let was_secret = bv(&e, "secret");
+    let key = format!("{}{}", keystore::MEMORY_PREFIX, id);
+    if was_secret && fields.get(field).is_none() {
+        e[field] = json!(keystore::get_secret(&key));
+    }
+    for k in allowed {
+        if let Some(v) = fields.get(*k) {
+            e[*k] = v.clone();
+        }
+    }
+    if was_secret && !bv(&e, "secret") {
+        let _ = keystore::set_secret(&key, "");
+    }
+    items[i] = hide(e, field);
+    write(store, &items);
+    Some(items[i].clone())
+}
+
+fn delete_entry(store: &str, id: &str) -> bool {
+    let _g = LOCK.lock().unwrap();
+    let items = read(store);
+    let Some(gone) = items.iter().find(|e| sv(e, "id") == id) else { return false };
+    if bv(gone, "secret") {
+        let _ = keystore::set_secret(&format!("{}{}", keystore::MEMORY_PREFIX, id), "");
+    }
+    let keep: Vec<Value> = items.iter().filter(|e| sv(e, "id") != id).cloned().collect();
+    write(store, &keep);
+    true
+}
+
+// ---------------------------------------------------------------- knowledge
+pub fn knowledge(reveal_secrets: bool) -> Vec<Value> {
+    let items = read("knowledge.json");
+    if reveal_secrets { items.iter().map(|k| reveal(k, "content")).collect() } else { items }
+}
+
+pub fn add_knowledge(title: &str, content: &str, category: &str, secret: bool, source: &str) -> Result<Value, String> {
+    let (title, content) = (title.trim(), content.trim());
+    if title.is_empty() || content.is_empty() {
+        return Err("a note needs a title and some content".into());
+    }
+    let entry = {
+        let _g = LOCK.lock().unwrap();
+        let mut items = read("knowledge.json");
+        let e = hide(
+            json!({"id": new_id(), "title": cut(title, 120), "content": cut(content, 6000), "category": cut(category, 40),
+                   "secret": secret, "t": sys::now(), "source": source}),
+            "content",
+        );
+        items.push(e.clone());
+        write("knowledge.json", &items);
+        e
+    };
+    events::emit("form", json!({"id": format!("kb:{}", sv(&entry, "id")), "store": "kb", "title": cut(title, 60)}));
+    Ok(entry)
+}
+
+pub fn update_knowledge(kid: &str, fields: &Value) -> Option<Value> {
+    update_entry("knowledge.json", kid, fields, &["title", "content", "category", "secret"], "content")
+}
+
+pub fn delete_knowledge(kid: &str) -> bool {
+    delete_entry("knowledge.json", kid)
+}
+
+// ---------------------------------------------------------------- journal & thoughts
+pub fn journal() -> Vec<Value> {
+    read("journal.json")
+}
+
+pub fn write_journal(text: &str) {
+    let date = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let _g = LOCK.lock().unwrap();
+    let mut days = read("journal.json");
+    if let Some(d) = days.iter_mut().find(|d| sv(d, "date") == date) {
+        let joined = format!("{}\n{}", sv(d, "text"), text);
+        let joined = joined.trim();
+        let n = joined.chars().count();
+        d["text"] = json!(joined.chars().skip(n.saturating_sub(4000)).collect::<String>());
+    } else {
+        days.push(json!({"date": date, "text": cut(text.trim(), 4000)}));
+    }
+    write("journal.json", &days);
+}
+
+pub fn delete_journal(date: &str) {
+    let _g = LOCK.lock().unwrap();
+    let days: Vec<Value> = read("journal.json").into_iter().filter(|d| sv(d, "date") != date).collect();
+    write("journal.json", &days);
+}
+
+pub fn thoughts() -> Vec<Value> {
+    read("thoughts.json")
+}
+
+pub fn add_thought(text: &str, source: &str) -> Value {
+    let entry = json!({"id": new_id(), "text": cut(text.trim(), 300), "t": sys::now(), "source": source});
+    {
+        let _g = LOCK.lock().unwrap();
+        let mut items = read("thoughts.json");
+        items.push(entry.clone());
+        let n = items.len();
+        write("thoughts.json", &items[n.saturating_sub(THOUGHTS_KEEP)..]);
+    }
+    events::emit("thought", json!({"id": format!("thought:{}", sv(&entry, "id")), "source": source, "text": entry["text"]}));
+    entry
+}
+
+pub fn clear_thoughts() {
+    let _g = LOCK.lock().unwrap();
+    write("thoughts.json", &[]);
+}
+
+// ---------------------------------------------------------------- conversation
+pub fn history() -> Vec<Value> {
+    read("history.json")
+}
+
+pub fn append_history(mut entry: Value) {
+    if entry.get("t").and_then(Value::as_f64).is_none() {
+        entry["t"] = json!(sys::now());
+    }
+    let _g = LOCK.lock().unwrap();
+    let mut items = read("history.json");
+    items.push(entry);
+    let n = items.len();
+    write("history.json", &items[n.saturating_sub(HISTORY_KEEP)..]);
+}
+
+pub fn clear_history() {
+    let _g = LOCK.lock().unwrap();
+    write("history.json", &[]);
+}
+
+// ---------------------------------------------------------------- recall
+pub static STOP: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
+    "a an the and or but if then so to of in on at by for with from as is are was were be been being it its \
+this that these those i you he she we they me my your our their them him his her hers what which who whom how why when where \
+do does did done have has had not no yes can could would should will just about into over than too very also there \
+here some any all more most much many get got make made like want need know think really one two lot thing things \
+please okay ok hey hi"
+        .split_whitespace()
+        .collect()
+});
+
+static TERM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[a-z0-9][a-z0-9_'+#.\-]{1,}").unwrap());
+
+pub fn terms(text: &str) -> HashSet<String> {
+    let low = text.to_lowercase();
+    TERM.find_iter(&low).map(|m| m.as_str().to_string()).filter(|w| !STOP.contains(w.as_str()) && w.chars().count() > 2).collect()
+}
+
+/// The memories and notes most related to `query` (word overlap; pinned memories always first). Emits one recall
+/// event per store, so the map lights the stars that were used.
+pub fn recall(query: &str, limit: usize, include_secret: bool) -> Vec<Value> {
+    let q = terms(query);
+    let overlap = |t: &str| q.intersection(&terms(t)).count() as f64;
+    let mut out: Vec<(f64, Value)> = vec![];
+    for m in memories(true) {
+        if bv(&m, "secret") && !include_secret {
+            continue;
+        }
+        let score = if bv(&m, "pinned") { 10.0 } else { 0.0 } + overlap(sv(&m, "text"));
+        if score > 0.0 {
+            out.push((score, json!({"node": format!("mem:{}", sv(&m, "id")), "store": "memory", "text": sv(&m, "text"), "secret": bv(&m, "secret")})));
+        }
+    }
+    for k in knowledge(true) {
+        if bv(&k, "secret") && !include_secret {
+            continue;
+        }
+        let content = sv(&k, "content");
+        let score = 2.0 * overlap(sv(&k, "title")) + overlap(&cut(content, 2000));
+        if score > 1.0 {
+            out.push((score, json!({"node": format!("kb:{}", sv(&k, "id")), "store": "kb", "title": sv(&k, "title"),
+                                    "text": cut(content, 1200), "secret": bv(&k, "secret")})));
+        }
+    }
+    let j = journal();
+    for d in &j[j.len().saturating_sub(30)..] {
+        let score = overlap(sv(d, "text"));
+        if score > 1.0 {
+            out.push((score - 0.5, json!({"node": format!("journal:{}", sv(d, "date")), "store": "journal", "title": sv(d, "date"), "text": cut(sv(d, "text"), 600)})));
+        }
+    }
+    out.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    let picked: Vec<Value> = out.into_iter().take(limit).map(|x| x.1).collect();
+    for store in ["memory", "kb", "journal"] {
+        let ids: Vec<&Value> = picked.iter().filter(|p| p["store"] == store).map(|p| &p["node"]).collect();
+        if !ids.is_empty() {
+            let titles: Vec<&str> = picked.iter().filter(|p| p["store"] == store && !bv(p, "secret")).map(|p| sv(p, "title")).collect();
+            events::emit("recall", json!({"store": store, "ids": ids, "titles": titles}));
+        }
+    }
+    picked
+}

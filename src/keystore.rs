@@ -1,0 +1,178 @@
+//! API keys and tokens, through Windows Credential Manager.
+//!
+//! Never in settings.json, never logged, never sent to the UI: the UI only ever learns whether a key is set. Fail
+//! loud: if the credential store can't be used we refuse to store rather than fall back to a file.
+//!
+//! Known names (anything else is refused, so a typo can't create a stray credential):
+//!     nim             NVIDIA NIM API key
+//!     openai_compat   key for a custom OpenAI-compatible endpoint
+//!     fish            Fish Audio API key
+//!     discord         Discord bot token
+//!     hermes          Hermes dashboard password (login-gated dashboards only)
+//!     memory.<id>     the text of a memory the user marked secret
+//!
+//! Credentials are saved as generic credentials named "<name>@LumiNite" (the same names the earlier Python version's
+//! keyring library used, so keys saved by it are still found).
+
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
+
+pub const SERVICE: &str = "LumiNite";
+pub const NAMES: &[&str] = &["nim", "openai_compat", "fish", "discord", "hermes"];
+pub const MEMORY_PREFIX: &str = "memory.";
+
+static FAKE: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn fake() -> bool {
+    std::env::var("LUMINITE_FAKE_KEYRING").as_deref() == Ok("1")
+}
+
+fn check(name: &str) -> Result<(), String> {
+    if NAMES.contains(&name) || (name.starts_with(MEMORY_PREFIX) && name.len() < 64) {
+        Ok(())
+    } else {
+        Err(format!("unknown secret name: {name}"))
+    }
+}
+
+pub fn set_secret(name: &str, value: &str) -> Result<(), String> {
+    check(name)?;
+    let value = value.trim();
+    if fake() {
+        let mut m = FAKE.lock().unwrap();
+        if value.is_empty() {
+            m.remove(name);
+        } else {
+            m.insert(name.to_string(), value.to_string());
+        }
+        return Ok(());
+    }
+    let target = format!("{name}@{SERVICE}");
+    if value.is_empty() {
+        win::delete(&target);
+        if win::read(SERVICE).is_some_and(|(user, _)| user == name) {
+            win::delete(SERVICE);
+        }
+        Ok(())
+    } else {
+        win::write(&target, name, value)
+    }
+}
+
+pub fn get_secret(name: &str) -> String {
+    if check(name).is_err() {
+        return String::new();
+    }
+    if fake() {
+        return FAKE.lock().unwrap().get(name).cloned().unwrap_or_default();
+    }
+    if let Some((_, v)) = win::read(&format!("{name}@{SERVICE}")) {
+        return v;
+    }
+    match win::read(SERVICE) {
+        Some((user, v)) if user == name => v,
+        _ => String::new(),
+    }
+}
+
+/// {name: bool} -- what the UI is allowed to know.
+pub fn status() -> serde_json::Value {
+    let mut m = serde_json::Map::new();
+    for n in NAMES {
+        m.insert(n.to_string(), serde_json::Value::Bool(!get_secret(n).is_empty()));
+    }
+    serde_json::Value::Object(m)
+}
+
+/// Every stored secret value, for the outbound scrubber (guard.rs). Never returned over the API.
+pub fn all_values(extra: &[String]) -> Vec<String> {
+    NAMES.iter().map(|n| n.to_string()).chain(extra.iter().cloned()).map(|n| get_secret(&n)).filter(|v| !v.is_empty()).collect()
+}
+
+#[cfg(windows)]
+mod win {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::Security::Credentials::{
+        CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredFree, CredReadW, CredWriteW,
+    };
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(Some(0)).collect()
+    }
+
+    unsafe fn from_wide(p: *const u16) -> String {
+        if p.is_null() {
+            return String::new();
+        }
+        let mut n = 0;
+        while unsafe { *p.add(n) } != 0 {
+            n += 1;
+        }
+        String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, n) })
+    }
+
+    /// (user name, secret) of a generic credential.
+    pub fn read(target: &str) -> Option<(String, String)> {
+        let t = wide(target);
+        let mut out: *mut CREDENTIALW = std::ptr::null_mut();
+        unsafe {
+            if CredReadW(t.as_ptr(), CRED_TYPE_GENERIC, 0, &mut out) == 0 || out.is_null() {
+                return None;
+            }
+            let c = &*out;
+            let blob = std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize);
+            // saved as UTF-16 (what Windows tools and the old keyring library use); fall back to UTF-8
+            let secret = if blob.len() % 2 == 0 {
+                let units: Vec<u16> = blob.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+                String::from_utf16(&units).unwrap_or_else(|_| String::from_utf8_lossy(blob).into_owned())
+            } else {
+                String::from_utf8_lossy(blob).into_owned()
+            };
+            let user = from_wide(c.UserName);
+            CredFree(out as *const _);
+            Some((user, secret))
+        }
+    }
+
+    pub fn write(target: &str, user: &str, secret: &str) -> Result<(), String> {
+        let t = wide(target);
+        let u = wide(user);
+        let mut blob: Vec<u8> = secret.encode_utf16().flat_map(|c| c.to_le_bytes()).collect();
+        let cred = CREDENTIALW {
+            Flags: 0,
+            Type: CRED_TYPE_GENERIC,
+            TargetName: t.as_ptr() as *mut u16,
+            Comment: std::ptr::null_mut(),
+            LastWritten: FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 },
+            CredentialBlobSize: blob.len() as u32,
+            CredentialBlob: blob.as_mut_ptr(),
+            Persist: CRED_PERSIST_LOCAL_MACHINE,
+            AttributeCount: 0,
+            Attributes: std::ptr::null_mut(),
+            TargetAlias: std::ptr::null_mut(),
+            UserName: u.as_ptr() as *mut u16,
+        };
+        if unsafe { CredWriteW(&cred, 0) } == 0 {
+            return Err("Windows Credential Manager refused to save the key, so it wasn't saved.".into());
+        }
+        Ok(())
+    }
+
+    pub fn delete(target: &str) {
+        let t = wide(target);
+        unsafe {
+            CredDeleteW(t.as_ptr(), CRED_TYPE_GENERIC, 0);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod win {
+    pub fn read(_: &str) -> Option<(String, String)> {
+        None
+    }
+    pub fn write(_: &str, _: &str, _: &str) -> Result<(), String> {
+        Err("No secure credential store is available on this system, so keys can't be saved.".into())
+    }
+    pub fn delete(_: &str) {}
+}

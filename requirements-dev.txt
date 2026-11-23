@@ -1,5 +1,0 @@
--r requirements.txt
-pytest>=8
-pyinstaller>=6.6
-# optional: a faster mind-map layout (pure Python is used without it)
-numpy>=1.26

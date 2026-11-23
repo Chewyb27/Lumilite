@@ -1,0 +1,164 @@
+//! Where Lumi-Nite keeps things.
+//!
+//! Two folders, both chosen by the user at first-run setup (Settings -> Storage changes them later):
+//!
+//!   data        the companion: settings.json, mind/, avatars/, voices/, uploads/, shots/   (small)
+//!   components  the voice engines, their private Python, the download cache and the models  (large, ~16 GB)
+//!
+//! Defaults: %APPDATA%\LumiNite for data and %LOCALAPPDATA%\LumiNite\components for components. The choice itself is
+//! kept in a fixed place, %APPDATA%\LumiNite\locations.json, so the app can always find it. Secrets never live in
+//! either folder (keystore.rs). LUMINITE_HOME overrides the data folder (tests point it at a temp dir).
+
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, RwLock};
+
+static LOCATIONS: LazyLock<RwLock<Option<(PathBuf, PathBuf)>>> = LazyLock::new(|| RwLock::new(None));
+
+fn roaming() -> PathBuf {
+    std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| home().join("AppData").join("Roaming"))
+}
+fn local() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| home().join("AppData").join("Local"))
+}
+fn home() -> PathBuf {
+    std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_else(|| ".".into())
+}
+
+/// The fixed folder that holds locations.json (and is the default data folder).
+pub fn anchor() -> PathBuf {
+    if let Some(h) = std::env::var_os("LUMINITE_HOME") {
+        return PathBuf::from(h);
+    }
+    roaming().join("LumiNite")
+}
+
+pub fn default_data() -> PathBuf {
+    anchor()
+}
+pub fn default_components() -> PathBuf {
+    if let Some(h) = std::env::var_os("LUMINITE_HOME") {
+        return PathBuf::from(h).join("components");
+    }
+    local().join("LumiNite").join("components")
+}
+
+fn locations_file() -> PathBuf {
+    anchor().join("locations.json")
+}
+
+fn load_locations() -> (PathBuf, PathBuf) {
+    let raw: Value = std::fs::read_to_string(locations_file())
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(Value::Null);
+    let pick = |k: &str, d: PathBuf| raw.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(PathBuf::from).unwrap_or(d);
+    (pick("data", default_data()), pick("components", default_components()))
+}
+
+fn locations() -> (PathBuf, PathBuf) {
+    if let Some(l) = LOCATIONS.read().unwrap().clone() {
+        return l;
+    }
+    let l = load_locations();
+    *LOCATIONS.write().unwrap() = Some(l.clone());
+    l
+}
+
+/// Has the user confirmed where things go (the Storage stage of setup)?
+pub fn locations_chosen() -> bool {
+    locations_file().is_file()
+}
+
+pub fn save_locations(data: &Path, components: &Path) -> std::io::Result<()> {
+    let body = json!({"data": data.to_string_lossy(), "components": components.to_string_lossy()});
+    write_atomic(&locations_file(), &serde_json::to_string_pretty(&body).unwrap())?;
+    *LOCATIONS.write().unwrap() = Some((data.to_path_buf(), components.to_path_buf()));
+    Ok(())
+}
+
+pub fn data_dir() -> PathBuf {
+    let d = locations().0;
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+
+pub fn components_dir() -> PathBuf {
+    let d = locations().1;
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+
+pub fn sub(name: &str) -> PathBuf {
+    let p = data_dir().join(name);
+    let _ = std::fs::create_dir_all(&p);
+    p
+}
+
+pub fn mind_dir() -> PathBuf {
+    sub("mind")
+}
+
+/// Where the app's own files are: the folder of the exe, or (in a checkout) the repository root.
+pub fn app_root() -> PathBuf {
+    if let Some(p) = std::env::var_os("LUMINITE_ROOT") {
+        return PathBuf::from(p);
+    }
+    let exe = std::env::current_exe().unwrap_or_default();
+    let mut dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
+    for _ in 0..5 {
+        if dir.join("static").join("index.html").is_file() {
+            return dir;
+        }
+        if !dir.pop() {
+            break;
+        }
+    }
+    std::env::current_dir().unwrap_or_default()
+}
+
+pub fn static_dir() -> PathBuf {
+    app_root().join("static")
+}
+
+pub fn engines_dir() -> PathBuf {
+    app_root().join("engines")
+}
+
+/// Write via a temp file and rename, so a crash mid-write never leaves half a file.
+pub fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    write_atomic_bytes(path, text.as_bytes())
+}
+
+pub fn write_atomic_bytes(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    std::fs::write(&tmp, data)?;
+    std::fs::rename(&tmp, path)
+}
+
+/// Free bytes on the drive that holds `p` (or its nearest existing parent).
+pub fn free_bytes(p: &Path) -> u64 {
+    let mut probe = p.to_path_buf();
+    while !probe.exists() {
+        if !probe.pop() {
+            return 0;
+        }
+    }
+    crate::sys::disk_free(&probe)
+}
+
+pub fn dir_bytes(folder: &Path) -> u64 {
+    walkdir::WalkDir::new(folder)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_file())
+        .filter_map(|e| e.metadata().ok())
+        .map(|m| m.len())
+        .sum()
+}

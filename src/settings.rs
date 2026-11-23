@@ -1,0 +1,248 @@
+//! The companion's settings: one JSON file, merged over defaults on every read.
+//!
+//! The staged setup (storage -> name -> avatar -> voice -> personality -> keys) is a record of which stages the user
+//! has been through; every stage can be revisited, and everything a stage sets can also be changed in settings later.
+//! Secrets are never stored here (keystore.rs); a key accidentally sent to update() is refused.
+
+use crate::paths;
+use serde_json::{Map, Value, json};
+use std::sync::{LazyLock, Mutex};
+
+pub const STAGES: &[&str] = &["storage", "name", "avatar", "voice", "personality", "keys"];
+pub const GIT_LEVELS: &[&str] = &["none", "commit", "branch", "full"];
+pub const ENGINES: &[&str] = &["builtin", "hermes"];
+pub const PROVIDERS: &[&str] = &["nim", "openai", "ollama", "llamacpp", "lmstudio"];
+pub const LOCAL_PROVIDERS: &[&str] = &["ollama", "llamacpp", "lmstudio"];
+pub const VOICE_ENGINES: &[&str] = &["none", "chatterbox", "fish"];
+pub const FALLBACK_NAME: &str = "your AI";
+
+pub fn defaults() -> Value {
+    json!({
+        "name": "",
+        "pronouns": "they/them",
+        "user": {"call_me": "", "pronouns": ""},
+        "setup_done": [],
+        "provider": {"kind": "nim", "base_url": "https://integrate.api.nvidia.com/v1", "model": "z-ai/glm-5.3-flash"},
+        "openai_key_host": "",
+        "engine": "builtin",
+        "hermes": {"url": "http://127.0.0.1:9119", "username": "", "login_provider": "", "model": "", "effort": "medium"},
+        "git_level": "commit",
+        "approvals": {},
+        "always_allow": [],
+        "workspace": "",
+        "recent_workspaces": [],
+        "voice": {"engine": "none", "reference": "", "design_prompt": "", "fish_reference_id": "",
+                  "fish_model": "s1", "autoplay": true, "fish_nc_ack": false},
+        "avatar": {"file": "", "enabled": false},
+        "camera": {"orbit": true, "auto_return": true},
+        "motion": {"energy": 0.55, "gestures": true, "idle_life": true},
+        "performance": {"fps_idle": 30, "pixel_ratio": 1.5},
+        "vision": {"enabled": true, "native": "auto",
+                   "models": ["z-ai/glm-5.3-flash", "nvidia/nemotron-3.5-super-vl-120b-a12b", "meta/muse-glimmer-30b"],
+                   "local_model": "", "describe_max_tokens": 700},
+        "palette": "midnight",
+        "custom_palettes": {},
+        "personality_seed": "",
+        "thoughts": true,
+        "evolve": {"enabled": true, "every_turns": 8},
+        "discord": {"channel_ids": [], "talk_to_bots": true, "max_bot_turns": 4, "autostart": false}
+    })
+}
+
+static LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+const FORBIDDEN: &[&str] = &["key", "token", "password", "secret"];
+
+fn file() -> std::path::PathBuf {
+    paths::data_dir().join("settings.json")
+}
+
+/// Deep merge: objects merge key by key, everything else (lists included) is replaced whole.
+pub fn merge(base: &Value, over: &Value) -> Value {
+    match (base, over) {
+        (Value::Object(b), Value::Object(o)) => {
+            let mut out = b.clone();
+            for (k, v) in o {
+                let merged = match out.get(k) {
+                    Some(existing) if existing.is_object() && v.is_object() => merge(existing, v),
+                    _ => v.clone(),
+                };
+                out.insert(k.clone(), merged);
+            }
+            Value::Object(out)
+        }
+        (_, o) => o.clone(),
+    }
+}
+
+fn migrate(mut raw: Value) -> Value {
+    if !raw.is_object() {
+        return json!({});
+    }
+    if raw.get("palette").and_then(Value::as_str) == Some("lumi") {
+        raw["palette"] = json!("midnight");
+    }
+    if let Some(d) = raw.get_mut("discord").and_then(Value::as_object_mut) {
+        for (old, new) in [("talk_to_lumis", "talk_to_bots"), ("max_lumi_turns", "max_bot_turns")] {
+            if let Some(v) = d.remove(old) {
+                d.entry(new.to_string()).or_insert(v);
+            }
+        }
+    }
+    // the old Python app had no storage stage: anyone who finished setup there has, in effect, chosen the defaults
+    if let Some(done) = raw.get_mut("setup_done").and_then(Value::as_array_mut) {
+        if done.iter().any(|v| v == "keys") && !done.iter().any(|v| v == "storage") {
+            done.insert(0, json!("storage"));
+        }
+    }
+    raw
+}
+
+pub fn load() -> Value {
+    let raw = {
+        let _g = LOCK.lock().unwrap();
+        std::fs::read_to_string(file()).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or(json!({}))
+    };
+    merge(&defaults(), &migrate(raw))
+}
+
+/// A string at a path, or "" (settings are a loose JSON document; this keeps call sites short).
+pub fn s<'a>(v: &'a Value, path: &[&str]) -> &'a str {
+    let mut cur = v;
+    for p in path {
+        match cur.get(p) {
+            Some(x) => cur = x,
+            None => return "",
+        }
+    }
+    cur.as_str().unwrap_or("")
+}
+
+pub fn b(v: &Value, path: &[&str], default: bool) -> bool {
+    let mut cur = v;
+    for p in path {
+        match cur.get(p) {
+            Some(x) => cur = x,
+            None => return default,
+        }
+    }
+    cur.as_bool().unwrap_or(default)
+}
+
+pub fn display_name(st: &Value) -> String {
+    let n = s(st, &["name"]).trim();
+    if n.is_empty() { FALLBACK_NAME.to_string() } else { n.to_string() }
+}
+
+fn refuse_secrets(d: &Map<String, Value>, where_: &str) -> Result<(), String> {
+    for (k, v) in d {
+        let low = k.to_lowercase();
+        if FORBIDDEN.iter().any(|f| low.contains(f))
+            && low != "fish_reference_id"
+            && low != "openai_key_host"
+            && v.as_str().is_some_and(|s| !s.is_empty())
+        {
+            return Err(format!("{where_}{k} looks like a secret; secrets go to the credential store, not settings"));
+        }
+        if let Some(o) = v.as_object() {
+            refuse_secrets(o, &format!("{where_}{k}."))?;
+        }
+    }
+    Ok(())
+}
+
+fn validate(st: &Value) -> Result<(), String> {
+    let one_of = |val: &str, list: &[&str], what: &str| -> Result<(), String> {
+        if list.contains(&val) { Ok(()) } else { Err(format!("{what} must be one of {}", list.join(", "))) }
+    };
+    one_of(s(st, &["git_level"]), GIT_LEVELS, "git_level")?;
+    one_of(s(st, &["engine"]), ENGINES, "engine")?;
+    one_of(s(st, &["provider", "kind"]), PROVIDERS, "provider.kind")?;
+    one_of(s(st, &["voice", "engine"]), VOICE_ENGINES, "voice.engine")?;
+    if let Some(a) = st.get("approvals").and_then(Value::as_object) {
+        for (tool, pol) in a {
+            if !matches!(pol.as_str(), Some("ask" | "allow" | "deny")) {
+                return Err(format!("approval policy for {tool} must be ask, allow or deny"));
+            }
+        }
+    }
+    one_of(s(st, &["vision", "native"]), &["auto", "yes", "no"], "vision.native")?;
+    match st["vision"]["models"].as_array() {
+        Some(m) if m.len() <= 6 && m.iter().all(|x| x.as_str().is_some_and(|s| !s.is_empty())) => {}
+        _ => return Err("vision.models must be a list of up to 6 model names".into()),
+    }
+    if s(st, &["name"]).trim().chars().count() > 40 {
+        return Err("the name must be at most 40 characters".into());
+    }
+    if s(st, &["pronouns"]).chars().count() > 40 || s(st, &["user", "pronouns"]).chars().count() > 40 {
+        return Err("pronouns must be at most 40 characters".into());
+    }
+    if s(st, &["user", "call_me"]).chars().count() > 60 {
+        return Err("what to call you must be at most 60 characters".into());
+    }
+    if s(st, &["voice", "design_prompt"]).chars().count() > 600 {
+        return Err("the voice description must be at most 600 characters".into());
+    }
+    Ok(())
+}
+
+/// Deep-merge patch into the saved settings (lists are replaced whole) and return the result.
+pub fn update(patch: &Value) -> Result<Value, String> {
+    if let Some(o) = patch.as_object() {
+        refuse_secrets(o, "")?;
+    }
+    let merged = merge(&load(), patch);
+    validate(&merged)?;
+    let _g = LOCK.lock().unwrap();
+    paths::write_atomic(&file(), &serde_json::to_string_pretty(&merged).unwrap()).map_err(|e| e.to_string())?;
+    Ok(merged)
+}
+
+pub fn mark_stage(stage: &str) -> Result<Value, String> {
+    if !STAGES.contains(&stage) {
+        return Err(format!("unknown setup stage: {stage}"));
+    }
+    let st = load();
+    let mut done: Vec<Value> = st["setup_done"].as_array().cloned().unwrap_or_default();
+    if !done.iter().any(|v| v == stage) {
+        done.push(json!(stage));
+    }
+    update(&json!({"setup_done": done}))
+}
+
+pub fn setup_complete(st: &Value) -> bool {
+    let done = st["setup_done"].as_array().cloned().unwrap_or_default();
+    !s(st, &["name"]).trim().is_empty() && ["name", "keys"].iter().all(|k| done.iter().any(|v| v == k))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merge_replaces_lists_and_merges_objects() {
+        let a = json!({"a": {"x": 1, "y": 2}, "l": [1, 2]});
+        let b = json!({"a": {"y": 3}, "l": [9]});
+        assert_eq!(merge(&a, &b), json!({"a": {"x": 1, "y": 3}, "l": [9]}));
+    }
+
+    #[test]
+    fn secrets_are_refused() {
+        assert!(refuse_secrets(json!({"provider": {"api_key": "abc"}}).as_object().unwrap(), "").is_err());
+        assert!(refuse_secrets(json!({"voice": {"fish_reference_id": "abc"}}).as_object().unwrap(), "").is_ok());
+        assert!(refuse_secrets(json!({"token": ""}).as_object().unwrap(), "").is_ok());
+    }
+
+    #[test]
+    fn validation() {
+        let mut d = defaults();
+        assert!(validate(&d).is_ok());
+        d["git_level"] = json!("everything");
+        assert!(validate(&d).is_err());
+    }
+
+    #[test]
+    fn old_finished_setups_count_as_storage_chosen() {
+        let m = migrate(json!({"setup_done": ["name", "keys"]}));
+        assert_eq!(m["setup_done"][0], "storage");
+    }
+}

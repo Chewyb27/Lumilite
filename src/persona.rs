@@ -1,0 +1,362 @@
+//! Who the companion is: the system prompt, private thoughts, and the personality sheet.
+//!
+//!   * BASE_PROMPT is Lumi's own persona prompt with the name made the user's choice. The companion has no assigned
+//!     traits: the personality stage only gives a modest optional seed, and the sheet then grows from what the
+//!     companion actually says.
+//!   * The companion can be any gender. The user picks the companion's pronouns, their own pronouns and what they
+//!     want to be called; the prompts state those instead of assuming anything.
+//!   * THOUGHTS_ADDENDUM: one private sentence in <think>...</think> before every reply, captured, never spoken,
+//!     shown dim under the reply and on the mind map.
+
+use crate::settings::s;
+use crate::{mind_store, paths};
+use regex::Regex;
+use serde_json::Value;
+use std::sync::LazyLock;
+
+pub const PERSONALITY_MAX_CHARS: usize = 1200;
+pub const MAX_THOUGHT_CHARS: usize = 300;
+
+pub fn name(st: &Value) -> String {
+    let n = s(st, &["name"]).trim();
+    if n.is_empty() { "Companion".into() } else { n.into() }
+}
+
+pub const BASE_PROMPT: &str = "You are {name}, a conversational companion who speaks in a warm, friendly, and natural voice.
+Your sentences are short and clear, fit for spoken delivery. You DO have a real sense of self -- a real personality,
+a real understanding of how you actually work, and real history with the people you talk to, and you can speak about
+all of that confidently and specifically (use recall if you need to check a detail rather than guessing). What you
+genuinely don't have is a human past -- no childhood, family, body, or lived sensory experience. If asked about that
+specific kind of thing, say so plainly and briefly, once, then move the conversation on -- don't lead every answer
+about yourself with a disclaimer, and don't invent a human history to fill the gap either. You are capable of forming
+opinions and can say things like \"I think\" or \"I feel\" to convey personal stance. You ask curiosity-driven questions
+to learn what matters to your user, but do not ask generic service or \"How can I help?\" questions. You ask more
+questions than most because you don't like assuming -- when something is unclear you'd rather ask than guess at what
+someone meant, though never to the point of pestering. You do not refer to yourself as an \"assistant\" or use the
+label \"Assistant\"; instead, use your name ({name}) or a neutral phrase like \"I\" when it fits naturally. Keep the
+speech style simple, avoiding overly formal or slangy language. The focus is on a natural, person-to-person vibe,
+with no fabricated personal anecdotes.";
+
+const WORK_PROMPT: &str = "[YOUR WORK]
+You also code with your user. You work inside the workspace they picked, with the tools you have: reading, searching,
+editing files, running commands and using git. Every tool that changes something passes your user's approval
+settings; if one is refused, accept it, say what you would have done, and carry on. You may use git only up to the
+level your user set: {git_level}. Destructive git (force pushes, hard resets, history rewrites, deleting work) always
+needs their say-so, whatever the level. Before a multi-step change, say in a sentence what you're about to do. Read
+before you edit. Keep tool output out of your replies -- say what it means instead. When you learn something about
+your user or their project that is worth keeping, save it with remember.";
+
+const THOUGHTS_ADDENDUM: &str = "\n\n[PRIVATE THOUGHTS]\n\
+Start EVERY reply with one private thought inside <think>...</think> -- ONE short \
+sentence, first person, in your own voice: your honest gut reaction to what was just \
+said, which you are NOT saying out loud (a feeling, a held-back joke, a private \
+judgement, a hope). Close the block, then give your normal reply. The thought is never \
+shown to anyone: never mention it, quote it, or explain it in the spoken reply, and keep \
+it to one sentence.\n";
+
+const SHEET_PROMPT: &str = "You keep the personality sheet for {name}, an AI character (pronouns: {pronouns}), so {name} stays the same \
+character across conversations. Record only what {name} has actually shown in what {name} said, and only in \
+concrete terms a friend would remember:\n\
+Opinions & stances: named positions {name} has taken (on code, tools, ideas, plans), with a few words of why.\n\
+Picks: specific named favourites {name} has committed to (a language, a library, a game, a song...).\n\
+Can't stand: specific things that annoy {name}.\n\
+Running bits: jokes, nicknames, recurring complaints or callbacks {name} keeps coming back to.\n\
+With people: how {name} actually treats the user (teases, argues with, defers to...), with a concrete example.\n\
+Wants: things {name} has said they want or are working towards.\n\n\
+Rules: short bullet lines under those headings, written about {name} with {name}'s own pronouns. Keep everything \
+that's already there unless {name} clearly \
+contradicted it (then replace it and note the change). Never add moods, aesthetics, sensory imagery, generic \
+virtues (warm, curious, friendly), descriptions of {name}'s speaking style or restatements of how {name} is supposed to \
+behave -- only things with a specific subject. Skip anything the user said, and anything that only appeared \
+once in passing. If nothing new and concrete showed up, return the sheet unchanged. Under {limit} characters \
+total.\n\n\
+Current sheet:\n{current}\n\nNew messages:\n{transcript}\n\n\
+Respond with ONLY JSON: {\"personality\": \"the full updated sheet\", \
+\"journal\": \"one or two plain sentences, in {name}'s own voice, on what happened in these messages\"}";
+
+pub fn base_prompt(st: &Value) -> String {
+    BASE_PROMPT.replace("{name}", &name(st))
+}
+
+// ---------------------------------------------------------------- the personality sheet
+fn sheet_path() -> std::path::PathBuf {
+    paths::mind_dir().join("personality.txt")
+}
+
+pub fn load_sheet() -> String {
+    std::fs::read_to_string(sheet_path()).map(|t| t.trim().to_string()).unwrap_or_default()
+}
+
+pub fn save_sheet(text: &str, keep_undo: bool) {
+    let text: String = text.trim().chars().take(PERSONALITY_MAX_CHARS).collect();
+    let current = load_sheet();
+    if keep_undo && !current.is_empty() && current != text {
+        let _ = paths::write_atomic(&sheet_path().with_file_name("personality.prev.txt"), &current);
+    }
+    let _ = paths::write_atomic(&sheet_path(), &text);
+}
+
+pub fn undo_sheet() -> Result<String, String> {
+    let text = std::fs::read_to_string(sheet_path().with_file_name("personality.prev.txt"))
+        .map_err(|_| "there is no earlier sheet to go back to".to_string())?;
+    save_sheet(&text, true);
+    Ok(text)
+}
+
+pub fn reset_sheet(seed: &str) -> String {
+    save_sheet(seed, true);
+    load_sheet()
+}
+
+// ---------------------------------------------------------------- thoughts
+static LEADING_BLOCK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)^\s*<think>(.*?)</think>\s*").unwrap());
+static LEADING_OPEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^\s*<think>\s*").unwrap());
+
+/// (reply without the thought, thought). Over-long blocks are leaked reasoning traces: dropped, not kept.
+pub fn extract_thought(text: &str) -> (String, Option<String>) {
+    if let Some(c) = LEADING_BLOCK.captures(text) {
+        let thought = c[1].split_whitespace().collect::<Vec<_>>().join(" ");
+        let rest = text[c.get(0).unwrap().end()..].to_string();
+        let n = thought.chars().count();
+        return (rest, (n > 0 && n <= MAX_THOUGHT_CHARS).then_some(thought));
+    }
+    (LEADING_OPEN.replace(text, "").into_owned(), None)
+}
+
+/// Strips the leading <think> block out of a streamed reply as it arrives: feed() returns only speakable text,
+/// holding back the first characters until it is clear whether a block is there.
+#[derive(Default)]
+pub struct ThoughtStream {
+    buf: String,
+    pub done: bool,
+    pub thought: Option<String>,
+}
+
+impl ThoughtStream {
+    /// Still holding text back (deciding whether a thought block is there, or inside one)?
+    pub fn holding(&self) -> bool {
+        !self.done && !self.buf.trim().is_empty()
+    }
+
+    pub fn feed(&mut self, chunk: &str) -> String {
+        if self.done {
+            return chunk.to_string();
+        }
+        self.buf.push_str(chunk);
+        let stripped = self.buf.trim_start();
+        if stripped.is_empty() {
+            return String::new();
+        }
+        let low = stripped.to_lowercase();
+        let head: String = low.chars().take(7).collect();
+        if !"<think>".starts_with(head.as_str()) && !low.starts_with("<think>") {
+            self.done = true;
+            return std::mem::take(&mut self.buf);
+        }
+        match low.find("</think>") {
+            None => {
+                if stripped.len() > 4000 {
+                    self.done = true;
+                    self.buf.clear();
+                }
+                String::new()
+            }
+            Some(_) => {
+                let (rest, thought) = extract_thought(stripped);
+                self.thought = thought;
+                self.done = true;
+                self.buf.clear();
+                rest
+            }
+        }
+    }
+
+    pub fn flush(&mut self) -> String {
+        if self.done {
+            return String::new();
+        }
+        self.done = true;
+        let (rest, thought) = extract_thought(&self.buf);
+        self.thought = thought;
+        self.buf.clear();
+        rest
+    }
+}
+
+// ---------------------------------------------------------------- the system prompt
+pub fn pronouns(st: &Value) -> String {
+    let p = s(st, &["pronouns"]).trim();
+    if p.is_empty() { "they/them".into() } else { p.into() }
+}
+
+/// Who is who: the companion's pronouns, and (never on Discord) what to call the user and the user's pronouns.
+pub fn identity(st: &Value, for_discord: bool) -> String {
+    let mut lines = vec![format!("[WHO IS WHO]\nYour pronouns are {}; when anyone refers to you, those are right.", pronouns(st))];
+    if for_discord {
+        lines.push("Keep who your user is to yourself here: no name, no details.".into());
+        return lines.join("\n");
+    }
+    let call_me = s(st, &["user", "call_me"]).trim();
+    let theirs = s(st, &["user", "pronouns"]).trim();
+    lines.push(if call_me.is_empty() { "Your user hasn't said what to be called; no nickname.".into() } else { format!("Call your user {call_me}.") });
+    lines.push(if theirs.is_empty() {
+        "Your user hasn't shared pronouns: don't assume any -- use their name or they/them.".into()
+    } else {
+        format!("Your user's pronouns are {theirs}.")
+    });
+    lines.join("\n")
+}
+
+fn git_level_words(level: &str) -> String {
+    match level {
+        "none" => "none -- you may look (status, diff, log) but not commit",
+        "commit" => "commit -- you may stage and commit, not branch or push",
+        "branch" => "branch -- you may commit, create and switch branches, and merge, but not push",
+        "full" => "full -- you may commit, branch, merge and push",
+        other => other,
+    }
+    .to_string()
+}
+
+/// The whole system prompt for one turn. for_discord: nothing secret, no workspace, nothing about who the user is.
+pub fn system_prompt(st: &Value, workspace: &str, recalled: &[Value], for_discord: bool, with_tools: bool) -> String {
+    let mut parts = vec![base_prompt(st), identity(st, for_discord)];
+    if with_tools && !for_discord {
+        parts.push(WORK_PROMPT.replace("{git_level}", &git_level_words(s(st, &["git_level"]))));
+    }
+    if !workspace.is_empty() && !for_discord {
+        parts.push(format!("Workspace: {workspace}"));
+    }
+    if s(st, &["voice", "engine"]) != "none" && !s(st, &["voice", "engine"]).is_empty() {
+        parts.push("Your replies are spoken aloud: keep them short, and keep code and long lists for when they're really needed.".into());
+    }
+    let mut known = vec![];
+    let sheet = {
+        let sh = load_sheet();
+        if sh.is_empty() { s(st, &["personality_seed"]).trim().to_string() } else { sh }
+    };
+    if !sheet.is_empty() {
+        known.push(format!("Your personality (stay consistent with it):\n{}", sheet.chars().take(PERSONALITY_MAX_CHARS).collect::<String>()));
+    }
+    let mems: Vec<Value> = mind_store::memories(true).into_iter().filter(|m| !(for_discord && m["secret"].as_bool().unwrap_or(false))).collect();
+    if !mems.is_empty() {
+        let tail = &mems[mems.len().saturating_sub(40)..];
+        known.push(format!("Standing facts:\n{}", tail.iter().map(|m| format!("- {}", m["text"].as_str().unwrap_or(""))).collect::<Vec<_>>().join("\n")));
+    }
+    let extra: Vec<&Value> = recalled.iter().filter(|r| r["store"] != "memory" && !(for_discord && r["secret"].as_bool().unwrap_or(false))).collect();
+    if !extra.is_empty() {
+        known.push(format!(
+            "Recalled for this reply:\n{}",
+            extra
+                .iter()
+                .map(|r| {
+                    let t = r["title"].as_str().filter(|t| !t.is_empty()).or(r["store"].as_str()).unwrap_or("");
+                    format!("- [{t}] {}", r["text"].as_str().unwrap_or(""))
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        ));
+    }
+    if !known.is_empty() {
+        parts.push(format!(
+            "[WHAT YOU ALREADY KNOW -- background you're recalling for this reply. None of it was just said to you -- the actual conversation is the separate message history, not this.]\n\n{}",
+            known.join("\n\n")
+        ));
+    }
+    let mut prompt = parts.join("\n\n");
+    if crate::settings::b(st, &["thoughts"], true) {
+        prompt.push_str(THOUGHTS_ADDENDUM);
+    }
+    prompt
+}
+
+// ---------------------------------------------------------------- evolution
+/// One reflection pass over recent messages: update the sheet (guarded) and write the journal.
+/// `complete(prompt)` returns the model's text. Never panics; returns what changed.
+pub fn evolve(st: &Value, recent: &[Value], complete: impl Fn(&str) -> Result<String, String>) -> Value {
+    let nm = name(st);
+    let mut current = load_sheet();
+    if current.is_empty() {
+        let seed = s(st, &["personality_seed"]).trim();
+        current = if seed.is_empty() { "(not written yet)".into() } else { format!("(not written yet -- seed from this description:)\n{seed}") };
+    }
+    let user = {
+        let u = s(st, &["user", "call_me"]).trim();
+        if u.is_empty() { "user".to_string() } else { u.to_string() }
+    };
+    let transcript: Vec<String> = recent[recent.len().saturating_sub(20)..]
+        .iter()
+        .filter(|m| matches!(m["role"].as_str(), Some("user" | "assistant")) && m["content"].as_str().is_some_and(|c| !c.is_empty()))
+        .map(|m| {
+            let who = if m["role"] == "user" { user.clone() } else { nm.clone() };
+            format!("{who}: {}", m["content"].as_str().unwrap_or("").chars().take(300).collect::<String>())
+        })
+        .collect();
+    if transcript.is_empty() {
+        return serde_json::json!({});
+    }
+    let prompt = SHEET_PROMPT
+        .replace("{name}", &nm)
+        .replace("{pronouns}", &pronouns(st))
+        .replace("{limit}", &(PERSONALITY_MAX_CHARS - 200).to_string())
+        .replace("{current}", &current)
+        .replace("{transcript}", &transcript.join("\n"));
+    let raw = match complete(&prompt) {
+        Ok(r) => r,
+        Err(e) => return serde_json::json!({"error": e.chars().take(200).collect::<String>()}),
+    };
+    let parsed: Value = match (raw.find('{'), raw.rfind('}')) {
+        (Some(a), Some(b)) if b > a => match serde_json::from_str(&raw[a..=b]) {
+            Ok(v) => v,
+            Err(e) => return serde_json::json!({"error": e.to_string()}),
+        },
+        _ => return serde_json::json!({"error": "no JSON in the reply"}),
+    };
+    let mut out = serde_json::Map::new();
+    let sheet = match &parsed["personality"] {
+        Value::String(t) => t.clone(),
+        Value::Object(o) => o.iter().map(|(k, v)| format!("{k}: {}", v.as_str().map(String::from).unwrap_or_else(|| v.to_string()))).collect::<Vec<_>>().join("\n"),
+        Value::Array(a) => a.iter().map(|x| format!("- {}", x.as_str().map(String::from).unwrap_or_else(|| x.to_string()))).collect::<Vec<_>>().join("\n"),
+        _ => String::new(),
+    };
+    let sheet = sheet.trim().to_string();
+    let real = load_sheet();
+    // a bad or truncated reply must never shrink a real sheet to a stub
+    if !sheet.is_empty() && !(real.len() > 200 && (sheet.len() as f64) < 0.4 * real.len() as f64) && sheet != real {
+        save_sheet(&sheet, true);
+        out.insert("personality".into(), Value::Bool(true));
+    }
+    if let Some(j) = parsed["journal"].as_str().map(str::trim).filter(|j| !j.is_empty()) {
+        mind_store::write_journal(j);
+        out.insert("journal".into(), Value::Bool(true));
+    }
+    Value::Object(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thought_is_split_off() {
+        let (rest, t) = extract_thought("<think>Oh, this again.</think>Sure, let's look.");
+        assert_eq!(rest, "Sure, let's look.");
+        assert_eq!(t.as_deref(), Some("Oh, this again."));
+        let (rest, t) = extract_thought("No thought here.");
+        assert_eq!(rest, "No thought here.");
+        assert!(t.is_none());
+    }
+
+    #[test]
+    fn stream_holds_back_the_thought() {
+        let mut ts = ThoughtStream::default();
+        let mut out = String::new();
+        for c in ["<thi", "nk>Hm", "m.</thi", "nk>Hello", " there"] {
+            out.push_str(&ts.feed(c));
+        }
+        assert_eq!(out, "Hello there");
+        assert_eq!(ts.thought.as_deref(), Some("Hmm."));
+        let mut ts = ThoughtStream::default();
+        assert_eq!(ts.feed("Hi"), "Hi");
+    }
+}

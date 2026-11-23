@@ -1,10 +1,6 @@
+/target/
+/dist/
+/build/
+vendor/bin/
 __pycache__/
 *.pyc
-build/
-dist/
-.pytest_cache/
-*.spec.bak
-.venv/
-venv/
-Lumi-Nite.spec
-vendor/bin/

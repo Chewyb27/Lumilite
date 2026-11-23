@@ -11,6 +11,7 @@ import * as palettes from "./palettes.js";
 import { openSetup } from "./setup.js";
 import { openSettings } from "./settings.js";
 import { createAttachments, renderAttachments } from "./attachments.js";
+import { startTask, loadDurations, toolLabel, resultLine, fmtDuration } from "./task_bubbles.js";
 
 const $ = (s) => document.querySelector(s);
 export const app = { state: null, room: null, map: null, palette: null };
@@ -29,7 +30,9 @@ function ensureAudio() {
   return audioCtx;
 }
 const speakQueue = [];
+speakQueue.spoken = [];      // the text of each clip, in order, so the avatar can time gestures to it
 let speakBusy = false;
+function nextChunk() { const t = speakQueue.shift(); speakQueue.spoken.push(t); return t; }
 // A reply is spoken a sentence or two at a time: the first sentence starts playing as soon as it is ready instead of
 // after the whole reply has been rendered, and the next piece is prepared while the current one plays.
 export function speechChunks(text, max = 240) {
@@ -55,21 +58,24 @@ export async function speak(text) {
   let pending = null;
   try {
     while (pending || speakQueue.length) {
-      const r = await (pending || fetchSpeech(speakQueue.shift()));
+      const r = await (pending || fetchSpeech(nextChunk()));
       pending = null;
       if (!r.ok) {
         let e = "";
         try { e = (await r.json()).error; } catch { /* */ }
         speakQueue.length = 0;
+        speakQueue.spoken.length = 0;
         toast(e || "The voice isn't available right now. Open Settings → Voice to see why.", 12000);
         break;
       }
       const audio = await r.arrayBuffer();
-      if (speakQueue.length) pending = fetchSpeech(speakQueue.shift());
-      await playAudio(audio);
+      const said = speakQueue.spoken.shift() || "";
+      if (speakQueue.length) pending = fetchSpeech(nextChunk());
+      await playAudio(audio, said);
     }
   } catch (e) {
     speakQueue.length = 0;
+    speakQueue.spoken.length = 0;
     toast(`The voice stopped: ${e.message || e}. Open Settings → Voice to check it.`, 12000);
   } finally {
     speakBusy = false;
@@ -90,7 +96,8 @@ export function watchVoiceSetup() {
   }, 4000);
 }
 // Play audio through the analyser, so the visualizer ring and the mind map move with it.
-export async function playAudio(arrayBuffer) {
+// `text` (optional) is what the clip says: the avatar times its gestures to it (questions, emphasis, lists, greetings).
+export async function playAudio(arrayBuffer, text = "") {
   const ctx = ensureAudio();
   if (ctx.state === "suspended") await ctx.resume();
   const buf = await ctx.decodeAudioData(arrayBuffer);
@@ -99,7 +106,8 @@ export async function playAudio(arrayBuffer) {
     src.buffer = buf;
     src.connect(analyser);
     speakingNow++;
-    src.onended = () => { speakingNow--; done(); };
+    app.room?.speak(text, buf.duration);
+    src.onended = () => { speakingNow--; if (!speakingNow) app.room?.speak(null); done(); };
     src.start();
   });
 }
@@ -112,6 +120,7 @@ export function applyLook(settings) {
   palettes.applyCss(p);
   if (app.room) app.room.setColors(palettes.roomColors(p));
   else app.room = createRoom($(".room-canvas"), { colors: palettes.roomColors(p), getAnalyser: liveAnalyser });
+  app.room.configure({ camera: settings.camera, motion: settings.motion, performance: settings.performance });
   const key = JSON.stringify(palettes.mindPalette(p));
   if (app.mapKey !== key) {
     app.map?.destroy();
@@ -242,7 +251,48 @@ log.addEventListener("click", (e) => {
   if (/^https?:/i.test(a.href)) window.open(a.href, "_blank", "noopener");
 });
 
-function addMsg(role, text, thought, files) {
+// When a message was sent, small under its bubble (style.css [data-time]::after -- an attribute, so a reply
+// re-rendered while it streams keeps it). Today: the time; this week: the day too; older: the date.
+// `at` is epoch seconds; undefined means now, null means unknown.
+function stampMessage(el, at) {
+  if (at === null || !el) return el;
+  const d = at === undefined ? new Date() : new Date(at * 1000);
+  if (Number.isNaN(d.getTime())) return el;
+  const now = new Date();
+  const time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  let label = time;
+  if (d.toDateString() !== now.toDateString()) {
+    const days = (now - d) / 86400000;
+    label = days < 6 ? `${d.toLocaleDateString([], { weekday: "short" })} ${time}`
+      : `${d.toLocaleDateString([], { day: "numeric", month: "short", ...(d.getFullYear() !== now.getFullYear() ? { year: "numeric" } : {}) })}, ${time}`;
+  }
+  el.dataset.time = label;
+  el.title = d.toLocaleString();
+  return el;
+}
+
+// The line under a finished reply: what thought it, how long it took, how much work it was.
+function statsLine(stats) {
+  if (!stats) return "";
+  const bits = [];
+  if (stats.model) bits.push(String(stats.model).split("/").pop());
+  if (stats.seconds != null) bits.push(fmtDuration(stats.seconds * 1000));
+  if (stats.tools) bits.push(`${stats.tools} tool${stats.tools === 1 ? "" : "s"}`);
+  if (stats.rounds > 1) bits.push(`${stats.rounds} steps`);
+  if (stats.context_tokens) bits.push(`~${stats.context_tokens >= 1000 ? `${(stats.context_tokens / 1000).toFixed(1)}k` : stats.context_tokens} tokens of context`);
+  return bits.join(" · ");
+}
+function addStats(el, stats) {
+  const line = statsLine(stats);
+  if (!el || !line) return;
+  el.querySelector(".msg-stats")?.remove();
+  const s = document.createElement("div");
+  s.className = "msg-stats";
+  s.textContent = line;
+  el.appendChild(s);
+}
+
+function addMsg(role, text, thought, files, at) {
   const el = document.createElement("div");
   el.className = `msg ${role}`;
   if (role === "ai") el.innerHTML = md(text); else el.textContent = text;
@@ -253,18 +303,81 @@ function addMsg(role, text, thought, files) {
     t.textContent = thought;
     el.appendChild(t);
   }
+  if (role !== "error") stampMessage(el, at);
   log.appendChild(el);
   scrollDown();
   return el;
 }
 
-function addTool(name, summary) {
-  const el = document.createElement("div");
-  el.className = "tool";
-  el.innerHTML = `<details><summary>⚙ ${esc(summary || name)}</summary><pre>…</pre></details>`;
-  log.appendChild(el);
-  scrollDown();
-  return el;
+// ---- what the agent is doing right now, as progress bubbles (task_bubbles.js): reading the message or a tool's
+// result, forming its private thought, writing a tool call, running a tool. Each has a bar and a clock while it runs
+// and keeps the result and the time taken when it ends.
+function turnTasks() {
+  let model = app.state?.settings?.provider?.model || "the model";
+  const short = () => String(model).split("/").pop();
+  let reading = null, thinking = null, writing = null, compact = null, lastTool = "";
+  const tools = new Map();
+  const nearBottom = () => log.scrollHeight - log.scrollTop - log.clientHeight < 120;
+  const start = (opts) => { const stick = nearBottom(); const t = startTask(log, opts); if (stick) scrollDown(); return t; };
+  const endReading = () => { if (reading && !reading.done) reading.finish({ label: reading.label.replace(" is reading", " read") }); reading = null; };
+  const endThinking = () => { if (thinking && !thinking.done) thinking.finish({ label: "Thought it over" }); thinking = null; };
+  const endWriting = () => { if (writing && !writing.done) writing.finish({}); writing = null; };
+  const tokens = (n) => `${n >= 1000 ? `${(n / 1000).toFixed(1)}k` : n} tokens of context`;
+  return {
+    phase(ev) {
+      if (ev.model) model = ev.model;
+      if (ev.phase === "reading") {
+        endThinking(); endWriting();
+        if (reading && !reading.done) return;
+        reading = start({ icon: "📖", className: "tb-compact", estimateKey: `first:${short()}:${ev.why === "result" ? "result" : "message"}`,
+          label: ev.why === "result" ? `${short()} is reading the ${lastTool || "tool"} result` : `${short()} is reading your message`,
+          detail: ev.context_tokens ? tokens(ev.context_tokens) : "" });
+      } else if (ev.phase === "thinking") {
+        endReading();
+        if (!thinking) thinking = start({ icon: "💭", className: "tb-compact", label: "Forming a thought", estimateKey: `think:${short()}` });
+      } else if (ev.phase === "replying") {
+        endReading(); endThinking();
+      } else if (ev.phase === "writing") {
+        endReading(); endThinking();
+        if (ev.chars && writing) { writing.update({ detail: `${ev.chars.toLocaleString()} characters so far` }); return; }
+        if (!writing && ev.tool !== undefined) {
+          const name = String(ev.tool || "tool");
+          const code = /write_file|edit_file|run_command|patch|execute_code|terminal/.test(name);
+          writing = start({ icon: "✍️", className: "tb-compact", label: `Writing the ${name.replace(/_/g, " ")} call${code ? " (code)" : ""}`, estimateKey: `gen:${name}` });
+        }
+      } else if (ev.phase === "compacting") {
+        endReading();
+        if (!compact || compact.done) compact = start({ icon: "🗜️", label: "Compacting the conversation", detail: ev.detail || "", estimateKey: "compact" });
+      }
+    },
+    toolStart(ev) {
+      endReading(); endThinking(); endWriting();
+      const { label, detail } = toolLabel(ev.name, ev.summary);
+      const t = start({ icon: ev.name === "look" ? "👁️" : "🔧", label, detail, estimateKey: `tool:${ev.name}` });
+      tools.set(ev.id || ev.name, t);
+      return t;
+    },
+    waiting(ev) {
+      const t = [...tools.values()].reverse().find((x) => !x.done);
+      if (t) t.update({ icon: "✋", detail: `${t.el.querySelector(".tb-detail").textContent || ev.summary} · waiting for your answer` });
+    },
+    toolEnd(ev) {
+      const key = tools.has(ev.id) ? ev.id : ev.name;
+      const t = tools.get(key) || this.toolStart(ev);
+      const res = resultLine(ev.output, ev.ok);
+      t.finish({ result: res.text, ok: res.ok && ev.ok !== false, durationMs: ev.ms, output: ev.output });
+      tools.delete(key);
+      tools.delete(ev.id || ev.name);
+      lastTool = String(ev.name || "tool").replace(/_/g, " ");
+      return t.el;
+    },
+    end(ok) {
+      endReading(); endThinking(); endWriting();
+      for (const t of tools.values()) t.finish({ ok, result: ok ? "" : "the turn ended before it finished" });
+      tools.clear();
+      if (compact && !compact.done) compact.finish({ ok, label: ok ? "Compacted the conversation" : "Compacting stopped" });
+    },
+  };
 }
 
 function colourDiff(text) {
@@ -307,11 +420,16 @@ async function send(text, files = []) {
   addMsg("user", text, null, files);
   setAgentState("thinking");
   let bubble = null, said = "", failed = false;
-  const tools = new Map();
+  const tasks = turnTasks();
   controller = new AbortController();
   try {
     await stream("/api/chat", { text, attachments: files.map((f) => f.id) }, (ev) => {
       switch (ev.type) {
+        case "phase":
+          tasks.phase(ev);
+          if (ev.phase === "writing") setAgentState("working", "Writing a tool call");
+          else if (ev.phase === "reading" || ev.phase === "thinking") setAgentState("thinking");
+          break;
         case "text":
           said += ev.text;
           if (!bubble) { bubble = addMsg("ai", ""); setAgentState("replying"); }
@@ -329,13 +447,11 @@ async function send(text, files = []) {
         case "tool":
           if (ev.phase === "start") {
             bubble = null; said = "";
-            tools.set(ev.name, addTool(ev.name, ev.summary));
-            setAgentState("working", `Working · ${ev.summary || ev.name}`);
+            tasks.toolStart(ev);
+            setAgentState("working", `Working · ${toolLabel(ev.name, ev.summary).label}`);
             app.room.ripple("ripple");
           } else {
-            const el = tools.get(ev.name) || addTool(ev.name, ev.name);
-            el.classList.add(ev.ok ? "ok" : "fail");
-            el.querySelector("pre").textContent = ev.output || "";
+            const el = tasks.toolEnd(ev);
             if (ev.image) {      // a screenshot the companion took: show it (fetched with the token, as <img src> can't send it)
               api(`/api/shots/${encodeURIComponent(ev.image)}`, { raw: true }).then(async (r) => {
                 if (!r.ok) return;
@@ -348,21 +464,25 @@ async function send(text, files = []) {
                 scrollDown();
               }).catch(() => {});
             }
-            tools.delete(ev.name);
             setAgentState("thinking");
           }
           break;
         case "approval":
+          tasks.waiting(ev);
           addApproval(ev);
           setAgentState("waiting");
           app.room.react("notice");
           break;
         case "done":
+          tasks.end(true);
+          if (!bubble && ev.stats) bubble = [...log.querySelectorAll(".msg.ai")].pop();
+          addStats(bubble, ev.stats);
           app.room.ripple("done");
           app.room.react("done");
           if (ev.reply && $(".speak").checked) speak(ev.reply);
           break;
         case "error":
+          tasks.end(false);
           addMsg("error", ev.message);
           failed = true;
           app.room.react("error");
@@ -370,6 +490,7 @@ async function send(text, files = []) {
       }
     }, controller.signal);
   } catch (e) {
+    tasks.end(false);
     if (e.name !== "AbortError") { addMsg("error", e.message || String(e)); failed = true; app.room.react("error"); }
   } finally {
     busy = false;
@@ -391,8 +512,13 @@ async function loadHistory() {
   }
   for (const m of history.slice(-60)) {
     // a message with attachments is stored with the files' text inside it: show what was typed, and the files as chips
-    if (m.role === "user") addMsg("user", m.attachments ? m.content.split("\n\n[Attached: ")[0] : m.content, null, m.attachments);
-    else if (m.role === "assistant") addMsg("ai", m.content, m.thought);
+    const at = m.t ?? null;
+    if (m.role === "user") addMsg("user", m.attachments ? m.content.split("\n\n[Attached: ")[0] : m.content, null, m.attachments, at);
+    else if (m.role === "assistant") {
+      const el = addMsg("ai", m.content, m.thought, null, at);
+      const used = (m.tools || []).length;
+      if (used || m.took) addStats(el, { tools: used, seconds: m.took });
+    }
   }
   // a turn still waiting on you (the window reloaded mid-turn): its approvals come back
   try { for (const req of (await get("/api/approvals")).pending) addApproval(req); } catch { /* none */ }
@@ -432,8 +558,8 @@ function dragBars() {
 // ---------------------------------------------------------------- start
 async function pickWorkspace() {
   let path = "";
-  if (window.pywebview?.api?.pick_folder) path = await window.pywebview.api.pick_folder();
-  else path = prompt(`Folder for ${aiName()} to work in:`, app.state?.settings.workspace || "") || "";
+  try { path = (await post("/api/pick-folder", { title: `Folder for ${aiName()} to work in`, start: app.state?.settings.workspace || "" })).path; }
+  catch { path = prompt(`Folder for ${aiName()} to work in:`, app.state?.settings.workspace || "") || ""; }
   if (!path) return;
   try { await post("/api/workspace", { path }); await refresh(); toast("Workspace set."); }
   catch (e) { toast(e.message); }
@@ -452,6 +578,7 @@ async function start() {
     return;
   }
   dragBars();
+  loadDurations();
   const st = await refresh();
   applyLook(st.settings);
   loadAvatar(st.settings);

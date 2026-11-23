@@ -137,7 +137,9 @@ export function avatarForm(el, st) {
         <button class="danger remove">Remove</button>` : ""}
     </div>
     <p class="hint">Only use models you have the rights to. VRoid Studio makes free ones you own. Files stay on this PC.</p>
-    <p class="status hint"></p>`;
+    <p class="status hint"></p>
+    <div class="motion-slot"></div>`;
+  motionForm(q(el, ".motion-slot"), st);
   q(el, ".pick").addEventListener("click", () => q(el, ".vrm").click());
   q(el, ".vrm").addEventListener("change", async (e) => {
     const f = e.target.files[0];
@@ -246,6 +248,7 @@ export function voiceForm(el, st) {
       const h = hw || {};
       html = `<h4>Set up voice on this PC</h4>
         <p class="hint">${esc(h.summary || "")}</p>
+        <p class="hint">It installs into <code>${esc(st.folder || "")}</code> (<a href="#" class="vs-where">change the folder</a>).</p>
         <p class="hint">One download does everything: the speech engine, the voice designer and their models. It downloads
           about <b>${h.download_gb || "?"} GB</b> and needs about ${h.need_gb || "?"} GB of disk space (this drive has
           ${h.free_gb ?? "?"} GB free). That takes from ten minutes to an hour or more, depending on your internet. Text chat keeps working the whole time, and you can pause and continue.</p>
@@ -255,6 +258,12 @@ export function voiceForm(el, st) {
     }
     vs.innerHTML = html;
     q(vs, ".vs-start")?.addEventListener("click", () => act("start"));
+    q(vs, ".vs-where")?.addEventListener("click", async (e) => {
+      e.preventDefault();
+      if (!document.querySelector(".modal.setup").hidden) { toast("Go back to stage 1 (Storage) to choose the voice folder."); return; }
+      const { openSettings } = await import("./settings.js");
+      openSettings("storage");
+    });
     q(vs, ".vs-pause")?.addEventListener("click", () => act("pause"));
     q(vs, ".vs-repair")?.addEventListener("click", (e) => { e.preventDefault(); if (confirm("Install the voice engines again? Downloads already on this PC are reused.")) act("repair"); });
     q(vs, ".vs-remove")?.addEventListener("click", async (e) => {
@@ -855,7 +864,7 @@ export async function discordForm(el, st) {
     <ol class="hint">
       <li>Make an application + bot at discord.com/developers, turn on the <b>Message Content</b> intent, copy its token.</li>
       <li>Paste the token under Keys, invite the bot to the server, and list the channel ids it may talk in.</li>
-      <li>Install the Discord component (Components tab), then Start.</li>
+      <li>Press Start. (Discord support is built in -- nothing else to install.)</li>
     </ol>
     <label class="field"><span>Channel ids (comma separated)</span><input type="text" class="chan" value="${esc((d.channel_ids || []).join(", "))}"></label>
     <label class="row"><input type="checkbox" class="bots" ${d.talk_to_bots ? "checked" : ""}> Chat with other people's AI companions (bots) when they mention ${nm()}</label>
@@ -879,24 +888,114 @@ export async function discordForm(el, st) {
   return form;
 }
 
-export async function componentsForm(el) {
-  const c = await get("/api/components");
-  const job = (j) => (j ? `<pre class="log-box">${esc((j.log || []).slice(-40).join("\n"))}</pre><p class="hint">${esc(j.state)}</p>` : "");
+// ---------------------------------------------------------------- storage: where things go
+// Setup's first stage and Settings -> Storage. Two folders: the companion's data (small) and voice (large). In setup
+// the choice is confirmed on Next; in Settings a change moves what is already there (with progress for voice).
+export async function storageForm(el, st, { setup = false } = {}) {
+  let info = await get(`/api/storage${setup ? "" : "?measure=true"}`);
+  const gbText = (n) => `${Number(n || 0).toFixed(n >= 10 ? 0 : 1)} GB`;
+  const spaceLine = (free, need) => `<span class="${free >= need ? "space-ok" : "space-low"}">${gbText(free)} free on that drive</span>`;
   el.innerHTML = `
-    <h3>Components</h3>
-    <p class="lead">Extra parts, only if you want them. They install under your Lumi-Nite folder (no admin rights) and
-      need nothing else on this PC.${c.tool ? "" : ' <b class="bad-text">This copy is missing its installer tool -- reinstall Lumi-Nite.</b>'}</p>
-    <h4>Discord (discord.py, MIT)</h4>
-    <div class="row">${c.discord.installed ? '<span class="ok-text">Installed</span>' : '<button data-i="discord">Install</button>'}</div>${job(c.discord.job)}
-    <h4>Voice</h4>
-    <p class="hint">Voice is set up, repaired and removed under Settings → Voice.</p>`;
-  qa(el, "[data-i]").forEach((b) => b.addEventListener("click", async () => {
-    try { await post(`/api/components/${b.dataset.i}/install`); } catch (e) { toast(e.message); }
-    const tick = setInterval(async () => {
-      if (!el.isConnected) return clearInterval(tick);
-      await componentsForm(el);
-      const s = await get("/api/components");
-      if (s[b.dataset.i]?.job?.state !== "running") clearInterval(tick);
-    }, 2000);
-  }));
+    <h3>Where should ${setup ? "things go" : "Lumi-Nite keep things"}?</h3>
+    <p class="lead">${setup ? "Two folders. The defaults are fine for most people -- change them if your main drive is small or you keep big things on another drive." :
+      "Change a folder and what is already in it moves there."}</p>
+    <h4>Your companion's data</h4>
+    <p class="hint">Settings, memories, journal, conversation, avatar and voice sample. Small (a few MB). Keys are never stored here -- they stay in Windows Credential Manager.</p>
+    <div class="folder-pick"><input type="text" class="f-data" value="${esc(info.data.path)}" spellcheck="false">
+      <button type="button" class="pick-data">Choose…</button>
+      <p class="hint d-space">${spaceLine(info.data.free_gb, 1)}</p></div>
+    <h4>Voice engines and models</h4>
+    <p class="hint">Only used if you turn on a voice on this PC: the speech engine, the voice designer, a private copy of
+      Python and the voice models. About <b>16 GB</b> once set up${info.components.used_gb ? ` (${gbText(info.components.used_gb)} there now)` : ""}.
+      A fast drive (SSD) makes the voice start quicker.</p>
+    <div class="folder-pick"><input type="text" class="f-comp" value="${esc(info.components.path)}" spellcheck="false">
+      <button type="button" class="pick-comp">Choose…</button>
+      <p class="hint c-space">${spaceLine(info.components.free_gb, 16)}</p></div>
+    <div class="row">${setup ? `<button type="button" class="defaults">Use the defaults</button>` : `<button type="button" class="apply primary">Move to these folders</button>
+      <button type="button" class="reveal-data">Open the data folder</button><button type="button" class="reveal-comp">Open the voice folder</button>`}</div>
+    <div class="move-box"></div>`;
+  const pick = (cls, title) => q(el, cls === "data" ? ".pick-data" : ".pick-comp").addEventListener("click", async () => {
+    const input = q(el, cls === "data" ? ".f-data" : ".f-comp");
+    try {
+      const r = await post("/api/pick-folder", { title, start: input.value });
+      if (r.path) input.value = cls === "comp" && !/lumi-?nite/i.test(r.path) ? `${r.path.replace(/[\\/]+$/, "")}\\Lumi-Nite voice` : r.path;
+    } catch (e) { toast(e.message); }
+  });
+  pick("data", "Folder for your companion's data");
+  pick("comp", "Folder for voice engines and models");
+  q(el, ".defaults")?.addEventListener("click", () => {
+    q(el, ".f-data").value = info.defaults.data;
+    q(el, ".f-comp").value = info.defaults.components;
+  });
+  q(el, ".reveal-data")?.addEventListener("click", () => post("/api/reveal", { what: "data" }));
+  q(el, ".reveal-comp")?.addEventListener("click", () => post("/api/reveal", { what: "components" }));
+  const box = q(el, ".move-box");
+  let tick = null;
+  async function follow() {
+    clearTimeout(tick);
+    if (!el.isConnected) return;
+    info = await get("/api/storage");
+    const m = info.move || {};
+    if (m.state === "running") {
+      const pct = m.total ? Math.min(99, Math.round((100 * m.done) / m.total)) : 0;
+      box.innerHTML = `<p class="hint">Moving the voice files… ${gbText((m.done || 0) / 1024 ** 3)} of ${gbText((m.total || 0) / 1024 ** 3)}</p>
+        <div class="meter"><i style="width:${pct}%"></i></div>`;
+      tick = setTimeout(follow, 1000);
+    } else if (m.state === "done") {
+      box.innerHTML = `<p class="hint ok-text">Moved. ${info.voice_installed ? "" : "If voice was set up, open Settings → Voice and press Continue: the engines reinstall quickly from the moved files."}</p>`;
+    } else if (m.state === "failed") {
+      box.innerHTML = `<div class="warn">${esc(m.error)}</div>`;
+    }
+  }
+  q(el, ".apply")?.addEventListener("click", async () => {
+    const data = q(el, ".f-data").value.trim(), components = q(el, ".f-comp").value.trim();
+    if (info.voice_installed && components !== info.components.path
+      && !confirm("Move the voice files to the new folder? Voice can't be used while they move, and the engines are reinstalled afterwards (quickly).")) return;
+    try {
+      await post("/api/storage", { data, components });
+      toast("Folders updated.");
+      follow();
+    } catch (e) { toast(e.message, 9000); }
+  });
+  follow();
+  return {
+    async save() {
+      if (!setup) return;
+      await post("/api/storage/confirm", { data: q(el, ".f-data").value.trim(), components: q(el, ".f-comp").value.trim() });
+    },
+  };
+}
+
+// ---------------------------------------------------------------- how the avatar moves, the camera, smoothness
+export function motionForm(el, st) {
+  const s = st.settings, m = s.motion || {}, c = s.camera || {}, p = s.performance || {};
+  el.innerHTML = `
+    <h4>Movement</h4>
+    <p class="hint">${nm()} moves without any extra AI model: breathing, blinking, glancing around, shifting weight,
+      small habits while idle, and hand gestures and nods timed to the voice.</p>
+    <label class="field"><span>Energy: calm ↔ lively</span><input type="range" class="m-energy" min="0" max="1" step="0.05" value="${m.energy ?? 0.55}"></label>
+    <label class="row"><input type="checkbox" class="m-gestures" ${m.gestures !== false ? "checked" : ""}> Gesture while speaking</label>
+    <label class="row"><input type="checkbox" class="m-idle" ${m.idle_life !== false ? "checked" : ""}> Little habits while idle (stretching, looking around)</label>
+    <h4>Camera</h4>
+    <p class="hint">Drag in the room to look around ${nm()}, scroll to zoom, right-drag (or Shift-drag) to move the view, double-click to put it back.</p>
+    <label class="row"><input type="checkbox" class="c-orbit" ${c.orbit !== false ? "checked" : ""}> Let me move the camera</label>
+    <label class="row"><input type="checkbox" class="c-return" ${c.auto_return !== false ? "checked" : ""}> Drift back to the front after a while</label>
+    <h4>Smoothness</h4>
+    <div class="grid2">
+      <label class="field"><span>Frame rate while nothing is happening</span><select class="p-fps">
+        ${[[20, "20 fps (lightest)"], [30, "30 fps (default)"], [60, "60 fps (smoothest)"]].map(([v, t]) => `<option value="${v}" ${(p.fps_idle ?? 30) === v ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+      <label class="field"><span>Detail</span><select class="p-ratio">
+        ${[[1, "Standard (lightest)"], [1.5, "High (default)"], [2, "Sharpest"]].map(([v, t]) => `<option value="${v}" ${(p.pixel_ratio ?? 1.5) === v ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+    </div>`;
+  const save = async () => {
+    await saveSettings({
+      motion: { energy: +q(el, ".m-energy").value, gestures: q(el, ".m-gestures").checked, idle_life: q(el, ".m-idle").checked },
+      camera: { orbit: q(el, ".c-orbit").checked, auto_return: q(el, ".c-return").checked },
+      performance: { fps_idle: +q(el, ".p-fps").value, pixel_ratio: +q(el, ".p-ratio").value },
+    });
+    const fresh = await get("/api/state");
+    app.room?.configure({ camera: fresh.settings.camera, motion: fresh.settings.motion, performance: fresh.settings.performance });
+  };
+  qa(el, "input, select").forEach((i) => i.addEventListener("change", () => save().catch((e) => toast(e.message))));
+  return {};
 }

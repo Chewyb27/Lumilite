@@ -67,7 +67,8 @@ fn err(code: u16, msg: impl Into<String>) -> Out {
 }
 
 static IMPORTMAP_HASH: LazyLock<String> = LazyLock::new(|| {
-    let html = std::fs::read_to_string(paths::static_dir().join("index.html")).unwrap_or_default();
+    // the browser hashes the script as parsed, and HTML parsing turns CRLF into LF
+    let html = std::fs::read_to_string(paths::static_dir().join("index.html")).unwrap_or_default().replace("\r\n", "\n");
     let re = regex::Regex::new(r#"(?s)<script type="importmap">(.*?)</script>"#).unwrap();
     re.captures(&html)
         .map(|c| format!("'sha256-{}'", base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(c[1].as_bytes()))))

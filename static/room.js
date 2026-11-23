@@ -7,6 +7,10 @@
 //           pool of light and a contact shadow on the floor, and a backdrop that glows a little at the horizon
 //   avatar  framed to fit the panel (from the knees up when the panel is short); how the avatar moves is
 //           avatar_motion.js, and the arms are kept out of the body by body_collision.js
+//   camera  an orbit camera: drag to go round, scroll (or pinch) to zoom, right-drag or Shift-drag to move the view,
+//           double-click to put it back; it can drift back to the front by itself after a while
+//   speed   renders at the display's rate while anything moves (voice, gestures, the camera, a ripple) and at a
+//           lower rate (Settings -> Avatar -> Smoothness) while nothing much is happening; nothing while hidden
 // Every colour comes from the palette (palettes.roomColors).
 
 import * as THREE from "three";
@@ -25,7 +29,8 @@ const HEAD_LIMIT = 0.6;         // furthest the eye may leave its resting spot, 
 
 export function createRoom(canvas, { colors, getAnalyser }) {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: "low-power" });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  const opts = { orbit: true, autoReturn: true, fpsIdle: 30, pixelRatio: 1.5 };
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, opts.pixelRatio));
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 40);
@@ -158,7 +163,7 @@ export function createRoom(canvas, { colors, getAnalyser }) {
   const visColor = new THREE.Color();
 
   // ---- the avatar (optional)
-  let vrm = null, collision = null, motion = null, bodyHeight = 1.5;
+  let vrm = null, collision = null, motion = null, bodyHeight = 1.5, motionCfg = null;
   async function loadAvatar(blobUrl) {
     removeAvatar();
     if (!blobUrl) return;
@@ -182,6 +187,7 @@ export function createRoom(canvas, { colors, getAnalyser }) {
     bodyHeight = headBone ? headBone.getWorldPosition(new THREE.Vector3()).y + 0.17 : 1.5;
     motion = createAvatarMotion({ THREE, vrm, scene, camera, armDown: ARM_DOWN, elbowBend: ELBOW_BEND });
     motion.setState(state);
+    if (motionCfg) motion.configure(motionCfg);
     shadow.visible = true;
     frameCamera();
   }
@@ -209,27 +215,147 @@ export function createRoom(canvas, { colors, getAnalyser }) {
   }
   const restPosition = new THREE.Vector3();
   let screenDistance = 1;
-  // With an avatar the camera frames them: the whole body when the panel is tall enough to show it at a fair size,
-  // otherwise from above the knees up. Wide enough for the arms either way.
+  // ---- the orbit camera. "home" is the framing: the whole body when the panel is tall enough to show it at a fair
+  // size, otherwise from above the knees up, wide enough for the arms either way. The camera eases towards `goal`,
+  // which the pointer moves; reset (double-click, the button, or drifting back after a while) sets goal = home.
   const TALL_PANEL = 430;
+  const RETURN_AFTER_MS = 25000;
+  const home = { target: new THREE.Vector3(0, 0.35, 0), radius: 6.4, theta: 0, phi: Math.PI / 2 - 0.2 };
+  const cur = { target: new THREE.Vector3(), radius: 1, theta: 0, phi: Math.PI / 2 };
+  const goal = { target: new THREE.Vector3(), radius: 1, theta: 0, phi: Math.PI / 2 };
+  const copyOrbit = (to, from) => { to.target.copy(from.target); to.radius = from.radius; to.theta = from.theta; to.phi = from.phi; };
+  let custom = false, panned = false, curInit = false, lastTouch = -1e9, dragging = false;
+  const resetBtn = canvas.parentElement?.querySelector(".cam-reset");
+  const sph = new THREE.Vector3();
+
   function frameCamera() {
-    const subject = new THREE.Vector3(0, 0.35, 0);
     if (vrm) {
       const top = bodyHeight * 1.05, bottom = canvas.clientHeight >= TALL_PANEL ? -0.04 : bodyHeight * 0.3;
       const half = (top - bottom) / 2, tan = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
       const dist = Math.max(half / tan, 0.48 / (tan * Math.max(0.3, camera.aspect)));
-      subject.set(0, (top + bottom) / 2, 0);
-      camera.position.set(0, subject.y + dist * 0.035, dist);
-    } else camera.position.set(0, 1.9, 6.4);
-    camera.lookAt(subject);
-    restPosition.copy(camera.position);
-    screenDistance = camera.position.distanceTo(subject) * SCREEN_PLANE;
+      home.target.set(0, (top + bottom) / 2, 0);
+      home.radius = Math.hypot(dist, dist * 0.035);
+      home.phi = Math.acos((dist * 0.035) / home.radius);
+    } else {
+      home.target.set(0, 0.35, 0);
+      home.radius = Math.hypot(1.55, 6.4);
+      home.phi = Math.acos(1.55 / home.radius);
+    }
+    home.theta = 0;
+    if (!custom) copyOrbit(goal, home);
+    if (!curInit) { copyOrbit(cur, home); curInit = true; }
+    placeCamera();
   }
+
+  function placeCamera() {
+    const sp = Math.sin(cur.phi);
+    sph.set(cur.radius * sp * Math.sin(cur.theta), cur.radius * Math.cos(cur.phi), cur.radius * sp * Math.cos(cur.theta));
+    camera.position.copy(cur.target).add(sph);
+    camera.lookAt(cur.target);
+    restPosition.copy(camera.position);
+    screenDistance = cur.radius * SCREEN_PLANE;
+  }
+
+  function resetOrbit(now = false) {
+    custom = false;
+    panned = false;
+    copyOrbit(goal, home);
+    if (now) copyOrbit(cur, home);
+    if (resetBtn) resetBtn.hidden = true;
+  }
+
+  function touched() {
+    lastTouch = performance.now();
+    if (!custom) { custom = true; if (resetBtn) resetBtn.hidden = false; }
+  }
+
+  const wrapAngle = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+  const orbitMoving = () => dragging || Math.abs(cur.radius - goal.radius) > 1e-3 || Math.abs(wrapAngle(cur.theta - goal.theta)) > 1e-3
+    || Math.abs(cur.phi - goal.phi) > 1e-3 || cur.target.distanceToSquared(goal.target) > 1e-6;
+
+  function updateOrbit(dt) {
+    if (custom && opts.autoReturn && !dragging && performance.now() - lastTouch > RETURN_AFTER_MS) resetOrbit();
+    const k = 1 - Math.exp(-dt * (dragging ? 14 : 5));
+    cur.radius += (goal.radius - cur.radius) * k;
+    cur.theta += wrapAngle(goal.theta - cur.theta) * k;
+    cur.phi += (goal.phi - cur.phi) * k;
+    cur.target.lerp(goal.target, k);
+    placeCamera();
+  }
+
+  // close in and the view rises to the face; back out and it settles on the framing again
+  function followZoom() {
+    if (panned || !vrm) return;
+    const near = THREE.MathUtils.clamp((home.radius * 0.9 - goal.radius) / (home.radius * 0.45), 0, 1);
+    goal.target.set(home.target.x, THREE.MathUtils.lerp(home.target.y, bodyHeight * 0.92, near), home.target.z);
+  }
+  const limits = () => ({ min: Math.max(0.35, bodyHeight * 0.3), max: home.radius * 2.6 });
+
+  // ---- pointer input: one pointer orbits (or pans with the right button / Shift), two pointers pinch to zoom
+  const pointers = new Map();
+  let mode = null, pinchStart = 0, pinchRadius = 0;
+  canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+  canvas.addEventListener("pointerdown", (e) => {
+    if (!opts.orbit) return;
+    canvas.setPointerCapture(e.pointerId);
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      mode = "pinch"; pinchStart = Math.hypot(a.x - b.x, a.y - b.y) || 1; pinchRadius = goal.radius;
+    } else mode = e.button === 2 || e.button === 1 || e.shiftKey ? "pan" : "orbit";
+    dragging = true;
+    canvas.classList.add("dragging");
+  });
+  canvas.addEventListener("pointermove", (e) => {
+    const p = pointers.get(e.pointerId);
+    if (!p || !mode) return;
+    const dx = e.clientX - p.x, dy = e.clientY - p.y;
+    p.x = e.clientX; p.y = e.clientY;
+    if (mode === "pinch" && pointers.size >= 2) {
+      const [a, b] = [...pointers.values()];
+      const { min, max } = limits();
+      goal.radius = THREE.MathUtils.clamp(pinchRadius * pinchStart / (Math.hypot(a.x - b.x, a.y - b.y) || 1), min, max);
+      followZoom();
+    } else if (mode === "orbit") {
+      goal.theta -= dx * 0.008;
+      goal.phi = THREE.MathUtils.clamp(goal.phi - dy * 0.006, 0.35, 1.85);
+    } else if (mode === "pan") {
+      const s = cur.radius * 0.0016;
+      const right = new THREE.Vector3().setFromMatrixColumn(camera.matrix, 0);
+      const up = new THREE.Vector3().setFromMatrixColumn(camera.matrix, 1);
+      goal.target.addScaledVector(right, -dx * s).addScaledVector(up, dy * s);
+      // keep the view near the avatar: no losing them off into the dark
+      const lim = Math.max(1, bodyHeight * 0.8);
+      goal.target.x = THREE.MathUtils.clamp(goal.target.x, -lim, lim);
+      goal.target.y = THREE.MathUtils.clamp(goal.target.y, 0, bodyHeight * 1.3);
+      goal.target.z = THREE.MathUtils.clamp(goal.target.z, -lim, lim);
+      panned = true;
+    }
+    if (dx || dy) touched();
+  });
+  const release = (e) => {
+    pointers.delete(e.pointerId);
+    if (pointers.size === 0) { mode = null; dragging = false; canvas.classList.remove("dragging"); }
+    else if (pointers.size === 1) mode = "orbit";
+  };
+  canvas.addEventListener("pointerup", release);
+  canvas.addEventListener("pointercancel", release);
+  canvas.addEventListener("wheel", (e) => {
+    if (!opts.orbit) return;
+    e.preventDefault();
+    const { min, max } = limits();
+    goal.radius = THREE.MathUtils.clamp(goal.radius * Math.exp(e.deltaY * 0.0012), min, max);
+    followZoom();
+    touched();
+  }, { passive: false });
+  canvas.addEventListener("dblclick", () => resetOrbit());
+  resetBtn?.addEventListener("click", () => resetOrbit());
   frameCamera();
 
   // ---- parallax: the canvas is a window into the room. The eye moves but keeps facing the same way, and the frustum
   // shears so its edges stay on the window's edges -- at rest that is exactly the normal view.
   const headTarget = new THREE.Vector3(), head = new THREE.Vector3(), eyeOffset = new THREE.Vector3();
+  const headMoving = () => head.distanceToSquared(headTarget) > 1e-6;
   function applyParallax(delta) {
     head.lerp(headTarget, Math.min(1, delta * HEAD_SMOOTHING));
     eyeOffset.copy(head).multiplyScalar(screenDistance).applyQuaternion(camera.quaternion);
@@ -243,11 +369,13 @@ export function createRoom(canvas, { colors, getAnalyser }) {
     camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
   }
 
+  let binHz = 187.5;
   function voiceLevel() {
     const an = getAnalyser();
     if (!an) return 0;
     if (!freq || freq.length !== an.frequencyBinCount) freq = new Uint8Array(an.frequencyBinCount);
     an.getByteFrequencyData(freq);
+    binHz = an.context.sampleRate / an.fftSize;
     let s = 0;
     const n = Math.floor(freq.length * 0.4);
     for (let i = 0; i < n; i++) s += freq[i];
@@ -264,11 +392,15 @@ export function createRoom(canvas, { colors, getAnalyser }) {
   }
   new ResizeObserver(resize).observe(canvas);
 
-  let level = 0, stopped = false;
-  function frame() {
+  let level = 0, stopped = false, lastRender = 0;
+  function frame(now) {
     if (stopped) return;
     requestAnimationFrame(frame);
     if (document.hidden || !canvas.clientWidth) return;
+    // full rate while anything moves; the idle rate otherwise (the avatar still breathes and blinks at 20-30 fps)
+    const active = getAnalyser() || rippleColor || orbitMoving() || headMoving() || motion?.busy || state !== "idle";
+    if (!active && now - lastRender < 1000 / opts.fpsIdle - 2) return;
+    lastRender = now;
     const delta = Math.min(0.1, clock.getDelta());
     const time = clock.elapsedTime;
     gridUniforms.uTime.value = time;
@@ -304,10 +436,11 @@ export function createRoom(canvas, { colors, getAnalyser }) {
     // the avatar: avatar_motion.js poses it for what the agent is doing, then the arms come out of the body
     if (vrm) {
       level += ((an ? voiceLevel() : 0) - level) * Math.min(1, delta * 18);
-      motion?.update(delta, { level });
+      motion?.update(delta, { level, freq: an ? freq : null, binHz, replying: state === "replying" });
       collision?.resolve({ dt: delta });
       vrm.update(delta);
     }
+    updateOrbit(delta);
     applyParallax(delta);
     renderer.render(scene, camera);
   }
@@ -317,6 +450,18 @@ export function createRoom(canvas, { colors, getAnalyser }) {
   return {
     // idle | thinking | working | waiting | replying
     setState(s) { state = s; motion?.setState(s); },
+    // what the voice is about to say and how long it lasts (null when it stops): gestures are timed to the words
+    speak(text, duration) { motion?.speak(text, duration); },
+    configure({ camera: cam = {}, motion: mot = {}, performance: perf = {} } = {}) {
+      opts.orbit = cam.orbit !== false;
+      opts.autoReturn = cam.auto_return !== false;
+      opts.fpsIdle = Math.max(10, Math.min(60, +perf.fps_idle || 30));
+      const ratio = Math.max(0.75, Math.min(2, +perf.pixel_ratio || 1.5));
+      if (ratio !== opts.pixelRatio) { opts.pixelRatio = ratio; renderer.setPixelRatio(Math.min(window.devicePixelRatio, ratio)); resize(); }
+      motionCfg = { energy: mot.energy, gestures: mot.gestures, idle_life: mot.idle_life };
+      motion?.configure(motionCfg);
+      if (!opts.orbit) resetOrbit(true);
+    },
     ripple(kind = "ripple") { rippleColor = (col[kind] || col.ripple).clone(); rippleStart = clock.elapsedTime; },
     // a one-off reaction from the avatar: "done" (a nod and a smile), "error" (a wince), "notice"
     react(kind) { motion?.react(kind); },

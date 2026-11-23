@@ -26,13 +26,14 @@ const TABS = [
   }],
   ["memory", "Memory & knowledge", f.memoryForm],
   ["discord", "Discord", f.discordForm],
-  ["components", "Components", f.componentsForm],
+  ["storage", "Storage", (el, st) => f.storageForm(el, st)],
   ["about", "About", (el, st) => {
     el.innerHTML = `
       <h3>Lumi-Nite ${esc(st.version)}</h3>
       <p class="lead">A small coding agent with a personality of its own. MIT licensed; every dependency is permissive,
         and where each part comes from is listed in THIRD_PARTY.md.</p>
-      <p class="hint">Your data lives in your Lumi-Nite folder (%APPDATA%\\LumiNite); keys live in Windows Credential Manager.</p>
+      <p class="hint">Your data lives in <code>${esc(st.storage?.data || "")}</code> and voice in <code>${esc(st.storage?.components || "")}</code> (Settings → Storage changes them). Keys live in Windows Credential Manager.</p>
+      <p class="hint">A native app: one small Rust process, with the system's WebView2 drawing the window.</p>
       <div class="row"><button class="again">Run setup again</button><button class="danger clear">Clear the conversation</button></div>`;
     el.querySelector(".again").addEventListener("click", () => { close(); openSetup(); });
     el.querySelector(".clear").addEventListener("click", async () => {

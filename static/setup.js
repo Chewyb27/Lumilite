@@ -1,11 +1,12 @@
-// First run (or "Run setup again"): name -> avatar -> voice -> personality -> keys, in stages you can move back and
-// forth through freely. Only the name and keys are needed to finish; the rest can be skipped and done later.
+// First run (or "Run setup again"): storage -> name -> avatar -> voice -> personality -> keys, in stages you can move
+// back and forth through freely. Only the name and keys are needed to finish; the rest can be skipped and done later.
 
 import { get, post, toast, esc } from "./api.js";
 import { afterSettingsChange, ui } from "./app.js";
-import { nameForm, avatarForm, voiceForm, personalityForm, keysForm } from "./forms.js";
+import { storageForm, nameForm, avatarForm, voiceForm, personalityForm, keysForm } from "./forms.js";
 
 const STAGES = [
+  ["storage", "Storage", (el, st) => storageForm(el, st, { setup: true })],
   ["name", "Name", nameForm],
   ["avatar", "Avatar", avatarForm],
   ["voice", "Voice", voiceForm],
@@ -28,7 +29,7 @@ export async function openSetup(startAt = 0) {
         <div class="pane"></div>
         <footer>
           <button class="back" ${i === 0 ? "disabled" : ""}>Back</button>
-          <span class="hint">${i === 1 || i === 2 ? "Optional -- skip it if you like." : ""}</span>
+          <span class="hint">${i === 2 || i === 3 ? "Optional -- skip it if you like." : ""}</span>
           <div class="spacer"></div>
           ${st.setup_complete ? '<button class="close">Close</button>' : ""}
           <button class="primary next">${i === STAGES.length - 1 ? "Finish" : "Next"}</button>
@@ -51,7 +52,7 @@ export async function openSetup(startAt = 0) {
     if (closing || to >= STAGES.length) {
       if (!st.setup_complete) {
         toast("Your AI needs a name (stage 1) and a working brain (the last stage) before you can start.");
-        i = st.settings.setup_done.includes("name") ? STAGES.length - 1 : 0;
+        i = st.settings.setup_done.includes("name") ? STAGES.length - 1 : 1;
         return show();
       }
       modal.hidden = true;

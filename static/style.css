@@ -224,3 +224,60 @@ pre.log-box { max-height: 220px; overflow: auto; font-size: 11.5px; background: 
 .local .suggest { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
 .local ol { margin: 6px 0 0; padding-left: 20px; font-size: 13px; } .local li { margin: 3px 0; }
 .local code { background: var(--bg); padding: 1px 5px; border-radius: 4px; font-size: 12px; user-select: all; }
+
+/* ---------------------------------------------------------------- task bubbles (task_bubbles.js)
+   One bubble per thing the agent is waiting on or doing; the bar goes when it ends and the result stays. */
+.tb-task { align-self: flex-start; max-width: 92%; min-width: 220px; padding: 7px 10px; border-radius: 8px; background: color-mix(in srgb, var(--panel-2) 80%, transparent);
+  border: 1px solid var(--line); border-left: 3px solid var(--line); color: var(--text); font-size: 13px; line-height: 1.4; }
+.tb-task.running { border-left-color: var(--accent); }
+.tb-task.finished { border-left-color: var(--ok); }
+.tb-task.failed { border-left-color: var(--danger); }
+.tb-task.tb-over .tb-time { color: var(--warm); }
+.tb-head { display: flex; align-items: baseline; gap: 6px; }
+.tb-icon { flex: none; }
+.tb-label { font-weight: 600; overflow-wrap: anywhere; }
+.tb-detail { margin-top: 2px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; font-family: var(--mono); }
+.tb-result { margin-top: 3px; font-size: 12px; color: var(--accent-ink); white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); }
+.tb-task.failed .tb-result { color: var(--danger); }
+.tb-time { margin-top: 3px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.tb-bar { position: relative; height: 5px; margin-top: 6px; border-radius: 3px; background: color-mix(in srgb, var(--text) 10%, transparent); overflow: hidden; }
+.tb-fill { height: 100%; width: 0; border-radius: 3px; transition: width .9s linear;
+  /* stripes: this is an estimate, not reported progress */
+  background-image: repeating-linear-gradient(45deg, rgba(255, 255, 255, .16) 0 6px, transparent 6px 12px),
+    linear-gradient(90deg, color-mix(in srgb, var(--accent) 70%, var(--bg)), var(--accent)); }
+.tb-task.tb-over .tb-fill { background-image: repeating-linear-gradient(45deg, rgba(255, 255, 255, .16) 0 6px, transparent 6px 12px),
+    linear-gradient(90deg, color-mix(in srgb, var(--warm) 70%, var(--bg)), var(--warm)); }
+.tb-bar.tb-indeterminate .tb-fill { width: 35%; position: absolute; animation: tb-slide 1.4s ease-in-out infinite; }
+@keyframes tb-slide { 0% { left: -35%; } 100% { left: 100%; } }
+@media (prefers-reduced-motion: reduce) { .tb-bar.tb-indeterminate .tb-fill { animation: none; left: 0; width: 100%; opacity: .4; } .tb-fill { transition: none; } }
+.tb-output { margin-top: 4px; font-size: 12px; }
+.tb-output summary { cursor: pointer; color: var(--muted); }
+.tb-output pre { max-height: 240px; overflow: auto; white-space: pre-wrap; background: var(--bg); padding: 6px; border-radius: 6px; margin: 4px 0 0; font-family: var(--mono); }
+.tb-task img.shot { display: block; max-width: 260px; max-height: 180px; margin-top: 6px; border-radius: 8px; border: 1px solid var(--line); cursor: zoom-in; }
+.tb-task img.shot.big { max-width: 100%; max-height: none; cursor: zoom-out; }
+/* reading / thinking / writing a call: one quiet line once done, so a long turn doesn't fill the chat with them */
+.tb-task.tb-compact.finished, .tb-task.tb-compact.failed { padding: 2px 10px; background: transparent; border-color: transparent; border-left-color: var(--line);
+  font-size: 12px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 0 8px; align-items: baseline; min-width: 0; }
+.tb-task.tb-compact.finished .tb-label { font-weight: 400; }
+.tb-task.tb-compact.finished .tb-detail, .tb-task.tb-compact.finished .tb-result, .tb-task.tb-compact.finished .tb-time { margin: 0; }
+.tb-task.tb-compact.finished .tb-detail { display: none; }
+
+/* when a message was sent (app.js stampMessage): small and quiet under the text, on the bubble's own side */
+.msg[data-time]::after { content: attr(data-time); display: block; margin-top: 3px; font-size: 10.5px; line-height: 1.2; white-space: nowrap;
+  color: color-mix(in srgb, var(--text) 45%, transparent); text-align: right; }
+.msg.ai[data-time]::after { text-align: left; }
+/* what a finished reply took: model, time, tools, context */
+.msg-stats { margin-top: 6px; padding-top: 5px; border-top: 1px dashed var(--line); font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+/* storage stage / tab */
+.folder-pick { display: grid; grid-template-columns: 1fr auto; gap: 6px 8px; align-items: center; margin: 6px 0 14px; }
+.folder-pick input { font-family: var(--mono); font-size: 12.5px; }
+.folder-pick .hint { grid-column: 1 / -1; margin: 0; }
+.space-ok { color: var(--ok); } .space-low { color: var(--warm); }
+
+/* the room: orbit hint and camera reset */
+.room { position: relative; }
+.room-canvas { touch-action: none; cursor: grab; }
+.room-canvas.dragging { cursor: grabbing; }
+.cam-reset { position: absolute; left: 8px; bottom: 8px; opacity: 0; transition: opacity .2s; }
+.room:hover .cam-reset:not([hidden]) { opacity: .85; }

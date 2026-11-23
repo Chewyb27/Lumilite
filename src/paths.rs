@@ -53,7 +53,11 @@ fn load_locations() -> (PathBuf, PathBuf) {
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or(Value::Null);
     let pick = |k: &str, d: PathBuf| raw.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(PathBuf::from).unwrap_or(d);
-    (pick("data", default_data()), pick("components", default_components()))
+    // The earlier (Python) version kept voice inside the data folder. Until the user chooses, keep using it there
+    // rather than leaving 16 GB behind and starting again.
+    let legacy = anchor().join("components");
+    let comp_default = if raw.is_null() && legacy.join("voice_setup.json").is_file() { legacy } else { default_components() };
+    (pick("data", default_data()), pick("components", comp_default))
 }
 
 fn locations() -> (PathBuf, PathBuf) {

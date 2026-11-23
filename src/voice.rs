@@ -320,14 +320,30 @@ fn run_step(i: usize, program: &Path, args: &[String], watch: Option<PathBuf>, o
     code == Some(0)
 }
 
-/// The private Python's own path (not the "3.11" link, which some PCs don't allow).
-fn managed_python(uv: &Path) -> Option<String> {
-    let mut c = sys::command(uv);
-    c.args(["python", "find", PYTHON]);
-    env_for(&mut c, false);
-    let o = sys::run_capture(c, Duration::from_secs(60)).ok()?;
-    let p = o.stdout.trim().to_string();
-    (o.code == Some(0) && !p.is_empty() && Path::new(&p).is_file()).then_some(p)
+/// The private Python's own path: its full-version folder (cpython-3.11.N-...), never the "3.11" link, which some PCs
+/// refuse to traverse (os error 448).
+fn managed_python(_uv: &Path) -> Option<String> {
+    let dir = root().join("python");
+    let mut found: Vec<PathBuf> = std::fs::read_dir(&dir).ok()?.flatten()
+        .filter(|e| e.file_type().map(|t| t.is_dir() && !t.is_symlink()).unwrap_or(false))
+        .filter(|e| e.file_name().to_string_lossy().starts_with(&format!("cpython-{PYTHON}.")))
+        .map(|e| e.path().join(if cfg!(windows) { "python.exe" } else { "bin/python3" }))
+        .filter(|p| p.is_file())
+        .collect();
+    found.sort();
+    found.pop().map(|p| p.to_string_lossy().into_owned())
+}
+
+/// Remove uv's "3.11" links (left by an earlier setup); a stale one makes `uv python install` fail with os error 448.
+fn remove_minor_links() {
+    let Ok(rd) = std::fs::read_dir(root().join("python")) else { return };
+    for e in rd.flatten() {
+        let is_link = std::fs::symlink_metadata(e.path()).map(|m| m.file_type().is_symlink()).unwrap_or(false)
+            || std::fs::read_link(e.path()).is_ok();
+        if is_link {
+            let _ = std::fs::remove_dir(e.path()).or_else(|_| std::fs::remove_file(e.path()));
+        }
+    }
 }
 
 fn do_step(i: usize, id: &str, backend: &str) -> bool {
@@ -336,7 +352,7 @@ fn do_step(i: usize, id: &str, backend: &str) -> bool {
     match id {
         // Some PCs refuse the junction uv makes for "3.11" (os error 448, an untrusted mount point) after Python itself
         // is installed fine: then the installed Python is used directly.
-        "python" => run_step(i, &uv, &["python".into(), "install".into(), PYTHON.into()], Some(root().join("python")), false) || {
+        "python" => (remove_minor_links(), run_step(i, &uv, &["python".into(), "install".into(), PYTHON.into()], Some(root().join("python")), false)).1 || {
             let ok = managed_python(&uv).is_some();
             if ok { job_log("(the 3.11 shortcut folder couldn't be made; using the installed Python directly)"); }
             ok

@@ -320,15 +320,31 @@ fn run_step(i: usize, program: &Path, args: &[String], watch: Option<PathBuf>, o
     code == Some(0)
 }
 
+/// The private Python's own path (not the "3.11" link, which some PCs don't allow).
+fn managed_python(uv: &Path) -> Option<String> {
+    let mut c = sys::command(uv);
+    c.args(["python", "find", PYTHON]);
+    env_for(&mut c, false);
+    let o = sys::run_capture(c, Duration::from_secs(60)).ok()?;
+    let p = o.stdout.trim().to_string();
+    (o.code == Some(0) && !p.is_empty() && Path::new(&p).is_file()).then_some(p)
+}
+
 fn do_step(i: usize, id: &str, backend: &str) -> bool {
     let Some(uv) = uv_path() else { return false };
     let s = |x: &Path| x.to_string_lossy().into_owned();
     match id {
-        "python" => run_step(i, &uv, &["python".into(), "install".into(), PYTHON.into()], Some(root().join("python")), false),
+        // Some PCs refuse the junction uv makes for "3.11" (os error 448, an untrusted mount point) after Python itself
+        // is installed fine: then the installed Python is used directly.
+        "python" => run_step(i, &uv, &["python".into(), "install".into(), PYTHON.into()], Some(root().join("python")), false) || {
+            let ok = managed_python(&uv).is_some();
+            if ok { job_log("(the 3.11 shortcut folder couldn't be made; using the installed Python directly)"); }
+            ok
+        },
         "chatterbox" | "voicedesign" => {
             let vpy = venv_python(id);
             let venv = root().join(id);
-            if !vpy.exists() && !run_step(i, &uv, &["venv".into(), "--python".into(), PYTHON.into(), "--allow-existing".into(), s(&venv)], None, false) {
+            if !vpy.exists() && !run_step(i, &uv, &["venv".into(), "--python".into(), managed_python(&uv).unwrap_or_else(|| PYTHON.into()), "--allow-existing".into(), s(&venv)], None, false) {
                 return false;
             }
             let mut args: Vec<String> = vec!["pip".into(), "install".into(), "--python".into(), s(&vpy)];

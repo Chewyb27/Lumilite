@@ -1,0 +1,40 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="static/style.css">
+<style>
+  body { display: block; }
+  .log { height: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+  .note { color: var(--muted); font-size: 12px; margin: 10px 0 2px; }
+</style>
+</head>
+<body>
+<div class="note">running — model in the grey subtext, character name in the label</div>
+<div class="log" id="log"></div>
+<div class="note">finished — the quiet line left behind</div>
+<div class="log" id="log2"></div>
+<script type="module">
+  // stand in for app.state, so aiName() sees the character's name
+  window.app = { state: { settings: { name: "Reina", provider: { model: "ollama/qwen3:8b" } } } };
+  const { startTask } = await import("./static/task_bubbles.js");
+  const { aiName } = await import("./static/app.js");
+  const log = document.getElementById("log");
+  const log2 = document.getElementById("log2");
+
+  // the exact call turnTasks() makes while reading (app.js line 333)
+  const model = window.app.state.settings.provider.model;
+  const short = () => String(model).split("/").pop();
+  const tokens = (n) => `${n >= 1000 ? `${(n / 1000).toFixed(1)}k` : n} tokens of context`;
+  const reading = startTask(log, { icon: "📖", className: "tb-compact",
+    label: `${aiName()} is reading your message`,
+    detail: [short(), tokens(12432)].filter(Boolean).join(" · ") });
+
+  // the same bubble, finished — the quiet line the chat keeps
+  const t2 = startTask(log2, { icon: "📖", className: "tb-compact",
+    label: `${aiName()} is reading your message`,
+    detail: [short(), tokens(12432)].filter(Boolean).join(" · ") });
+  t2.finish({ label: `${aiName()} read your message` });
+</script>
+</body>
+</html>

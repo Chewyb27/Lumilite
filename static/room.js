@@ -3,8 +3,9 @@
 //   grid    dull idle colour; a slow sine wave rolls outward while thinking; a ripple flashes out from the
 //           centre when something happens (a tool runs); a green ripple when a reply has finished
 //   ring    48 bars, height from what's actually playing (the voice through the analyser); gentle sway when quiet
-//   light   Lumi's own: one white key light from the front right and above, a soft ambient, and a sky/ground fill; a
-//           contact shadow under the feet and a backdrop that glows a little at the horizon
+//   light   Lumi's portrait light (its home screen): a warm key from above and to one side of the front, a faint
+//           fill from the other side, a cool rim from behind, a gentle ambient; real shadows (the avatar shades
+//           itself and casts onto the floor); a backdrop that glows a little at the horizon
 //   avatar  framed to fit the panel (from the knees up when the panel is short); how the avatar moves is
 //           avatar_anim.js (premade clips with a few procedural touches on top)
 //   camera  an orbit camera: drag to go round, scroll (or pinch) to zoom, right-drag or Shift-drag to move the view,
@@ -29,6 +30,10 @@ export function createRoom(canvas, { colors, getAnalyser }) {
   const opts = { orbit: true, autoReturn: true, fpsIdle: 30, pixelRatio: 1.5 };
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, opts.pixelRatio));
   renderer.outputColorSpace = THREE.SRGBColorSpace;
+  // one soft shadow map, redrawn only on every other rendered frame (and not at all while nothing is drawn)
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.autoUpdate = false;
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 40);
 
@@ -37,13 +42,33 @@ export function createRoom(canvas, { colors, getAnalyser }) {
     accent: C(c.accent || c.thinking), accent2: C(c.accent2 || c.thinking) });
   let col = read(colors);
 
-  // ---- light: exactly Lumi's (its basic room): a white key of strength pi from (1, 1, 1), a 0.6 ambient, and a
-  // sky/ground fill (white above, the floor's dark grey bounced up from below). Three lights, no shadow maps.
-  const key = new THREE.DirectionalLight(0xffffff, Math.PI);
-  key.position.set(1, 1, 1).normalize();
-  const ambient = new THREE.AmbientLight(0xffffff, 0.6);
-  const sky = new THREE.HemisphereLight(0xffffff, 0x333333, 0.5);
-  scene.add(key, ambient, sky);
+  // ---- light: Lumi's home-screen portrait light (app.js applyHomeLighting / updateHomeLights), with its numbers. A
+  // classic portrait setup: the key above and about 35 degrees to one side of the front, a faint fill from the other
+  // side, a cool rim from behind so the outline separates from the dark room, and a gentle ambient and sky fill. The
+  // directions are fixed to the avatar's front (they face the camera's home), so orbiting shows the light's direction.
+  const key = new THREE.DirectionalLight(0xfff3e6, 2.4);
+  const fill = new THREE.DirectionalLight(0xcfe2ff, 0.25);
+  const rim = new THREE.DirectionalLight(0x9fd4ff, 0.8);
+  const ambient = new THREE.AmbientLight(0xdde6ff, 0.3);
+  const sky = new THREE.HemisphereLight(0xd6e4ff, 0x15181f, 0.3);
+  const KEY_DIR = new THREE.Vector3(-0.55, 0.62, 0.78).normalize();
+  const FILL_DIR = new THREE.Vector3(0.8, 0.1, 0.6).normalize();
+  const RIM_DIR = new THREE.Vector3(0.6, 0.75, -0.9).normalize();
+  const lightAt = new THREE.Vector3(0, 0.9, 0);
+  for (const [l, dir, dist] of [[key, KEY_DIR, 4], [fill, FILL_DIR, 1], [rim, RIM_DIR, 1]]) {
+    l.target.position.copy(lightAt);
+    l.position.copy(lightAt).addScaledVector(dir, dist);
+    scene.add(l, l.target);
+  }
+  // the key's shadow: its camera tightened to the avatar's footprint so the map's pixels aren't spent on empty room
+  key.castShadow = true;
+  key.shadow.mapSize.set(1024, 1024);
+  Object.assign(key.shadow.camera, { near: 0.5, far: 9, left: -1.6, right: 1.6, top: 1.6, bottom: -1.6 });
+  key.shadow.camera.updateProjectionMatrix();
+  key.shadow.bias = -0.002;
+  key.shadow.normalBias = 0.02;
+  key.shadow.radius = 2;
+  scene.add(ambient, sky);
 
   // ---- backdrop: the palette's background, lifted a little towards the accent at the horizon
   const backdrop = document.createElement("canvas");
@@ -52,20 +77,11 @@ export function createRoom(canvas, { colors, getAnalyser }) {
   backdropTex.colorSpace = THREE.SRGBColorSpace;
   scene.background = backdropTex;
 
-  // ---- a contact shadow on the floor, so the feet sit on something
-  function radialTexture(stops) {
-    const cv = document.createElement("canvas");
-    cv.width = cv.height = 128;
-    const g = cv.getContext("2d"), grad = g.createRadialGradient(64, 64, 0, 64, 64, 64);
-    for (const [at, a] of stops) grad.addColorStop(at, `rgba(255,255,255,${a})`);
-    g.fillStyle = grad;
-    g.fillRect(0, 0, 128, 128);
-    return new THREE.CanvasTexture(cv);
-  }
-  const shadow = new THREE.Mesh(new THREE.CircleGeometry(0.42, 32), new THREE.MeshBasicMaterial({
-    map: radialTexture([[0, 0.75], [0.5, 0.4], [1, 0]]), color: 0x000000, transparent: true, depthWrite: false }));
+  // ---- the floor takes the avatar's shadow: an invisible plane that only shows where a shadow falls (as in Lumi)
+  const shadow = new THREE.Mesh(new THREE.CircleGeometry(GRID_RADIUS, 96), new THREE.ShadowMaterial({ opacity: 0.35 }));
   shadow.rotation.x = -Math.PI / 2;
-  shadow.position.y = 0.006;
+  shadow.position.y = 0.001;
+  shadow.receiveShadow = true;
   shadow.visible = false;
   scene.add(shadow);
 
@@ -160,7 +176,10 @@ export function createRoom(canvas, { colors, getAnalyser }) {
     VRMUtils.removeUnnecessaryVertices?.(gltf.scene);
     VRMUtils.combineSkeletons?.(gltf.scene);
     VRMUtils.rotateVRM0?.(vrm);
-    vrm.scene.traverse((o) => { o.frustumCulled = false; });
+    vrm.scene.traverse((o) => {
+      if (o.isMesh) { o.frustumCulled = false; o.castShadow = true; o.receiveShadow = true; }
+    });
+    deepenShading(vrm);
     scene.add(vrm.scene);
     vrm.scene.updateMatrixWorld(true);
     const headBone = vrm.humanoid.getNormalizedBoneNode("head");
@@ -171,6 +190,20 @@ export function createRoom(canvas, { colors, getAnalyser }) {
     if (motionCfg) motion.configure(motionCfg);
     shadow.visible = true;
     frameCamera();
+  }
+  // Lumi's home screen deepens the toon shade of hair and clothes a little: most VRMs are made with very soft shading
+  // (the shaded side only 10-15% darker), which reads as no shading at all. Skin, face and eyes keep the model's own.
+  const SHADE_DEPTH = 0.82, SHADE_KEEP = /skin|face|eye|mouth|brow|lash|teeth|tongue/i;
+  function deepenShading(v) {
+    const done = new Set();
+    v.scene.traverse((o) => {
+      for (const m of [].concat(o.material || [])) {
+        const shade = m.shadeColorFactor ?? m.uniforms?.shadeColorFactor?.value;
+        if (!shade?.isColor || done.has(m) || SHADE_KEEP.test(m.name || "")) continue;
+        done.add(m);
+        shade.multiplyScalar(SHADE_DEPTH);
+      }
+    });
   }
   // Everything the model put on the GPU goes with it: geometry, materials and textures. (Only the geometry used to be
   // freed, and the avatar was loaded again on every settings change: its textures piled up into gigabytes.)
@@ -347,7 +380,7 @@ export function createRoom(canvas, { colors, getAnalyser }) {
   }
   new ResizeObserver(resize).observe(canvas);
 
-  let level = 0, stopped = false, lastRender = 0;
+  let level = 0, stopped = false, lastRender = 0, shadowFlip = false;
   function frame(now) {
     if (stopped) return;
     requestAnimationFrame(frame);
@@ -395,6 +428,7 @@ export function createRoom(canvas, { colors, getAnalyser }) {
       vrm.update(delta);
     }
     updateOrbit(delta);
+    if (vrm && (shadowFlip = !shadowFlip)) renderer.shadowMap.needsUpdate = true;
     renderer.render(scene, camera);
   }
   resize();

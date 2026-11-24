@@ -105,7 +105,18 @@ pub fn run_turn(text: &str, emit: Emit, attachments: &[String]) -> Result<String
         if !images.is_empty() {
             text.push_str(&vision::could_not(&images, "images can't be passed to Hermes yet. Switch to the built-in engine in Settings -> Brain to look at images."));
         }
-        hermes::run(&text, &st, &recalled, &emit, &CANCEL).map(|(r, t, u)| (r, t, u, Value::Null))
+        // Hermes sessions aren't reused between turns, so the recent transcript has to go in with the message
+        let hist = past(&conv)
+            .iter()
+            .filter(|m| m["content"].as_str() != Some(text.as_str())) // the current message is appended below
+            .filter_map(|m| {
+                let c = m["content"].as_str()?;
+                let role = if m["role"] == "user" { "the user" } else { "you" };
+                Some(format!("{role}: {}", c.chars().take(2000).collect::<String>()))
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        hermes::run(&text, &hist, &st, &recalled, &emit, &CANCEL).map(|(r, t, u)| (r, t, u, Value::Null))
     } else {
         builtin(&text, &st, &recalled, &emit, &images, &conv)
     };

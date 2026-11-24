@@ -225,7 +225,9 @@ struct TurnState {
 }
 
 /// One turn through Hermes. Returns (reply, thought, tools used).
-pub fn run(text: &str, st: &Value, recalled: &[Value], emit: &Emit, cancel: &AtomicBool) -> Result<(String, Option<String>, Value), String> {
+/// `history` is the recent conversation so far ("the user:" / "you:" lines) -- Hermes sessions aren't
+/// reused between turns, so without it the companion would only ever see the current message.
+pub fn run(text: &str, history: &str, st: &Value, recalled: &[Value], emit: &Emit, cancel: &AtomicBool) -> Result<(String, Option<String>, Value), String> {
     let url = credential_url(st)?;
     let state: Arc<Mutex<TurnState>> = Arc::default();
     let (s2, e2) = (state.clone(), emit.clone());
@@ -320,7 +322,8 @@ pub fn run(text: &str, st: &Value, recalled: &[Value], emit: &Emit, cancel: &Ato
         }
         let ws = s(st, &["workspace"]);
         let preamble = persona::system_prompt(st, ws, recalled, false, false);
-        let prompt = format!("[WHO YOU ARE -- speak as this character throughout]\n{preamble}\n\n[WORKSPACE] {}\n\n[YOUR USER SAYS]\n{text}", if ws.is_empty() { "(none)" } else { ws });
+        let hist = if history.is_empty() { String::new() } else { format!("\n\n[CONVERSATION SO FAR -- earlier messages in this chat, not something just said]\n{history}") };
+        let prompt = format!("[WHO YOU ARE -- speak as this character throughout]\n{preamble}\n\n[WORKSPACE] {}{hist}\n\n[YOUR USER SAYS]\n{text}", if ws.is_empty() { "(none)" } else { ws });
         events::emit("agent", json!({"type": "prompt"}));
         emit(json!({"type": "phase", "phase": "reading", "why": "message", "model": if model.is_empty() { "Hermes" } else { model }}));
         gw.rpc("prompt.submit", json!({"session_id": session, "text": prompt}))?;

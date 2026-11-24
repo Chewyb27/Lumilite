@@ -93,7 +93,7 @@ export function createAvatarAnimator({ THREE, vrm, camera, api }) {
   // ---- clips
   const mixer = new THREE.AnimationMixer(vrm.scene);
   const pools = {};             // kind -> [AnimationAction]
-  let base = null, oneShot = null, state = "idle", disposed = false;
+  let base = null, baseKind = null, baseHeld = false, oneShot = null, state = "idle", disposed = false;
   let hipsHeight = 0.9;
   {
     const h = bone("hips");
@@ -112,12 +112,17 @@ export function createAvatarAnimator({ THREE, vrm, camera, api }) {
     action.fadeIn(dur).play();
   }
   function setBase(kind, dur = 0.8) {
-    const next = pick(kind) || pick("idle");
+    // thinking plays through once and holds its final pose (a loop of a thinking pose reads as twitching);
+    // the procedural layer keeps breathing and looking around on top of the held pose
+    const hold = kind === "thinking";
+    const next = hold ? (pools[kind]?.[0] || pick(kind) || pick("idle")) : (pick(kind) || pick("idle"));
     if (!next || next === base) return;
     const prev = base;
     base = next;
+    baseKind = hold && (pools.thinking || []).includes(next) ? "thinking" : null;
+    baseHeld = false;
     if (oneShot) return;      // the one-shot hands over to the new base when it ends
-    fadeTo(base, dur);
+    fadeTo(base, dur, { once: hold });
     prev?.fadeOut(dur);
   }
   function playOnce(kind) {
@@ -129,10 +134,12 @@ export function createAvatarAnimator({ THREE, vrm, camera, api }) {
     return true;
   }
   mixer.addEventListener("finished", (e) => {
+    if (e.action === base) baseHeld = true;   // a held thinking pose: the clip stops, the pose stays
     if (e.action !== oneShot) return;
     oneShot.fadeOut(0.5);
     oneShot = null;
-    if (base) fadeTo(base, 0.5);
+    // a held thinking pose comes back held, not looping
+    if (base) { baseHeld = false; fadeTo(base, 0.5, { once: baseKind === "thinking" }); }
   });
 
   async function loadClips() {
@@ -172,6 +179,28 @@ export function createAvatarAnimator({ THREE, vrm, camera, api }) {
     }
   }
 
+  // ---- fingers: the clips don't animate finger bones, so a hand raised to the chin keeps its splayed T-pose
+  // fingers. While the thinking pose is on, the fingers curl gently into it (VRM1 names, legacy numbered names
+  // as the fallback); they relax back to their rest as the pose leaves.
+  const FINGERS = [];
+  {
+    const seen = new Set();
+    for (const side of ["left", "right"]) {
+      for (const f of ["Thumb", "Index", "Middle", "Ring", "Little"]) {
+        const kinds = f === "Thumb"
+          ? [`${side}${f}Metacarpal`, `${side}${f}Proximal`, `${side}${f}Intermediate`, `${side}${f}Distal`, `${side}${f}1`, `${side}${f}2`, `${side}${f}3`]
+          : [`${side}${f}Proximal`, `${side}${f}Intermediate`, `${side}${f}Distal`, `${side}${f}1`, `${side}${f}2`, `${side}${f}3`];
+        const nodes = [];
+        for (const n of kinds) {
+          const b = hum.getNormalizedBoneNode(n);
+          if (b && !seen.has(b)) { seen.add(b); nodes.push(b); }
+        }
+        if (nodes.length) FINGERS.push({ nodes: nodes.slice(0, 3), rest: nodes.slice(0, 3).map((n) => n.quaternion.clone()), side, thumb: f === "Thumb" });
+      }
+    }
+  }
+  let curlT = 0;
+
   // ---- the procedural layer, added on top of whatever the clips set this frame. What it added is taken off again
   // before the next mixer update, so bones the clip doesn't animate don't drift.
   const touched = ["spine", "chest", "upperChest", "neck", "head"].map((n) => [n, bone(n)]).filter(([, b]) => b);
@@ -189,13 +218,29 @@ export function createAvatarAnimator({ THREE, vrm, camera, api }) {
     else restArms();
     for (const [n, b] of touched) saved.get(n).copy(b.quaternion);
 
+    // finger curl eases in with the thinking pose and back out after it
+    curlT += ((baseKind === "thinking" ? 1 : 0) - curlT) * (1 - Math.exp(-dt * 3));
+    if (FINGERS.length && curlT > 0.001) {
+      for (const { nodes, rest, side, thumb } of FINGERS) {
+        const sgn = side === "left" ? 1 : -1;
+        const amt = curlT * (thumb ? 0.22 : 0.5);
+        nodes.forEach((n, i) => {
+          n.quaternion.copy(rest[i]);
+          tmpE.set(thumb ? sgn * amt * 0.5 : 0, sgn * amt * (1 + i * 0.2), 0, "YXZ");
+          tmpQ.setFromEuler(tmpE);
+          n.quaternion.multiply(tmpQ);
+        });
+      }
+    }
+
     const e = 0.4 + cfg.energy * 1.2;
     // breathing: about 15 breaths a minute, the chest rising a little
     const breath = Math.sin(t * Math.PI * 2 / 4.2);
     const chest = bone("upperChest") ? "upperChest" : "chest";
     for (const [n, b] of touched) {
       if (n === chest) add(b, -breath * 0.012 * e, 0, 0);
-      if (n === "spine" && !base) add(b, 0, Math.sin(t * 0.37) * 0.02 * e, Math.sin(t * 0.23) * 0.015 * e);
+      // the small sway only when nothing else owns the spine: no clip at all, or a thinking pose holding still
+      if (n === "spine" && (!base || baseHeld)) add(b, 0, Math.sin(t * 0.37) * 0.02 * e, Math.sin(t * 0.23) * 0.015 * e);
     }
     // the head follows the camera within a neck's reach (half the turn in the neck, half in the head)
     const head = bone("head");
@@ -254,6 +299,8 @@ export function createAvatarAnimator({ THREE, vrm, camera, api }) {
         if (others.length) {
           const prev = base;
           base = others[Math.floor(Math.random() * others.length)];
+          baseKind = null;
+          baseHeld = false;
           fadeTo(base, 1.2);
           prev?.fadeOut(1.2);
         }

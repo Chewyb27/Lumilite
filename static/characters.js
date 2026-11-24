@@ -79,8 +79,9 @@ export async function charactersForm(el, st) {
     const missing = list.presets.filter((p) => !list.characters.some((c) => c.preset === p.id));
     el.innerHTML = `
       <h3>Characters</h3>
-      <p class="lead">Each character has her own name, personality, memories, conversations, look, avatar and voice. The
-        model, keys, approvals, git level and workspace are shared. Switch from the name in the top bar.</p>
+      <p class="lead">Each character has her own name, personality, memories, conversations, look, avatar, voice and model
+        (Settings → Brain, while she's active). Keys, approvals, git level and workspace are shared. Switch from the name
+        in the top bar.</p>
       <div class="list">${list.characters.map((c) => `
         <div class="item ch-row${c.active ? " on" : ""}" data-id="${esc(c.id)}">${swatch(c, st)}
           <div class="grow"><b>${esc(c.name || c.id)}</b> ${c.active ? '<span class="badge pin">active</span>' : ""}

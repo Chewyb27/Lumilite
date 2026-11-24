@@ -202,7 +202,9 @@ pub fn update(patch: &Value) -> Result<Value, String> {
     let mut shared = merge(&migrate(raw), &shared_patch);
     if let Some(o) = shared.as_object_mut() {
         for k in crate::characters::CHAR_KEYS {
-            o.remove(*k);
+            if !crate::characters::SHARED_DEFAULTS.contains(k) {
+                o.remove(*k);
+            }
         }
         if let Some(v) = o.get_mut("voice").and_then(Value::as_object_mut) {
             for k in crate::characters::CHAR_VOICE {

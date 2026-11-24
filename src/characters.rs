@@ -1,7 +1,8 @@
 //! Characters (profiles): more than one companion, switched from the top bar. Each has her own folder,
 //! <data>\characters\<id>\, with her own memories, personality sheet, journal and conversations (mind\), avatar,
 //! voice, and character.json: name, pronouns, personality seed, palette, voice description and reference, avatar.
-//! Everything else is shared (the model and keys, approvals, git level, workspace, camera, animations, Discord).
+//! Her model (provider, model, thinking level, backups) is hers too, once chosen while she's active; until then she
+//! uses the shared one. Everything else is shared (keys, approvals, git level, workspace, camera, animations, Discord).
 //!
 //! Three come with the app: Reina (red, white and black), Neri (light blue, teal and green) and Mika (white, brown
 //! and orange), each with a personality to start from and a voice in the same family (assets\voices\<id>.wav,
@@ -16,7 +17,9 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 /// The settings that belong to a character (the rest of settings.json is shared).
-pub const CHAR_KEYS: &[&str] = &["name", "pronouns", "personality_seed", "palette", "avatar", "tagline", "preset"];
+pub const CHAR_KEYS: &[&str] = &["name", "pronouns", "personality_seed", "palette", "avatar", "tagline", "preset", "provider"];
+/// Kept in settings.json too, as the default for a character who hasn't chosen her own (the model).
+pub const SHARED_DEFAULTS: &[&str] = &["provider"];
 /// ...and these parts of "voice" (the engine and autoplay are shared).
 pub const CHAR_VOICE: &[&str] = &["reference", "design_prompt", "fish_reference_id"];
 

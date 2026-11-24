@@ -341,8 +341,9 @@ function thinkingStream() {
       if (!el) return;
       draw();
       el.classList.remove("streaming");
-      el.open = false;
-      el.querySelector("summary").textContent = `💭 Thought for ${text.trim().split(/\s+/).length} words`;
+      // stays open, as in Lumi: reasoning is often a sentence or two, and folding it the moment the reply starts
+      // made it look as if there had been none (click the heading to fold it)
+      el.querySelector("summary").textContent = `💭 Thought (${text.trim().split(/\s+/).length} words)`;
       el = null;
     },
   };
@@ -597,7 +598,8 @@ async function loadHistory() {
       if (m.reasoning) {
         const d = document.createElement("details");
         d.className = "thinking";
-        d.innerHTML = `<summary>💭 Thought for ${String(m.reasoning).trim().split(/\s+/).length} words</summary><div class="think-text"></div>`;
+        d.open = String(m.reasoning).length < 400;      // short thinking stays in view; long thinking folds (click to open)
+        d.innerHTML = `<summary>💭 Thought (${String(m.reasoning).trim().split(/\s+/).length} words)</summary><div class="think-text"></div>`;
         d.querySelector(".think-text").textContent = m.reasoning;
         log.appendChild(d);
       }

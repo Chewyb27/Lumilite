@@ -18,7 +18,15 @@ $ProgressPreference = "SilentlyContinue"
 Set-Location (Split-Path -Parent $PSScriptRoot)
 
 function Fail($text) { Write-Host ""; Write-Host "  $text" -ForegroundColor Red; exit 1 }
-function Git { $out = & git @args 2>&1; if ($LASTEXITCODE -ne 0) { Fail "git $($args -join ' ') failed:`n$out" }; $out }
+# (not "Git": PowerShell names ignore case, so a function with that name would call itself instead of git.exe)
+function Invoke-Git {
+  $old = $ErrorActionPreference; $ErrorActionPreference = "Continue"   # git writes progress to stderr; that's not a failure
+  $out = & git.exe @args 2>&1 | ForEach-Object { "$_" }
+  $code = $LASTEXITCODE
+  $ErrorActionPreference = $old
+  if ($code -ne 0) { Fail "git $($args -join ' ') failed:`n$($out -join "`n")" }
+  $out
+}
 
 $repo = "Chewyb27/Lumi-Nite"
 $remote = (& git remote get-url origin 2>$null)
@@ -38,7 +46,7 @@ function Api($path, $method = "GET", $body = $null) {
   Invoke-RestMethod @args2
 }
 
-$branch = (Git rev-parse --abbrev-ref HEAD) | Select-Object -First 1
+$branch = (Invoke-Git rev-parse --abbrev-ref HEAD) | Select-Object -First 1
 if ($branch -ne "main") { Fail "You're on '$branch'. Updates are built from main: switch to main (or merge into it) first." }
 
 if ($Rebuild) {
@@ -54,25 +62,25 @@ if ($Rebuild) {
     Set-Content Cargo.toml $toml -NoNewline -Encoding ascii
     Write-Host "==> Version set to $Version"
   }
-  $changes = Git status --porcelain
+  $changes = Invoke-Git status --porcelain
   if ($changes) {
     Write-Host "==> Changes to publish:"
     $changes | ForEach-Object { Write-Host "    $_" }
     if (-not $Message) { $Message = Read-Host "  What changed? (one line, used as the commit message)" }
     if (-not $Message.Trim()) { Fail "No message, nothing published." }
-    Git add -A | Out-Null
-    Git commit -q -m $Message | Out-Null
+    Invoke-Git add -A | Out-Null
+    Invoke-Git commit -q -m $Message | Out-Null
   }
-  Git fetch -q origin main | Out-Null
-  $ahead = [int]((Git rev-list --count origin/main..HEAD) | Select-Object -First 1)
-  $behind = [int]((Git rev-list --count HEAD..origin/main) | Select-Object -First 1)
+  Invoke-Git fetch -q origin main | Out-Null
+  $ahead = [int]((Invoke-Git rev-list --count origin/main..HEAD) | Select-Object -First 1)
+  $behind = [int]((Invoke-Git rev-list --count HEAD..origin/main) | Select-Object -First 1)
   if ($behind -gt 0) { Fail "GitHub has $behind commit(s) you don't have yet. Run: git pull --rebase   then publish again." }
   if ($ahead -eq 0) { Fail "Nothing new to publish (use -Rebuild to build the same code again)." }
   Write-Host "==> Pushing $ahead commit(s) to main"
-  Git push -q origin main | Out-Null
+  Invoke-Git push -q origin main | Out-Null
 }
 
-$sha = ((Git rev-parse HEAD) | Select-Object -First 1).Trim()
+$sha = ((Invoke-Git rev-parse HEAD) | Select-Object -First 1).Trim()
 if ($NoWait) { Write-Host "  Pushed. GitHub builds it now (about 10-15 minutes); the app finds it after that."; exit 0 }
 
 Write-Host "==> Following the build at GitHub (Ctrl+C stops watching; the build carries on)"

@@ -361,13 +361,17 @@ export function createRoom(canvas, { colors, getAnalyser }) {
   function voiceLevel() {
     const an = getAnalyser();
     if (!an) return 0;
+    // the analyser's default smoothing (0.8) keeps energy alive well past the end of a word, which is why the
+    // mouth never shut between words; the mouth needs the true envelope, the visualizer bars don't mind
+    if (an.smoothingTimeConstant > 0.5) an.smoothingTimeConstant = 0.45;
     if (!freq || freq.length !== an.frequencyBinCount) freq = new Uint8Array(an.frequencyBinCount);
     an.getByteFrequencyData(freq);
     binHz = an.context.sampleRate / an.fftSize;
-    let s = 0;
-    const n = Math.floor(freq.length * 0.4);
-    for (let i = 0; i < n; i++) s += freq[i];
-    return Math.min(1, (s / Math.max(1, n)) / 140);
+    // only the speech band (roughly 150 Hz - 3 kHz): the whole-spectrum average kept low rumble alive between words
+    let s = 0, n = 0;
+    const lo = Math.max(1, Math.floor(150 / binHz)), hi = Math.min(freq.length - 1, Math.floor(3000 / binHz));
+    for (let i = lo; i <= hi; i++) { s += freq[i]; n++; }
+    return Math.min(1, (s / Math.max(1, n)) / 90);
   }
 
   function resize() {

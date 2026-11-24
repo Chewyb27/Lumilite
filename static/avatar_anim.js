@@ -281,13 +281,23 @@ export function createAvatarAnimator({ THREE, vrm, camera, api }) {
       const band = (a, b) => { let s = 0, n = 0; for (let i = Math.floor(a / binHz); i <= Math.min(freq.length - 1, Math.floor(b / binHz)); i++) { s += freq[i]; n++; } return n ? s / n / 255 : 0; };
       low = band(150, 600); high = band(1800, 4000);
     }
-    // closing is faster than opening, or the mouth lags behind and never shuts between words
-    const kk = 1 - Math.exp(-dt * 38);
-    const kc = 1 - Math.exp(-dt * 90);
+    // the mouth follows the voice envelope: open fast, close even faster, and drop to zero the moment the level
+    // goes quiet (a held mid-level would keep it sagging open between words)
+    const kk = 1 - Math.exp(-dt * 45);
+    const kc = 1 - Math.exp(-dt * 110);
     const step = (cur, goal) => cur + (goal - cur) * (goal > cur ? kk : kc);
-    mouth.aa = step(mouth.aa, Math.min(1, level * 1.6));
-    mouth.ou = step(mouth.ou, Math.min(1, low > high * 1.6 ? level : 0) * 0.6);
-    mouth.ih = step(mouth.ih, Math.min(1, high > low * 0.8 ? level : 0) * 0.5);
+    const gate = level > 0.05 ? 1 : 0;
+    // aa / ou / ih compete for the same mouth, so take the dominant shape only; running all three together is
+    // what stretched the mouth wide open
+    let aa = gate * Math.min(1, level * 1.6);
+    const ouW = low > high * 1.6 ? 0.6 : 0;
+    const ihW = high > low * 0.8 ? 0.5 : 0;
+    let ou = gate * level * ouW, ih = gate * level * ihW;
+    const total = aa + ou + ih;
+    if (total > 1) { const k = 1 / total; aa *= k; ou *= k; ih *= k; }
+    mouth.aa = step(mouth.aa, aa);
+    mouth.ou = step(mouth.ou, ou);
+    mouth.ih = step(mouth.ih, ih);
     for (const [k, v] of Object.entries(mouth)) if (has(k)) expr.setValue(k, v);
     smile = Math.max(0, smile - dt * 0.35);
     if (has("happy")) expr.setValue("happy", Math.min(1, smile) * 0.7);

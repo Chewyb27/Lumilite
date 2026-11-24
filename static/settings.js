@@ -4,6 +4,7 @@ import { get, post, esc, toast } from "./api.js";
 import { afterSettingsChange, ui } from "./app.js";
 import * as f from "./forms.js";
 import { openSetup } from "./setup.js";
+import { charactersForm } from "./characters.js";
 
 const TABS = [
   ["brain", "Brain & engine", async (el, st) => {
@@ -12,6 +13,7 @@ const TABS = [
     const forms = [f.keysForm(a, st), f.engineForm(b, st), f.otherKeysForm(c, st)];
     return { save: async () => { for (const x of forms) await x.save?.(); } };
   }],
+  ["characters", "Characters", charactersForm],
   ["approvals", "Approvals", f.approvalsForm],
   ["git", "Git", f.gitForm],
   ["look", "Look", f.lookForm],

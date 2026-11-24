@@ -18,7 +18,7 @@ pub fn reference_path(st: &Value) -> Option<PathBuf> {
     if name.is_empty() || name.contains(['/', '\\']) || name.contains("..") {
         return None;
     }
-    let p = paths::sub("voices").join(name);
+    let p = paths::char_sub("voices").join(name);
     p.is_file().then_some(p)
 }
 

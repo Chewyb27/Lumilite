@@ -40,7 +40,9 @@ export function nameForm(el, st) {
   const s = st.settings, u = s.user || {};
   el.innerHTML = `
     <h3>Who are they?</h3>
-    <p class="lead">Your own coding companion, any way you like -- a name, and the pronouns they go by. You can change both later.</p>
+    <p class="lead">Start with one of the three (each has her own personality, look and voice), or make your own: a name,
+      and the pronouns they go by. You can change everything later, and keep all three (switch from the name in the top bar).</p>
+    <div class="row ch-pick"></div>
     <input type="text" class="big-name" maxlength="40" value="${esc(s.name)}" placeholder="Give them a name" aria-label="Their name" autofocus>
     <label class="field"><span>Their pronouns</span>${pronounPicker("ai-p", s.pronouns || "they/them")}</label>
     <h4>And you?</h4>
@@ -53,6 +55,17 @@ export function nameForm(el, st) {
     <h4>Their colours</h4>
     <p class="hint">They colour the mind map, the room and the whole window.</p>
     <div class="palette-slot"></div>`;
+  // the characters: picking one makes her the active one (her name, look, voice and personality) and shows her here
+  get("/api/characters").then((list) => {
+    q(el, ".ch-pick").innerHTML = list.characters.map((c) => `<button class="chip-btn${c.active ? " on" : ""}" data-id="${esc(c.id)}">${esc(c.name || c.id)}</button>`).join("");
+    qa(el, ".ch-pick button").forEach((b) => b.addEventListener("click", async () => {
+      if (b.classList.contains("on")) return;
+      await post(`/api/characters/${encodeURIComponent(b.dataset.id)}/activate`);
+      const fresh = await get("/api/state");
+      applyLook(fresh.settings);
+      nameForm(el, fresh);
+    }));
+  }).catch(() => {});
   const aiP = wirePronouns(q(el, ".ai-p"));
   const userP = wirePronouns(q(el, ".user-p"));
   const look = lookForm(q(el, ".palette-slot"), st, { compact: true });

@@ -29,6 +29,13 @@ struct State {
 static STATE: LazyLock<Mutex<State>> =
     LazyLock::new(|| Mutex::new(State { events: VecDeque::new(), next: 1, recalls: None, recalls_saved: 0.0 }));
 
+/// Another character is up: her recall counts are read from her own folder next time.
+pub fn reset_character() {
+    let mut st = STATE.lock().unwrap();
+    st.recalls = None;
+    st.events.clear();
+}
+
 fn recalls_path() -> std::path::PathBuf {
     paths::mind_dir().join("recalls.json")
 }

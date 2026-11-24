@@ -10,7 +10,7 @@
 
 use crate::settings::s;
 use crate::{
-    agent, animations, approvals, conversations, discord, events, git_ui, gitdrv, hermes, keystore, llm, local_models, mind_store, mindviz, paths, persona, settings, shots, storage, sys,
+    agent, animations, approvals, characters, conversations, discord, events, git_ui, gitdrv, hermes, keystore, llm, local_models, mind_store, mindviz, paths, persona, settings, shots, storage, sys,
     tts, update, uploads, voice,
 };
 use base64::Engine;
@@ -549,10 +549,28 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
             if !data.starts_with(b"glTF") {
                 return Err(bad("that doesn't look like a VRM (glTF binary) file"));
             }
-            paths::write_atomic_bytes(&paths::sub("avatars").join("avatar.vrm"), &data).map_err(|e| err(500, e.to_string()))?;
+            paths::write_atomic_bytes(&paths::char_sub("avatars").join("avatar.vrm"), &data).map_err(|e| err(500, e.to_string()))?;
             // rev: the window loads the avatar again only when this changes (a new file), not on every settings save
             settings::update(&json!({"avatar": {"file": "avatar.vrm", "enabled": true, "rev": chrono::Utc::now().timestamp_millis()}})).map_err(bad)?;
             ok(json!({"ok": true}))
+        }
+        // ------------------------------------------------ characters (characters.rs)
+        (Get, ["characters"]) => ok(characters::list()),
+        (Post, ["characters"]) => {
+            let b = read_json(req)?;
+            let id = characters::create(b["preset"].as_str().unwrap_or(""), b["name"].as_str().unwrap_or("")).map_err(bad)?;
+            ok(json!({"id": id, "list": characters::list()}))
+        }
+        (Post, ["characters", id, "activate"]) => {
+            if agent::busy() {
+                return Err(bad("Wait for the reply to finish (or press Stop) before switching."));
+            }
+            characters::activate(id).map_err(bad)?;
+            ok(characters::list())
+        }
+        (Delete, ["characters", id]) => {
+            characters::delete(id).map_err(bad)?;
+            ok(characters::list())
         }
         // ------------------------------------------------ animations (animations.rs)
         (Get, ["animations"]) => ok(animations::list()),
@@ -573,14 +591,14 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
             ok(git_ui::handle(&b))
         }
         (Get, ["avatar"]) => {
-            let p = paths::sub("avatars").join("avatar.vrm");
+            let p = paths::char_sub("avatars").join("avatar.vrm");
             if !p.is_file() {
                 return Err(err(404, "no avatar"));
             }
             Out::File(p, "model/gltf-binary".into())
         }
         (Delete, ["avatar"]) => {
-            let _ = std::fs::remove_file(paths::sub("avatars").join("avatar.vrm"));
+            let _ = std::fs::remove_file(paths::char_sub("avatars").join("avatar.vrm"));
             settings::update(&json!({"avatar": {"file": "", "enabled": false}})).map_err(bad)?;
             ok(json!({"ok": true}))
         }
@@ -638,7 +656,7 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
             if !candidate().is_file() {
                 return Err(bad("Design a voice first."));
             }
-            std::fs::rename(candidate(), paths::sub("voices").join("reference.wav")).map_err(|e| err(500, e.to_string()))?;
+            std::fs::rename(candidate(), paths::char_sub("voices").join("reference.wav")).map_err(|e| err(500, e.to_string()))?;
             ok(json!({"settings": settings::update(&json!({"voice": {"reference": "reference.wav"}})).map_err(bad)?}))
         }
         (Post, ["tts"]) => {
@@ -662,7 +680,7 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
 }
 
 fn candidate() -> PathBuf {
-    paths::sub("voices").join("candidate.wav")
+    paths::char_sub("voices").join("candidate.wav")
 }
 
 pub fn state() -> Value {

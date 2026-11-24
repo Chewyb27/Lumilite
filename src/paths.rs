@@ -2,7 +2,8 @@
 //!
 //! Two folders, both chosen by the user at first-run setup (Settings -> Storage changes them later):
 //!
-//!   data        the companion: settings.json, mind/, avatars/, voices/, uploads/, shots/   (small)
+//!   data        settings.json (shared), characters/<id>/ (each companion's mind/, avatars/, voices/, character.json),
+//!               animations/, uploads/, shots/   (small)
 //!   components  the voice engines, their private Python, the download cache and the models  (large, ~16 GB)
 //!
 //! Defaults: %APPDATA%\LumiNite for data and %LOCALAPPDATA%\LumiNite\components for components. The choice itself is
@@ -14,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, RwLock};
 
 static LOCATIONS: LazyLock<RwLock<Option<(PathBuf, PathBuf)>>> = LazyLock::new(|| RwLock::new(None));
+static ACTIVE: RwLock<Option<String>> = RwLock::new(None);
 
 fn roaming() -> PathBuf {
     std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| home().join("AppData").join("Roaming"))
@@ -99,8 +101,46 @@ pub fn sub(name: &str) -> PathBuf {
     p
 }
 
+// ---------------------------------------------------------------- characters (characters.rs)
+pub fn characters_dir() -> PathBuf {
+    data_dir().join("characters")
+}
+
+fn active_file() -> PathBuf {
+    data_dir().join("active_character")
+}
+
+/// The id of the character who is up ("" before characters::ensure has run on a new install).
+pub fn active_character() -> String {
+    if let Some(a) = ACTIVE.read().unwrap().clone() {
+        return a;
+    }
+    let a = std::fs::read_to_string(active_file()).unwrap_or_default().trim().to_string();
+    *ACTIVE.write().unwrap() = Some(a.clone());
+    a
+}
+
+pub fn set_active_character(id: &str) {
+    let _ = write_atomic(&active_file(), id);
+    *ACTIVE.write().unwrap() = Some(id.to_string());
+}
+
+/// The active character's own folder.
+pub fn char_dir() -> PathBuf {
+    let d = characters_dir().join(active_character());
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+
+/// A folder of the active character's own: mind, avatars, voices.
+pub fn char_sub(name: &str) -> PathBuf {
+    let p = char_dir().join(name);
+    let _ = std::fs::create_dir_all(&p);
+    p
+}
+
 pub fn mind_dir() -> PathBuf {
-    sub("mind")
+    char_sub("mind")
 }
 
 /// Where the app's own files are: the folder of the exe, or (in a checkout) the repository root.

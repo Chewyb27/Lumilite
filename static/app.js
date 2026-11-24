@@ -8,6 +8,7 @@ import { createMindMap } from "./mind_map.js";
 import { createRoom } from "./room.js";
 import { createCodeView } from "./code_view.js";
 import { openGit } from "./git_panel.js";
+import { initCharacterMenu } from "./characters.js";
 import * as palettes from "./palettes.js";
 import { openSetup } from "./setup.js";
 import { openSettings } from "./settings.js";
@@ -721,6 +722,7 @@ async function start() {
   $(".stop").addEventListener("click", () => post("/api/chat/stop").catch(() => {}));
   $(".ws").addEventListener("click", pickWorkspace);
   $(".settings-btn").addEventListener("click", () => openSettings());
+  initCharacterMenu({ isBusy: () => busy, state: () => app.state, openSettings: (t) => openSettings(t) });
   $(".update-pill").addEventListener("click", () => openSettings("about"));
   // a newer build waiting? the top bar says so (checked a little after start, then every few hours)
   const checkUpdate = () => get("/api/update").then((u) => { $(".update-pill").hidden = !u.available; }).catch(() => {});

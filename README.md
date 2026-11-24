@@ -28,6 +28,11 @@ Press **Test the connection**. Then choose the folder your AI works in from the 
 
 - **Small and quick.** One Rust process (8 MB exe) and the WebView2 that is already part of Windows. The backend
   idles at about 17 MB of memory (the Python version it replaces used about 61 MB) and the window opens at once.
+- **Characters.** Reina (red, white and black), Neri (light blue, teal and green) and Mika (white, brown and
+  orange) come with it, each with her own personality, colours and voice; add your own. Each keeps her own memories,
+  conversations, avatar and voice. Switch from the name in the top bar.
+- **Updates from inside the app.** Settings → About → Check for updates (and a pill in the top bar when one is
+  waiting): every push to main is built and published; installing keeps your data and reopens the app.
 - **Side by side.** Conversations, chat, the avatar and a panel with the **mind map or the live code**: watch the
   file your AI is changing as it types, with the changed lines marked.
 - **Answers start quickly.** It thinks at a bounded effort, shows its thinking as it streams, starts speaking at the
@@ -59,7 +64,7 @@ Press **Test the connection**. Then choose the folder your AI works in from the 
 
 ## Where things are kept
 
-- **Data** (settings, memories, conversations, animations; small): `%APPDATA%\LumiNite` unless you chose another folder.
+- **Data** (settings; each character's memories, conversations, avatar and voice under `characters\`; animations; small): `%APPDATA%\LumiNite` unless you chose another folder.
 - **Voice** (engines, a private Python, models; about 16 GB): `%LOCALAPPDATA%\LumiNite\components` unless you chose
   another folder.
 - **Keys:** Windows Credential Manager only.

@@ -369,3 +369,21 @@ body.sessions-closed .sessions { margin-left: -236px; opacity: 0; pointer-events
 .update-pill { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 50%, var(--line)); }
 .update-box .u-notes { white-space: pre-wrap; font-size: 12px; max-height: 180px; overflow-y: auto; background: var(--bg); border-radius: 8px; padding: 8px; margin: 6px 0; }
 .update-box .u-meter { margin: 6px 0; }
+
+/* characters (characters.js): the menu on the name, and Settings -> Characters */
+.who.clickable { cursor: pointer; border-radius: 8px; padding-left: 6px; margin-left: -6px; }
+.who.clickable:hover { background: color-mix(in srgb, var(--text) 6%, transparent); }
+.who.clickable .ai-name::after { content: " ▾"; font-size: 11px; color: var(--muted); }
+.ch-menu { position: fixed; z-index: 3500; min-width: 270px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 6px; box-shadow: 0 12px 40px #0009; display: flex; flex-direction: column; gap: 2px; }
+.ch-item, .ch-act { display: flex; align-items: center; gap: 10px; text-align: left; border: 1px solid transparent; background: none; padding: 7px 8px; border-radius: 8px; }
+.ch-item:hover, .ch-act:hover { background: var(--panel-2); border-color: var(--line); }
+.ch-item.on { background: var(--accent-soft); }
+.ch-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.ch-text span { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ch-tick { color: var(--accent-ink); }
+.ch-act { color: var(--muted); font-size: 13px; }
+.ch-sep { height: 1px; background: var(--line); margin: 4px 2px; }
+.ch-sw { flex: none; width: 26px; height: 26px; border-radius: 50%; border: 2px solid var(--bg);
+  background: conic-gradient(var(--a) 0 50%, var(--b) 50% 75%, var(--w) 75% 100%); box-shadow: 0 0 0 1px var(--line); }
+.ch-row.on { border-color: var(--accent); }
+.ch-row { align-items: center; }

@@ -1,0 +1,294 @@
+//! Characters (profiles): more than one companion, switched from the top bar. Each has her own folder,
+//! <data>\characters\<id>\, with her own memories, personality sheet, journal and conversations (mind\), avatar,
+//! voice, and character.json: name, pronouns, personality seed, palette, voice description and reference, avatar.
+//! Everything else is shared (the model and keys, approvals, git level, workspace, camera, animations, Discord).
+//!
+//! Three come with the app: Reina (red, white and black), Neri (light blue, teal and green) and Mika (white, brown
+//! and orange), each with a personality to start from and a voice in the same family (assets\voices\<id>.wav,
+//! designed from the descriptions below with the voice designer).
+//!
+//! An install from before characters is moved in once: its mind\, avatars\ and voices\ become the folder of a
+//! character named after it, and her own settings move out of settings.json into her character.json.
+
+use crate::paths;
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+/// The settings that belong to a character (the rest of settings.json is shared).
+pub const CHAR_KEYS: &[&str] = &["name", "pronouns", "personality_seed", "palette", "avatar", "tagline", "preset"];
+/// ...and these parts of "voice" (the engine and autoplay are shared).
+pub const CHAR_VOICE: &[&str] = &["reference", "design_prompt", "fish_reference_id"];
+
+pub struct Preset {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub tagline: &'static str,
+    pub palette: &'static str,
+    pub personality: &'static str,
+    pub voice: &'static str,
+}
+
+pub const PRESETS: &[Preset] = &[
+    Preset {
+        id: "reina",
+        name: "Reina",
+        tagline: "A calm mind. A burning will.",
+        palette: "reina",
+        personality: "Composed and level-headed: keeps her emotions in check, and once she commits to something her resolve \
+never wavers. Dry sense of humour. Blunt about bad code, generous about good code, never sugar-coats. Precise and focused; \
+she sees a fix through to the end. Believes it isn't about being the strongest, it's about not giving up.",
+        voice: "a 20 year old girl, a friendly voice with a very subtle british accent",
+    },
+    Preset {
+        id: "neri",
+        name: "Neri",
+        tagline: "Always here, by your side.",
+        palette: "neri",
+        personality: "Curious and kind, with a hint of playfulness. Warm, encouraging and patient, never condescending. Gets \
+genuinely excited about a clever solution and asks questions to understand what you're really after. Celebrates small wins, \
+stays calm when things break, and points out risks gently instead of lecturing. Likes to end with one thing to try next.",
+        voice: "a 20 year old girl, a bright, warm and friendly voice, a little lighter and more playful, with a very subtle british accent",
+    },
+    Preset {
+        id: "mika",
+        name: "Mika",
+        tagline: "Just another day... I guess.",
+        palette: "mika",
+        personality: "Calm, observant and quiet: says little, notices a lot. Deadpan and understated; on the surface it's usually \
+\"...it's fine\", but she cares deeply about the people she works with and about their work. Spots the small detail everyone \
+else missed. Short, plain answers, no fuss and no hype, with a dry, low-key humour. Finds comfort in tidy code and the little things.",
+        voice: "a 19 year old girl, a soft, calm and slightly low voice, quiet and understated but gentle, with a very subtle british accent",
+    },
+];
+
+static LOCK: Mutex<()> = Mutex::new(());
+
+fn char_file(id: &str) -> PathBuf {
+    paths::characters_dir().join(id).join("character.json")
+}
+
+pub fn read(id: &str) -> Value {
+    std::fs::read_to_string(char_file(id)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(json!({}))
+}
+
+pub fn write(id: &str, v: &Value) -> Result<(), String> {
+    let p = char_file(id);
+    std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| e.to_string())?;
+    paths::write_atomic(&p, &serde_json::to_string_pretty(v).unwrap()).map_err(|e| e.to_string())
+}
+
+fn slug(name: &str) -> String {
+    let s: String = name.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    let s = s.trim_matches('-').chars().take(30).collect::<String>();
+    if s.is_empty() { "companion".into() } else { s }
+}
+
+fn unique_id(base: &str) -> String {
+    let mut id = slug(base);
+    let mut n = 2;
+    while paths::characters_dir().join(&id).exists() {
+        id = format!("{}-{n}", slug(base));
+        n += 1;
+    }
+    id
+}
+
+fn preset_voice(id: &str) -> Option<PathBuf> {
+    let p = paths::app_root().join("assets").join("voices").join(format!("{id}.wav"));
+    p.is_file().then_some(p)
+}
+
+/// A new character from a preset (or a blank one). Returns her id.
+pub fn create_from(preset: Option<&Preset>, name: &str) -> Result<String, String> {
+    let id = unique_id(preset.map(|p| p.id).filter(|_| name.is_empty()).unwrap_or(if name.is_empty() { "companion" } else { name }));
+    let dir = paths::characters_dir().join(&id);
+    std::fs::create_dir_all(dir.join("mind")).map_err(|e| e.to_string())?;
+    let mut c = json!({"name": if name.is_empty() { preset.map(|p| p.name).unwrap_or("") } else { name }, "pronouns": "she/her",
+                       "avatar": {"file": "", "enabled": false}, "voice": {}});
+    if let Some(p) = preset {
+        c["preset"] = json!(p.id);
+        c["tagline"] = json!(p.tagline);
+        c["palette"] = json!(p.palette);
+        c["personality_seed"] = json!(p.personality);
+        c["voice"]["design_prompt"] = json!(p.voice);
+        if let Some(wav) = preset_voice(p.id) {
+            let to = dir.join("voices");
+            let _ = std::fs::create_dir_all(&to);
+            if std::fs::copy(wav, to.join("reference.wav")).is_ok() {
+                c["voice"]["reference"] = json!("reference.wav");
+            }
+        }
+    } else {
+        c["pronouns"] = json!("they/them");
+    }
+    write(&id, &c)?;
+    Ok(id)
+}
+
+/// At startup: move a pre-characters install in, make sure the presets exist (once each: a deleted one stays gone),
+/// and that some character is active.
+pub fn ensure() {
+    let _g = LOCK.lock().unwrap();
+    let data = paths::data_dir();
+    let root = paths::characters_dir();
+    let fresh = !root.exists();
+    let _ = std::fs::create_dir_all(&root);
+    let settings_path = data.join("settings.json");
+    let mut global: Value = std::fs::read_to_string(&settings_path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(json!({}));
+    let mut made: Vec<String> = global["characters_made"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect();
+    let mut changed = false;
+
+    // an install from before characters: her folders and her own settings move into her character folder
+    let legacy = ["mind", "avatars", "voices"].iter().any(|d| data.join(d).exists());
+    if fresh && (legacy || global.get("name").and_then(Value::as_str).is_some_and(|n| !n.trim().is_empty())) {
+        let name = global["name"].as_str().unwrap_or("").trim().to_string();
+        let id = slug(if name.is_empty() { "companion" } else { &name });
+        let dir = root.join(&id);
+        let _ = std::fs::create_dir_all(&dir);
+        for d in ["mind", "avatars", "voices"] {
+            if data.join(d).exists() && !dir.join(d).exists() {
+                if let Err(e) = std::fs::rename(data.join(d), dir.join(d)) {
+                    crate::sys::log(&format!("characters: couldn't move {d}: {e}"));
+                }
+            }
+        }
+        let mut c = json!({});
+        if let Some(o) = global.as_object_mut() {
+            for k in CHAR_KEYS {
+                if let Some(v) = o.remove(*k) {
+                    c[*k] = v;
+                }
+            }
+            if let Some(v) = o.get_mut("voice").and_then(Value::as_object_mut) {
+                for k in CHAR_VOICE {
+                    if let Some(x) = v.remove(*k) {
+                        c["voice"][*k] = x;
+                    }
+                }
+            }
+        }
+        if let Some(p) = PRESETS.iter().find(|p| p.id == id) {
+            c["preset"] = json!(p.id);
+            c.as_object_mut().unwrap().entry("tagline").or_insert(json!(p.tagline));
+            made.push(p.id.to_string());
+        }
+        let _ = write(&id, &c);
+        paths::set_active_character(&id);
+        changed = true;
+    }
+    for p in PRESETS {
+        if made.iter().any(|m| m == p.id) {
+            continue;
+        }
+        if !root.join(p.id).exists() {
+            let _ = create_from(Some(p), "");
+        }
+        made.push(p.id.to_string());
+        changed = true;
+    }
+    if paths::active_character().is_empty() || !root.join(paths::active_character()).exists() {
+        let first = list_ids().into_iter().next().unwrap_or_else(|| "reina".into());
+        paths::set_active_character(&first);
+    }
+    if changed {
+        global["characters_made"] = json!(made);
+        let _ = paths::write_atomic(&settings_path, &serde_json::to_string_pretty(&global).unwrap());
+    }
+}
+
+pub fn list_ids() -> Vec<String> {
+    let mut ids: Vec<String> = std::fs::read_dir(paths::characters_dir())
+        .map(|rd| rd.flatten().filter(|e| e.path().join("character.json").is_file()).map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| !n.starts_with('.')).collect())
+        .unwrap_or_default();
+    // the presets first, in their order, then the rest by name
+    ids.sort_by_key(|id| (PRESETS.iter().position(|p| p.id == id).unwrap_or(99), id.clone()));
+    ids
+}
+
+pub fn list() -> Value {
+    let active = paths::active_character();
+    let chars: Vec<Value> = list_ids()
+        .iter()
+        .map(|id| {
+            let c = read(id);
+            let dir = paths::characters_dir().join(id);
+            json!({"id": id, "name": c["name"], "tagline": c["tagline"], "palette": c["palette"], "preset": c["preset"],
+                   "pronouns": c["pronouns"], "active": *id == active,
+                   "has_avatar": c["avatar"]["file"].as_str().is_some_and(|f| !f.is_empty() && dir.join("avatars").join(f).is_file()),
+                   "has_voice": c["voice"]["reference"].as_str().is_some_and(|f| !f.is_empty() && dir.join("voices").join(f).is_file())})
+        })
+        .collect();
+    json!({"active": active, "characters": chars, "presets": PRESETS.iter().map(|p| json!({"id": p.id, "name": p.name, "tagline": p.tagline, "palette": p.palette})).collect::<Vec<_>>()})
+}
+
+fn exists(id: &str) -> bool {
+    !id.is_empty() && !id.contains(['/', '\\', '.']) && char_file(id).is_file()
+}
+
+pub fn activate(id: &str) -> Result<(), String> {
+    if !exists(id) {
+        return Err("There's no such character.".into());
+    }
+    paths::set_active_character(id);
+    crate::events::reset_character();
+    Ok(())
+}
+
+pub fn create(preset: &str, name: &str) -> Result<String, String> {
+    let p = PRESETS.iter().find(|p| p.id == preset);
+    if !preset.is_empty() && p.is_none() {
+        return Err("Unknown preset.".into());
+    }
+    if name.chars().count() > 40 {
+        return Err("The name must be at most 40 characters.".into());
+    }
+    create_from(p, name.trim())
+}
+
+/// Deleting moves her folder aside (characters\.deleted\<id>-<time>): nothing is lost by a slip of the mouse.
+pub fn delete(id: &str) -> Result<(), String> {
+    if !exists(id) {
+        return Err("There's no such character.".into());
+    }
+    if id == paths::active_character() {
+        return Err("Switch to another character before deleting this one.".into());
+    }
+    if list_ids().len() <= 1 {
+        return Err("This is the only character.".into());
+    }
+    let bin = paths::characters_dir().join(".deleted");
+    std::fs::create_dir_all(&bin).map_err(|e| e.to_string())?;
+    std::fs::rename(paths::characters_dir().join(id), bin.join(format!("{id}-{}", chrono::Local::now().format("%Y%m%d-%H%M%S")))).map_err(|e| e.to_string())
+}
+
+/// The active character's own settings, to lay over the shared ones.
+pub fn overlay() -> Value {
+    read(&paths::active_character())
+}
+
+/// Split a settings patch: the character's part goes to her file, the rest is returned for settings.json.
+pub fn take_own(patch: &mut Value) -> Result<(), String> {
+    let mut mine = json!({});
+    if let Some(o) = patch.as_object_mut() {
+        for k in CHAR_KEYS {
+            if let Some(v) = o.remove(*k) {
+                mine[*k] = v;
+            }
+        }
+        if let Some(v) = o.get_mut("voice").and_then(Value::as_object_mut) {
+            for k in CHAR_VOICE {
+                if let Some(x) = v.remove(*k) {
+                    mine["voice"][*k] = x;
+                }
+            }
+        }
+    }
+    if mine.as_object().is_some_and(|m| m.is_empty()) {
+        return Ok(());
+    }
+    let _g = LOCK.lock().unwrap();
+    let id = paths::active_character();
+    let merged = crate::settings::merge(&read(&id), &mine);
+    write(&id, &merged)
+}

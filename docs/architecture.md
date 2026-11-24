@@ -70,6 +70,21 @@ folder as the workspace. Memories, notes, thoughts and the personality are share
 the name in the top bar and calls `room.setState`, which `avatar_anim.js` turns into a clip (thinking, idle). There is no mood: the
 avatar and the bar show the agent's state and nothing else.
 
+## Characters
+
+`characters.rs`: each character has `<data>\characters\<id>\` (mind\, avatars\, voices\, character.json). Her own
+settings (`CHAR_KEYS`: name, pronouns, personality seed, palette, avatar, tagline; and voice reference / design prompt
+/ Fish id) live in character.json and are laid over the shared settings.json by `settings::load`; `settings::update`
+sends them back to her file. `paths::mind_dir()` and `paths::char_sub()` follow the active character
+(`<data>\active_character`). Three presets (Reina, Neri, Mika) are made once each (`characters_made`); their voices
+are `assets\voices\<id>.wav`. An install from before characters is moved into a character named after it. Switching
+(`POST /api/characters/<id>/activate`, refused mid-turn) reloads the window. Deleting moves the folder to
+`characters\.deleted`.
+
+## Updates
+
+`update.rs` + `.github/workflows/release.yml`: see the module header.
+
 ## The window
 
 Left to right: conversations, chat, the avatar's room, and a panel that shows the mind map or the code (Mind | Code

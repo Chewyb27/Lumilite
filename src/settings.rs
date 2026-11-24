@@ -103,7 +103,8 @@ pub fn load() -> Value {
         let _g = LOCK.lock().unwrap();
         std::fs::read_to_string(file()).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or(json!({}))
     };
-    merge(&defaults(), &migrate(raw))
+    // the active character's own settings (name, look, voice...) over the shared ones
+    merge(&merge(&defaults(), &migrate(raw)), &crate::characters::overlay())
 }
 
 /// A string at a path, or "" (settings are a loose JSON document; this keeps call sites short).
@@ -193,8 +194,23 @@ pub fn update(patch: &Value) -> Result<Value, String> {
     }
     let merged = merge(&load(), patch);
     validate(&merged)?;
+    // the character's part goes to her own file; settings.json keeps only what's shared
+    let mut shared_patch = patch.clone();
+    crate::characters::take_own(&mut shared_patch)?;
     let _g = LOCK.lock().unwrap();
-    paths::write_atomic(&file(), &serde_json::to_string_pretty(&merged).unwrap()).map_err(|e| e.to_string())?;
+    let raw: Value = std::fs::read_to_string(file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(json!({}));
+    let mut shared = merge(&migrate(raw), &shared_patch);
+    if let Some(o) = shared.as_object_mut() {
+        for k in crate::characters::CHAR_KEYS {
+            o.remove(*k);
+        }
+        if let Some(v) = o.get_mut("voice").and_then(Value::as_object_mut) {
+            for k in crate::characters::CHAR_VOICE {
+                v.remove(*k);
+            }
+        }
+    }
+    paths::write_atomic(&file(), &serde_json::to_string_pretty(&shared).unwrap()).map_err(|e| e.to_string())?;
     Ok(merged)
 }
 

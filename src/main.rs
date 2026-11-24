@@ -11,6 +11,7 @@
 mod agent;
 mod animations;
 mod approvals;
+mod characters;
 mod conversations;
 mod discord;
 mod events;
@@ -53,6 +54,8 @@ fn main() {
     let serve = args.iter().any(|a| a == "--serve");
     let debug = args.iter().any(|a| a == "--debug");
     std::panic::set_hook(Box::new(|info| sys::log(&format!("panic: {info}"))));
+    // characters first: everything after this reads the active character's folder
+    characters::ensure();
     if args.iter().any(|a| a == "--bench-llm") {
         // how long the configured model takes to its first word, with each way of asking (for slow-reply reports)
         attach_console();

@@ -352,9 +352,10 @@ impl Client {
             }
             let choice = &chunk["choices"][0];
             let delta = &choice["delta"];
-            if !started && (delta["content"].as_str().is_some_and(|t| !t.is_empty()) || delta["tool_calls"].is_array()
+            if !started && (delta["content"].as_str().is_some_and(|t| !t.is_empty()) || delta["tool_calls"].as_array().is_some_and(|a| !a.is_empty())
                 || delta["reasoning_content"].as_str().or(delta["reasoning"].as_str()).is_some_and(|t| !t.is_empty())) {
                 started = true;
+                crate::sys::log(&format!("llm: {} started after {:.1}s", self.model, t0.elapsed().as_secs_f64()));
             }
             if let Some(t) = delta["reasoning_content"].as_str().or(delta["reasoning"].as_str()).filter(|t| !t.is_empty()) {
                 out.reasoning.push_str(t);

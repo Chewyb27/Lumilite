@@ -57,6 +57,8 @@ New-Item -ItemType Directory -Force "$app\bin" | Out-Null
 Copy-Item "target\release\lumi-nite.exe" "$app\Lumi-Nite.exe"
 Copy-Item -Recurse static "$app\static"
 Copy-Item -Recurse engines "$app\engines"
+New-Item -ItemType Directory -Force "$app\assets\voices" | Out-Null
+Copy-Item assets\voices\*.wav "$app\assets\voices"
 Copy-Item $uvExe "$app\bin\uv.exe"
 Copy-Item LICENSE, THIRD_PARTY.md $app
 Get-ChildItem -Recurse "$app\engines" -Filter "__pycache__" | Remove-Item -Recurse -Force

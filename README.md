@@ -88,6 +88,21 @@ cargo run -- --serve        # development: prints a URL to open in a browser
 build.bat                   # tests, release build, dist\Lumi-Nite\ and dist\Lumi-Nite-Setup-<version>.exe
 ```
 
+## Publishing a new version
+
+Double-click `publish.bat` (or run it in a terminal). It shows what changed, asks for a one-line message, commits,
+pushes to main, then follows the GitHub build until the release is out (about 10-15 minutes). Lumi-Nite then offers
+the update (Settings -> About -> Check for updates, or the Update button in the top bar).
+
+```powershell
+.\publish.bat -Message "Fix the mouth timing"   # no question asked
+.\publish.bat -Rebuild                          # build what's on GitHub again, no new commit
+.\publish.bat -Version 0.2.0                    # also set the version number
+.\publish.bat -NoWait                           # push and don't wait for the build
+```
+
+Any push to main publishes a build the same way; `publish.bat` just does the steps and tells you when it's ready.
+
 ## Tests
 
 ```powershell

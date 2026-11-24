@@ -11,7 +11,7 @@
 use crate::settings::s;
 use crate::{
     agent, animations, approvals, conversations, discord, events, git_ui, gitdrv, hermes, keystore, llm, local_models, mind_store, mindviz, paths, persona, settings, shots, storage, sys,
-    tts, uploads, voice,
+    tts, update, uploads, voice,
 };
 use base64::Engine;
 use serde_json::{Value, json};
@@ -310,6 +310,10 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
             sys::reveal(&target);
             ok(json!({"ok": true}))
         }
+        // ------------------------------------------------ updates (update.rs)
+        (Get, ["update"]) => ok(update::check(q.get("force").is_some_and(|v| v == "true"))),
+        (Post, ["update", "install"]) => ok(update::install().map_err(bad)?),
+        (Get, ["update", "progress"]) => ok(update::progress()),
         (Post, ["uninstall"]) => {
             // the installer's own uninstaller, next to the exe; this app closes so its files can be removed
             let un = paths::app_root().join("unins000.exe");
@@ -668,6 +672,7 @@ pub fn state() -> Value {
     let is_repo = exists && gitdrv::is_repo(&ws);
     json!({
         "version": env!("CARGO_PKG_VERSION"),
+        "build": update::BUILD,
         "settings": st,
         "keys": keystore::status(),
         "setup_complete": settings::setup_complete(&st),

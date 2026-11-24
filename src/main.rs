@@ -34,6 +34,7 @@ mod storage;
 mod sys;
 mod tools;
 mod tts;
+mod update;
 mod uploads;
 mod vision;
 mod voice;

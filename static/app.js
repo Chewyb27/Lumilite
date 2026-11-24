@@ -721,6 +721,11 @@ async function start() {
   $(".stop").addEventListener("click", () => post("/api/chat/stop").catch(() => {}));
   $(".ws").addEventListener("click", pickWorkspace);
   $(".settings-btn").addEventListener("click", () => openSettings());
+  $(".update-pill").addEventListener("click", () => openSettings("about"));
+  // a newer build waiting? the top bar says so (checked a little after start, then every few hours)
+  const checkUpdate = () => get("/api/update").then((u) => { $(".update-pill").hidden = !u.available; }).catch(() => {});
+  setTimeout(checkUpdate, 8000);
+  setInterval(checkUpdate, 4 * 3600 * 1000);
   $(".git-pill").addEventListener("click", () => openGit({
     workspace: app.state?.settings?.workspace || "",
     ask: (text) => { const ta = $(".composer textarea"); ta.value = text; $(".composer").requestSubmit(); },

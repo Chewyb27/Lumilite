@@ -29,7 +29,14 @@ const TABS = [
   ["storage", "Storage", (el, st) => f.storageForm(el, st)],
   ["about", "About", (el, st) => {
     el.innerHTML = `
-      <h3>Lumi-Nite ${esc(st.version)}</h3>
+      <h3>Lumi-Nite ${esc(st.version)}${+st.build ? ` · build ${esc(st.build)}` : " · built on this PC"}</h3>
+      <div class="update-box local">
+        <div class="row"><b>Updates</b><div class="spacer"></div><button class="primary u-check">Check for updates</button></div>
+        <div class="u-status hint">Each push to main is built and published; this checks for a newer build.</div>
+        <div class="u-notes" hidden></div>
+        <div class="meter u-meter" hidden><i style="width:0%"></i></div>
+        <div class="row u-actions" hidden><button class="primary u-install">Download and install</button><span class="hint">Lumi-Nite closes, updates in place (your data stays) and opens again.</span></div>
+      </div>
       <p class="lead">A small coding agent with a personality of its own. MIT licensed; every dependency is permissive,
         and where each part comes from is listed in THIRD_PARTY.md.</p>
       <p class="hint">Your data lives in <code>${esc(st.storage?.data || "")}</code> and voice in <code>${esc(st.storage?.components || "")}</code> (Settings → Storage changes them). Keys live in Windows Credential Manager.</p>
@@ -37,6 +44,41 @@ const TABS = [
       <div class="row"><button class="again">Run setup again</button><button class="danger clear">Clear the conversation</button><button class="danger uninstall">Uninstall Lumi-Nite…</button></div>
       <p class="hint">Also in Windows Settings → Apps and in the Start menu. Uninstalling asks before deleting your companion's data and voice files.</p>`;
     el.querySelector(".again").addEventListener("click", () => { close(); openSetup(); });
+    const q = (c) => el.querySelector(c);
+    const showUpdate = (u) => {
+      const notes = q(".u-notes");
+      if (u.error) { q(".u-status").textContent = u.error; return; }
+      const l = u.latest;
+      if (u.available) {
+        q(".u-status").innerHTML = `<b class="ok-text">Build ${esc(l.build)} is available</b> (you have ${u.current.build ? `build ${esc(u.current.build)}` : "a build made on this PC"}) · ${l.size ? `${(l.size / 1048576).toFixed(1)} MB` : ""}`;
+        notes.hidden = false;
+        notes.textContent = u.notes || "";
+        q(".u-actions").hidden = false;
+      } else {
+        q(".u-status").textContent = `You're up to date (build ${l?.build ?? u.current.build}).`;
+        notes.hidden = true;
+        q(".u-actions").hidden = true;
+      }
+    };
+    q(".u-check").addEventListener("click", async () => {
+      q(".u-status").textContent = "Checking…";
+      try { showUpdate(await get("/api/update?force=true")); } catch (e) { q(".u-status").textContent = e.message; }
+    });
+    q(".u-install").addEventListener("click", async () => {
+      if (!confirm("Download the new build and install it? Lumi-Nite closes while it updates and opens again afterwards.")) return;
+      q(".u-install").disabled = true;
+      try { await post("/api/update/install"); } catch (e) { toast(e.message, 9000); q(".u-install").disabled = false; return; }
+      const meter = q(".u-meter");
+      meter.hidden = false;
+      const tick = setInterval(async () => {
+        let p;
+        try { p = await get("/api/update/progress"); } catch { clearInterval(tick); q(".u-status").textContent = "Installing… Lumi-Nite will open again in a moment."; return; }
+        if (p.state === "downloading") { meter.querySelector("i").style.width = `${p.total ? Math.round(p.done / p.total * 100) : 30}%`; q(".u-status").textContent = `Downloading… ${(p.done / 1048576).toFixed(1)} MB`; }
+        else if (p.state === "installing") { meter.querySelector("i").style.width = "100%"; q(".u-status").textContent = "Installing… Lumi-Nite will open again in a moment."; }
+        else if (p.state === "failed") { clearInterval(tick); meter.hidden = true; q(".u-status").textContent = p.error; q(".u-install").disabled = false; }
+      }, 700);
+    });
+    get("/api/update").then(showUpdate).catch(() => {});
     el.querySelector(".uninstall").addEventListener("click", async () => {
       if (!confirm("Uninstall Lumi-Nite? It closes now and the uninstaller opens; it will ask whether to keep your companion's data.")) return;
       try { await post("/api/uninstall"); } catch (e) { toast(e.message, 9000); }

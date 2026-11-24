@@ -75,6 +75,8 @@ if (-not $iscc) {
     exit 0
 }
 $version = ((Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value)
+# a CI build carries its build number (LUMINITE_BUILD): 0.1.0.42, so each published installer is newer than the last
+if ($env:LUMINITE_BUILD) { $version = "$version.$($env:LUMINITE_BUILD)" }
 & $iscc "/DAppVersion=$version" /Qp installer\Lumi-Nite.iss
 if ($LASTEXITCODE -ne 0) { throw "installer failed" }
 Write-Host "==> Done: dist\Lumi-Nite-Setup-$version.exe  (this one file is what people download)"

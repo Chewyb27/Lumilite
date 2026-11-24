@@ -1,0 +1,50 @@
+# Every push to main: tests, the installer, and a release "build-<n>" that Lumi-Nite's in-app updater finds
+# (Settings -> About -> Check for updates; src/update.rs). The notes carry the installer's SHA-256, which the app
+# checks before running it, and the commits since the last build.
+name: Build and release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      LUMINITE_BUILD: ${{ github.run_number }}
+      LUMINITE_COMMIT: ${{ github.sha }}
+      LUMINITE_FAKE_KEYRING: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup --no-progress -y }
+      - name: Test and build
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build_windows.ps1
+      - name: Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $setup = Get-ChildItem dist\Lumi-Nite-Setup-*.exe | Select-Object -First 1
+          $sha = (Get-FileHash $setup.FullName -Algorithm SHA256).Hash.ToLower()
+          $prev = git tag --list "build-*" --sort=-v:refname | Select-Object -First 1
+          $range = if ($prev) { "$prev..HEAD" } else { "HEAD~20..HEAD" }
+          $commits = git log $range --no-merges --format="- %s (%h)"
+          $notes = @("Build $env:LUMINITE_BUILD from $($env:GITHUB_SHA.Substring(0,7)).", "", "What's new:") + $commits + @("", "sha256: $sha")
+          $notes -join "`n" | Out-File -Encoding utf8 notes.md
+          gh release create "build-$env:LUMINITE_BUILD" $setup.FullName --title "Lumi-Nite build $env:LUMINITE_BUILD" --notes-file notes.md --target $env:GITHUB_SHA --latest

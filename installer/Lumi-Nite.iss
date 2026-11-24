@@ -56,8 +56,20 @@ Name: "{userdesktop}\Lumi-Nite"; Filename: "{app}\Lumi-Nite.exe"; Tasks: desktop
 
 [Run]
 Filename: "{app}\Lumi-Nite.exe"; Description: "Start Lumi-Nite"; Flags: nowait postinstall skipifsilent
+; an update from inside the app runs this silently with /RELAUNCH: Lumi-Nite opens again when it's done
+Filename: "{app}\Lumi-Nite.exe"; Flags: nowait; Check: WantRelaunch
 
 [Code]
+function WantRelaunch(): Boolean;
+var
+  i: Integer;
+begin
+  Result := False;
+  for i := 1 to ParamCount do
+    if CompareText(ParamStr(i), '/RELAUNCH') = 0 then
+      Result := True;
+end;
+
 const
   WebView2Guid = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
   WebView2Url = 'https://go.microsoft.com/fwlink/p/?LinkId=2124703';

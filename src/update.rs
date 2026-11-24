@@ -1,0 +1,197 @@
+//! Updating from inside the app (Settings -> About, and a pill in the top bar when one is waiting).
+//!
+//! Every push to main is built into an installer by GitHub Actions (.github/workflows/release.yml) and published as a
+//! release tagged `build-<n>`, whose notes carry the commit, the installer's SHA-256 and the commits since the last
+//! build. This build knows its own number (LUMINITE_BUILD at compile time; 0 for a build made on this PC).
+//!
+//!   GET  /api/update            {current, latest?, available, notes, error?}   (asks GitHub; cached for 10 minutes)
+//!   POST /api/update/install    download the installer, check its SHA-256, then run it silently and close; it
+//!                               reopens Lumi-Nite when it's done (installer /RELAUNCH)
+//!   GET  /api/update/progress   {state, done, total, error}
+//!
+//! The repository is private, so GitHub is asked with the sign-in git already keeps on this PC (Git Credential
+//! Manager, `git credential fill`, never prompting). The token goes only to api.github.com, never anywhere else, and
+//! is never stored or logged by this app.
+
+use crate::net::{self, Profile};
+use crate::settings::{self, s};
+use crate::sys;
+use serde_json::{Value, json};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+pub const BUILD: &str = match option_env!("LUMINITE_BUILD") {
+    Some(b) => b,
+    None => "0",
+};
+pub const COMMIT: &str = match option_env!("LUMINITE_COMMIT") {
+    Some(c) => c,
+    None => "",
+};
+const DEFAULT_REPO: &str = "Chewyb27/Lumi-Nite";
+const MAX_INSTALLER: u64 = 200 << 20;
+
+static CACHE: Mutex<Option<(Instant, Value)>> = Mutex::new(None);
+static PROGRESS: Mutex<Value> = Mutex::new(Value::Null);
+
+fn repo() -> String {
+    let r = s(&settings::load(), &["update", "repo"]).trim().to_string();
+    if r.contains('/') && !r.contains(' ') { r } else { DEFAULT_REPO.into() }
+}
+
+fn build_number() -> u64 {
+    BUILD.parse().unwrap_or(0)
+}
+
+/// The GitHub sign-in git keeps for github.com, if there is one (never asks).
+fn github_token() -> Option<String> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut c = sys::command("git");
+    c.args(["credential", "fill"]).env("GIT_TERMINAL_PROMPT", "0").env("GCM_INTERACTIVE", "never").env("GIT_ASKPASS", "");
+    c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = c.spawn().ok()?;
+    child.stdin.take()?.write_all(b"protocol=https\nhost=github.com\n\n").ok()?;
+    let start = Instant::now();
+    loop {
+        if let Ok(Some(_)) = child.try_wait() {
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(15) {
+            let _ = child.kill();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let out = child.wait_with_output().ok()?;
+    String::from_utf8_lossy(&out.stdout).lines().find_map(|l| l.strip_prefix("password=").map(|p| p.trim().to_string())).filter(|p| !p.is_empty())
+}
+
+fn gh_get(path: &str, token: &Option<String>, accept: &str) -> Result<net::Response, String> {
+    let url = format!("https://api.github.com{path}");
+    let auth = token.as_ref().map(|t| format!("Bearer {t}"));
+    let mut h: Vec<(&str, &str)> = vec![("Accept", accept), ("X-GitHub-Api-Version", "2022-11-28")];
+    if let Some(a) = &auth {
+        h.push(("Authorization", a));
+    }
+    net::get(Profile::Normal, &url, &h).map_err(|e| format!("Couldn't reach GitHub ({}).", e.kind()))
+}
+
+/// From the release notes: `sha256: <hex>`.
+fn sha_from(notes: &str) -> Option<String> {
+    notes.lines().find_map(|l| l.trim().strip_prefix("sha256:").map(|h| h.trim().to_lowercase())).filter(|h| h.len() == 64)
+}
+
+pub fn check(force: bool) -> Value {
+    if !force {
+        if let Some((t, v)) = CACHE.lock().unwrap().as_ref() {
+            if t.elapsed() < Duration::from_secs(600) {
+                return v.clone();
+            }
+        }
+    }
+    let current = json!({"version": env!("CARGO_PKG_VERSION"), "build": build_number(), "commit": COMMIT.chars().take(7).collect::<String>()});
+    let token = github_token();
+    let v = match gh_get(&format!("/repos/{}/releases/latest", repo()), &token, "application/vnd.github+json") {
+        Err(e) => json!({"current": current, "available": false, "error": e}),
+        Ok(mut r) => {
+            let st = net::status(&r);
+            let body: Value = net::json(&mut r).unwrap_or(Value::Null);
+            if st == 404 {
+                let why = if token.is_none() {
+                    "No release found. The repository is private and git on this PC isn't signed in to GitHub, so it can't be seen (sign in once with any git push or clone)."
+                } else {
+                    "No release has been published yet (they appear after a push to main has been built)."
+                };
+                json!({"current": current, "available": false, "error": why})
+            } else if st >= 400 {
+                json!({"current": current, "available": false, "error": format!("GitHub answered HTTP {st}.")})
+            } else {
+                let tag = body["tag_name"].as_str().unwrap_or("");
+                let n: u64 = tag.trim_start_matches("build-").parse().unwrap_or(0);
+                let notes = body["body"].as_str().unwrap_or("").to_string();
+                let asset = body["assets"].as_array().into_iter().flatten().find(|a| a["name"].as_str().is_some_and(|n| n.to_lowercase().ends_with(".exe")));
+                let available = n > build_number() && asset.is_some();
+                json!({"current": current, "available": available,
+                       "latest": {"build": n, "tag": tag, "name": body["name"], "published": body["published_at"], "url": body["html_url"],
+                                  "size": asset.map(|a| a["size"].clone()), "asset_id": asset.map(|a| a["id"].clone())},
+                       "notes": notes.lines().filter(|l| !l.trim_start().starts_with("sha256:")).collect::<Vec<_>>().join("\n"),
+                       "local_build": build_number() == 0})
+            }
+        }
+    };
+    *CACHE.lock().unwrap() = Some((Instant::now(), v.clone()));
+    v
+}
+
+pub fn progress() -> Value {
+    let p = PROGRESS.lock().unwrap().clone();
+    if p.is_null() { json!({"state": "idle"}) } else { p }
+}
+
+fn set_progress(v: Value) {
+    *PROGRESS.lock().unwrap() = v;
+}
+
+/// Download the latest installer in the background, check it, run it and close the app.
+pub fn install() -> Result<Value, String> {
+    if progress()["state"] == "downloading" {
+        return Ok(progress());
+    }
+    let info = check(true);
+    if info["available"] != true {
+        return Err(info["error"].as_str().unwrap_or("There's no newer version to install.").to_string());
+    }
+    set_progress(json!({"state": "downloading", "done": 0, "total": info["latest"]["size"]}));
+    std::thread::spawn(move || {
+        if let Err(e) = download_and_run(&info) {
+            set_progress(json!({"state": "failed", "error": e}));
+        }
+    });
+    Ok(progress())
+}
+
+fn download_and_run(info: &Value) -> Result<(), String> {
+    use sha2::Digest;
+    use std::io::Read;
+    let token = github_token();
+    let release = gh_get(&format!("/repos/{}/releases/tags/{}", repo(), info["latest"]["tag"].as_str().unwrap_or("")), &token, "application/vnd.github+json")
+        .and_then(|mut r| net::json(&mut r).ok_or_else(|| "GitHub's answer was unreadable.".to_string()))?;
+    let want = sha_from(release["body"].as_str().unwrap_or("")).ok_or("The release doesn't say the installer's SHA-256, so it won't be run.")?;
+    let id = info["latest"]["asset_id"].as_u64().ok_or("The release has no installer.")?;
+    let r = gh_get(&format!("/repos/{}/releases/assets/{id}", repo()), &token, "application/octet-stream")?;
+    if net::status(&r) >= 400 {
+        return Err(format!("GitHub answered HTTP {} for the installer.", net::status(&r)));
+    }
+    let total = info["latest"]["size"].as_u64().unwrap_or(0);
+    let mut reader = r.into_body().into_reader();
+    let mut data: Vec<u8> = Vec::with_capacity(total as usize);
+    let mut buf = vec![0u8; 256 * 1024];
+    loop {
+        let n = reader.read(&mut buf).map_err(|e| format!("The download stopped: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        data.extend_from_slice(&buf[..n]);
+        if data.len() as u64 > MAX_INSTALLER {
+            return Err("The installer is much bigger than expected; not running it.".into());
+        }
+        set_progress(json!({"state": "downloading", "done": data.len(), "total": total}));
+    }
+    let got: String = sha2::Sha256::digest(&data).iter().map(|b| format!("{b:02x}")).collect();
+    if got != want {
+        return Err("The downloaded installer doesn't match the SHA-256 in the release notes; not running it.".into());
+    }
+    let path = std::env::temp_dir().join(format!("Lumi-Nite-Setup-build-{}.exe", info["latest"]["build"]));
+    std::fs::write(&path, &data).map_err(|e| format!("Couldn't save the installer: {e}"))?;
+    set_progress(json!({"state": "installing", "done": data.len(), "total": total}));
+    sys::log(&format!("update: running {}", path.display()));
+    // same folder as now (the installer remembers it), no questions, and Lumi-Nite opens again afterwards
+    sys::command(&path)
+        .args(["/SILENT", "/SUPPRESSMSGBOXES", "/NOCANCEL", "/CLOSEAPPLICATIONS", "/RELAUNCH"])
+        .spawn()
+        .map_err(|e| format!("Couldn't start the installer: {e}"))?;
+    std::thread::sleep(Duration::from_millis(600));
+    crate::voice::shutdown();
+    std::process::exit(0);
+}

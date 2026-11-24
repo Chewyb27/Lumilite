@@ -364,3 +364,8 @@ body.sessions-closed .sessions { margin-left: -236px; opacity: 0; pointer-events
 .gw-banner pre { margin: 0 0 6px; white-space: pre-wrap; font-size: 12px; color: var(--danger); }
 .gw textarea.gw-msgbox { resize: vertical; }
 .gw .pane h4:first-child { margin-top: 0; }
+
+/* updates (Settings -> About, the top bar's pill) */
+.update-pill { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 50%, var(--line)); }
+.update-box .u-notes { white-space: pre-wrap; font-size: 12px; max-height: 180px; overflow-y: auto; background: var(--bg); border-radius: 8px; padding: 8px; margin: 6px 0; }
+.update-box .u-meter { margin: 6px 0; }

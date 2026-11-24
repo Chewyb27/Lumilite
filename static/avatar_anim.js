@@ -282,8 +282,8 @@ export function createAvatarAnimator({ THREE, vrm, camera, api }) {
       low = band(150, 600); high = band(1800, 4000);
     }
     // closing is faster than opening, or the mouth lags behind and never shuts between words
-    const kk = 1 - Math.exp(-dt * 22);
-    const kc = 1 - Math.exp(-dt * 60);
+    const kk = 1 - Math.exp(-dt * 38);
+    const kc = 1 - Math.exp(-dt * 90);
     const step = (cur, goal) => cur + (goal - cur) * (goal > cur ? kk : kc);
     mouth.aa = step(mouth.aa, Math.min(1, level * 1.6));
     mouth.ou = step(mouth.ou, Math.min(1, low > high * 1.6 ? level : 0) * 0.6);

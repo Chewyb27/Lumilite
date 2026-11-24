@@ -22,7 +22,7 @@ pub fn defaults() -> Value {
         "pronouns": "they/them",
         "user": {"call_me": "", "pronouns": ""},
         "setup_done": [],
-        "provider": {"kind": "nim", "base_url": "https://integrate.api.nvidia.com/v1", "model": "z-ai/glm-5.3-flash"},
+        "provider": {"kind": "nim", "base_url": "https://integrate.api.nvidia.com/v1", "model": "z-ai/glm-5.3-flash", "reasoning": ""},
         "openai_key_host": "",
         "engine": "builtin",
         "hermes": {"url": "http://127.0.0.1:9119", "username": "", "login_provider": "", "model": "", "effort": "medium"},

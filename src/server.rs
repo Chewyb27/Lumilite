@@ -10,7 +10,7 @@
 
 use crate::settings::s;
 use crate::{
-    agent, approvals, conversations, discord, events, gitdrv, hermes, keystore, llm, local_models, mind_store, mindviz, paths, persona, settings, shots, storage, sys,
+    agent, animations, approvals, conversations, discord, events, git_ui, gitdrv, hermes, keystore, llm, local_models, mind_store, mindviz, paths, persona, settings, shots, storage, sys,
     tts, uploads, voice,
 };
 use base64::Engine;
@@ -76,8 +76,7 @@ static IMPORTMAP_HASH: LazyLock<String> = LazyLock::new(|| {
 });
 
 fn security_headers(path: &str) -> Vec<(String, String)> {
-    // Only the head-tracking worker may compile WebAssembly; a worker has its own CSP, so the page stays without it.
-    let wasm = if path == "/headtrack_worker.js" { " 'wasm-unsafe-eval'" } else { "" };
+    let _ = path;
     vec![
         ("X-Content-Type-Options".into(), "nosniff".into()),
         ("Referrer-Policy".into(), "no-referrer".into()),
@@ -85,7 +84,7 @@ fn security_headers(path: &str) -> Vec<(String, String)> {
         (
             "Content-Security-Policy".into(),
             format!(
-                "default-src 'self'; script-src 'self'{wasm} {}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' blob:; worker-src 'self' blob:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",
+                "default-src 'self'; script-src 'self' {}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' blob:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",
                 *IMPORTMAP_HASH
             ),
         ),
@@ -302,6 +301,10 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
                 Some("data") => paths::data_dir(),
                 Some("components") => paths::components_dir(),
                 Some("logs") => voice::root(),
+                Some("animations") => {
+                    let _ = std::fs::create_dir_all(animations::dir());
+                    animations::dir()
+                }
                 _ => return Err(bad("data, components or logs")),
             };
             sys::reveal(&target);
@@ -543,8 +546,27 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
                 return Err(bad("that doesn't look like a VRM (glTF binary) file"));
             }
             paths::write_atomic_bytes(&paths::sub("avatars").join("avatar.vrm"), &data).map_err(|e| err(500, e.to_string()))?;
-            settings::update(&json!({"avatar": {"file": "avatar.vrm", "enabled": true}})).map_err(bad)?;
+            // rev: the window loads the avatar again only when this changes (a new file), not on every settings save
+            settings::update(&json!({"avatar": {"file": "avatar.vrm", "enabled": true, "rev": chrono::Utc::now().timestamp_millis()}})).map_err(bad)?;
             ok(json!({"ok": true}))
+        }
+        // ------------------------------------------------ animations (animations.rs)
+        (Get, ["animations"]) => ok(animations::list()),
+        (Get, ["animations", "fbx", f]) => Out::File(animations::fbx_path(f).ok_or_else(|| err(404, "no such animation"))?, "application/octet-stream".into()),
+        (Get, ["animations", "baked", f]) => ok(animations::baked(f).ok_or_else(|| err(404, "not baked yet"))?),
+        (Post, ["animations", "baked", f]) => {
+            let v = read_json(req)?;
+            animations::save_baked(f, v).map_err(bad)?;
+            ok(json!({"ok": true}))
+        }
+        (Post, ["animations", "import"]) => {
+            let b = read_json(req)?;
+            ok(animations::import(b["from"].as_str().unwrap_or("")).map_err(bad)?)
+        }
+        // ------------------------------------------------ the Git window (git_ui.rs)
+        (Post, ["gitui"]) => {
+            let b = read_json(req)?;
+            ok(git_ui::handle(&b))
         }
         (Get, ["avatar"]) => {
             let p = paths::sub("avatars").join("avatar.vrm");

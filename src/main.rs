@@ -9,10 +9,12 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod agent;
+mod animations;
 mod approvals;
 mod conversations;
 mod discord;
 mod events;
+mod git_ui;
 mod gitdrv;
 mod guard;
 mod hermes;
@@ -50,6 +52,12 @@ fn main() {
     let serve = args.iter().any(|a| a == "--serve");
     let debug = args.iter().any(|a| a == "--debug");
     std::panic::set_hook(Box::new(|info| sys::log(&format!("panic: {info}"))));
+    if args.iter().any(|a| a == "--bench-llm") {
+        // how long the configured model takes to its first word, with each way of asking (for slow-reply reports)
+        attach_console();
+        llm::bench(&settings::load());
+        return;
+    }
 
     let port = match server::start() {
         Ok(p) => p,

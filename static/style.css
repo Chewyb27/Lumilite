@@ -73,20 +73,21 @@ code, pre { font-family: var(--mono); }
 @media (max-width: 980px) { .ws-branch, .settings-btn .pill-value, .state-text { display: none !important; } .topbar { gap: 8px; } }
 @media (max-width: 760px) { .git-pill .pill-value, .brain-pill .pill-value { display: none; } }
 
-/* ---- layout: the room + chat on the left, the mind map on the right */
+/* ---- layout, left to right: conversations · chat · avatar · the mind map or the code (both tall panels side by side) */
 .layout { flex: 1; display: flex; min-height: 0; }
-.side { width: var(--side-w, 42%); min-width: 340px; display: flex; flex-direction: column; min-height: 0; }
-.layout.focus .side, .layout.focus .drag-h { display: none; }
-.layout.chat-only .mind, .layout.chat-only .drag-h { display: none; }
-.layout.chat-only .side { width: 100%; }
-.drag-h { width: 6px; cursor: col-resize; background: var(--panel); border-left: 1px solid var(--line); border-right: 1px solid var(--line); }
-.drag-h:hover, .drag-v:hover { background: var(--accent-soft); }
-.drag-v { height: 6px; cursor: row-resize; background: var(--panel); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
-.mind { flex: 1; position: relative; min-width: 0; background: var(--bg); }
-.room { position: relative; height: var(--room-h, 38%); min-height: 120px; background: var(--bg); }
+.side { width: var(--chat-w, 30%); min-width: 300px; display: flex; flex-direction: column; min-height: 0; }
+.room { position: relative; width: var(--room-w, 24%); min-width: 200px; background: var(--bg); flex: none; }
 .room-canvas { width: 100%; height: 100%; display: block; }
-.parallax-btn { position: absolute; right: 8px; bottom: 8px; background: color-mix(in srgb, var(--panel) 70%, transparent); }
-.parallax-btn[aria-pressed="true"] { color: var(--accent-ink); }
+.work { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--bg); }
+.layout.focus .side, .layout.focus .room, .layout.focus .drag-a, .layout.focus .drag-h { display: none; }
+.layout.chat-only .work, .layout.chat-only .drag-h { display: none; }
+.layout.chat-only .room { flex: 1; width: auto; }
+.drag-a, .drag-h { width: 6px; flex: none; cursor: col-resize; background: var(--panel); border-left: 1px solid var(--line); border-right: 1px solid var(--line); }
+.drag-a:hover, .drag-h:hover { background: var(--accent-soft); }
+.work-bar { flex: none; display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-bottom: 1px solid var(--line); background: var(--panel); }
+.work-seg { height: 28px; }
+.work-note { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.mind { flex: 1; position: relative; min-width: 0; min-height: 0; background: var(--bg); }
 
 /* ---- chat */
 .chat { flex: 1; display: flex; flex-direction: column; min-height: 0; background: var(--panel); }
@@ -309,3 +310,57 @@ body.sessions-closed .sessions { margin-left: -236px; opacity: 0; pointer-events
 .sess-x:hover { background: color-mix(in srgb, var(--danger) 25%, transparent); color: var(--text); }
 .sess-check { flex: none; margin: 0; }
 .sess-rename { width: 100%; font-size: 13px; padding: 2px 4px; }
+
+/* ---------------------------------------------------------------- the model's own reasoning (app.js thinkingStream) */
+.thinking { align-self: flex-start; max-width: 92%; font-size: 12.5px; color: var(--muted); border-left: 2px solid color-mix(in srgb, var(--accent) 40%, var(--line)); padding: 2px 10px; }
+.thinking summary { cursor: pointer; font-size: 12px; user-select: none; }
+.thinking .think-text { white-space: pre-wrap; overflow-wrap: anywhere; font-style: italic; margin-top: 3px; max-height: 260px; overflow-y: auto; }
+.thinking.streaming summary::after { content: " …"; animation: state-pulse 1.4s ease-in-out infinite; }
+
+/* ---------------------------------------------------------------- the code panel (code_view.js) */
+.code-view { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--bg); }
+.cv-tabs { flex: none; display: flex; gap: 2px; padding: 4px 6px 0; overflow-x: auto; border-bottom: 1px solid var(--line); }
+.cv-tabs:empty { display: none; }
+.cv-tab { font-size: 12px; padding: 3px 10px; border-radius: 6px 6px 0 0; border-bottom: none; background: transparent; color: var(--muted); white-space: nowrap; }
+.cv-tab.on { background: var(--panel-2); color: var(--text); border-color: var(--line); }
+.cv-tab.live::before { content: "● "; color: var(--accent); }
+.cv-head { flex: none; display: flex; gap: 10px; align-items: baseline; padding: 6px 12px; font-size: 12px; border-bottom: 1px solid var(--line); }
+.cv-path { font-family: var(--mono); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.cv-state { color: var(--muted); white-space: nowrap; }
+.cv-state.live { color: var(--accent); }
+.cv-body { flex: 1; min-height: 0; overflow: auto; }
+.cv-empty { color: var(--muted); text-align: center; margin: 20% auto; max-width: 300px; font-size: 13px; }
+.cv-code { font-family: var(--mono); font-size: 12.5px; line-height: 1.5; padding: 6px 0; min-width: max-content; }
+.cv-line { display: flex; white-space: pre; }
+.cv-line i { flex: none; width: 4.5em; padding-right: 1em; text-align: right; color: color-mix(in srgb, var(--muted) 60%, transparent); font-style: normal; user-select: none; }
+.cv-line span { padding-right: 16px; }
+.cv-line.add { background: color-mix(in srgb, var(--ok) 14%, transparent); }
+.cv-line.add i { color: var(--ok); }
+.cv-line.del { background: color-mix(in srgb, var(--danger) 12%, transparent); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--danger) 60%, transparent); opacity: .75; }
+.cv-caret { color: var(--accent); animation: state-pulse 1s steps(2) infinite; }
+.work-seg button.dot::after { content: " ●"; color: var(--accent); }
+
+/* ---------------------------------------------------------------- the Git window (git_panel.js) */
+.gitwin .sheet.gw { width: min(1100px, 96vw); height: min(820px, 94vh); }
+.gw header select { width: auto; max-width: 260px; }
+.gw-pill { font-family: var(--mono); font-size: 12px; color: var(--accent-ink); background: var(--accent-soft); border-radius: 99px; padding: 2px 10px; white-space: nowrap; }
+.gw-nav .gw-count { font-size: 11px; color: var(--accent-ink); }
+.gw-nav .gw-level { margin-top: auto; font-size: 12px; color: var(--muted); }
+.gw-list { display: flex; flex-direction: column; gap: 3px; margin: 4px 0 8px; }
+.gw-file { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel-2); cursor: pointer; font-size: 13px; }
+.gw-file:hover { border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); }
+.gw-file.on { border-color: var(--accent); }
+.gw-path { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.gw-acts { display: flex; gap: 4px; flex: none; }
+.gw-acts button { font-size: 12px; padding: 2px 8px; }
+.gw-state { flex: none; font-size: 10.5px; text-transform: uppercase; letter-spacing: .04em; width: 70px; color: var(--muted); }
+.gw-state.new, .gw-state.added { color: var(--ok); } .gw-state.deleted { color: var(--danger); } .gw-state.conflict { color: var(--warm); } .gw-state.modified { color: var(--accent); }
+.gw-mono { font-family: var(--mono); font-size: 12px; }
+.gw-diff { max-height: 420px; overflow: auto; font-size: 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px; white-space: pre; }
+.gw-diff .add { color: var(--ok); } .gw-diff .del { color: var(--danger); } .gw-diff .hunk { color: var(--accent-2); }
+.gw-body { white-space: pre-wrap; font-size: 12px; color: var(--muted); }
+.gw-banner { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin-bottom: 10px; font-size: 13px; }
+.gw-banner.ok { border-color: var(--ok); } .gw-banner.warn { border-color: var(--warm); color: var(--warm); } .gw-banner.bad { border-color: var(--danger); }
+.gw-banner pre { margin: 0 0 6px; white-space: pre-wrap; font-size: 12px; color: var(--danger); }
+.gw textarea.gw-msgbox { resize: vertical; }
+.gw .pane h4:first-child { margin-top: 0; }

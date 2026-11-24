@@ -3,10 +3,10 @@
 //   grid    dull idle colour; a slow sine wave rolls outward while thinking; a ripple flashes out from the
 //           centre when something happens (a tool runs); a green ripple when a reply has finished
 //   ring    48 bars, height from what's actually playing (the voice through the analyser); gentle sway when quiet
-//   light   a warm key light from the front, a cool fill, two rim lights in the palette's colours from behind, a soft
-//           pool of light and a contact shadow on the floor, and a backdrop that glows a little at the horizon
+//   light   Lumi's own: one white key light from the front right and above, a soft ambient, and a sky/ground fill; a
+//           contact shadow under the feet and a backdrop that glows a little at the horizon
 //   avatar  framed to fit the panel (from the knees up when the panel is short); how the avatar moves is
-//           avatar_motion.js, and the arms are kept out of the body by body_collision.js
+//           avatar_anim.js (premade clips with a few procedural touches on top)
 //   camera  an orbit camera: drag to go round, scroll (or pinch) to zoom, right-drag or Shift-drag to move the view,
 //           double-click to put it back; it can drift back to the front by itself after a while
 //   speed   renders at the display's rate while anything moves (voice, gestures, the camera, a ripple) and at a
@@ -14,8 +14,8 @@
 // Every colour comes from the palette (palettes.roomColors).
 
 import * as THREE from "three";
-import { createBodyCollision, measureBody } from "./body_collision.js";
-import { createAvatarMotion } from "./avatar_motion.js";
+import { createAvatarAnimator } from "./avatar_anim.js";
+import { api } from "./api.js";
 
 const GRID_RADIUS = 2.6;
 const RIPPLE_DURATION = 1.4;
@@ -23,9 +23,6 @@ const VIS_BAR_COUNT = 48;
 const VIS_RADIUS = 2.55;
 const VIS_BASE_HEIGHT = 0.03;
 const VIS_MAX_AMPLITUDE = 0.9;
-const SCREEN_PLANE = 0.8;       // where the "glass" sits, as a fraction of the way to the subject: the avatar stands just behind it
-const HEAD_SMOOTHING = 14;      // how quickly the view follows the head (per second)
-const HEAD_LIMIT = 0.6;         // furthest the eye may leave its resting spot, as a fraction of the viewing distance
 
 export function createRoom(canvas, { colors, getAnalyser }) {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: "low-power" });
@@ -40,19 +37,13 @@ export function createRoom(canvas, { colors, getAnalyser }) {
     accent: C(c.accent || c.thinking), accent2: C(c.accent2 || c.thinking) });
   let col = read(colors);
 
-  // ---- light: key (warm, front, a little to one side), fill (cool, the other side, low), two rims from behind in
-  // the palette's colours so the avatar's outline separates from the dark room, and soft light from everywhere.
-  const key = new THREE.DirectionalLight(0xfff1e0, 2.3);
-  key.position.set(1.4, 2.6, 2.8);
-  const fill = new THREE.DirectionalLight(0xdfe9ff, 0.7);
-  fill.position.set(-2.2, 1.0, 1.8);
-  const rimA = new THREE.DirectionalLight(0xffffff, 1.7);
-  rimA.position.set(-1.8, 2.2, -2.4);
-  const rimB = new THREE.DirectionalLight(0xffffff, 1.0);
-  rimB.position.set(2.0, 1.4, -2.0);
-  const sky = new THREE.HemisphereLight(0xffffff, 0x222222, 0.75);
-  const ambient = new THREE.AmbientLight(0xffffff, 0.45);
-  scene.add(key, fill, rimA, rimB, sky, ambient);
+  // ---- light: exactly Lumi's (its basic room): a white key of strength pi from (1, 1, 1), a 0.6 ambient, and a
+  // sky/ground fill (white above, the floor's dark grey bounced up from below). Three lights, no shadow maps.
+  const key = new THREE.DirectionalLight(0xffffff, Math.PI);
+  key.position.set(1, 1, 1).normalize();
+  const ambient = new THREE.AmbientLight(0xffffff, 0.6);
+  const sky = new THREE.HemisphereLight(0xffffff, 0x333333, 0.5);
+  scene.add(key, ambient, sky);
 
   // ---- backdrop: the palette's background, lifted a little towards the accent at the horizon
   const backdrop = document.createElement("canvas");
@@ -61,7 +52,7 @@ export function createRoom(canvas, { colors, getAnalyser }) {
   backdropTex.colorSpace = THREE.SRGBColorSpace;
   scene.background = backdropTex;
 
-  // ---- the floor under the avatar: a soft pool of light and a contact shadow, so the feet sit on something
+  // ---- a contact shadow on the floor, so the feet sit on something
   function radialTexture(stops) {
     const cv = document.createElement("canvas");
     cv.width = cv.height = 128;
@@ -71,16 +62,12 @@ export function createRoom(canvas, { colors, getAnalyser }) {
     g.fillRect(0, 0, 128, 128);
     return new THREE.CanvasTexture(cv);
   }
-  const pool = new THREE.Mesh(new THREE.CircleGeometry(1.5, 48), new THREE.MeshBasicMaterial({
-    map: radialTexture([[0, 0.5], [0.35, 0.2], [1, 0]]), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
-  pool.rotation.x = -Math.PI / 2;
-  pool.position.y = 0.003;
   const shadow = new THREE.Mesh(new THREE.CircleGeometry(0.42, 32), new THREE.MeshBasicMaterial({
     map: radialTexture([[0, 0.75], [0.5, 0.4], [1, 0]]), color: 0x000000, transparent: true, depthWrite: false }));
   shadow.rotation.x = -Math.PI / 2;
   shadow.position.y = 0.006;
   shadow.visible = false;
-  scene.add(pool, shadow);
+  scene.add(shadow);
 
   function applyLight() {
     const g = backdrop.getContext("2d"), grad = g.createLinearGradient(0, 0, 0, 256);
@@ -92,11 +79,6 @@ export function createRoom(canvas, { colors, getAnalyser }) {
     g.fillStyle = grad;
     g.fillRect(0, 0, 4, 256);
     backdropTex.needsUpdate = true;
-    rimA.color.copy(col.accent).lerp(C(0xffffff), 0.25);
-    rimB.color.copy(col.accent2).lerp(C(0xffffff), 0.25);
-    sky.color.copy(C(0xffffff)).lerp(col.accent, 0.12);
-    sky.groundColor.copy(col.bg).lerp(col.accent, 0.25);
-    pool.material.color.copy(col.accent).multiplyScalar(0.32);
   }
   applyLight();
 
@@ -163,58 +145,50 @@ export function createRoom(canvas, { colors, getAnalyser }) {
   const visColor = new THREE.Color();
 
   // ---- the avatar (optional)
-  let vrm = null, collision = null, motion = null, bodyHeight = 1.5, motionCfg = null;
+  let vrm = null, motion = null, bodyHeight = 1.5, motionCfg = null, disposeVRM = null;
   async function loadAvatar(blobUrl) {
     removeAvatar();
     if (!blobUrl) return;
     const [{ GLTFLoader }, { VRMLoaderPlugin, VRMUtils }] = await Promise.all([
       import("three/addons/loaders/GLTFLoader.js"), import("@pixiv/three-vrm")]);
+    disposeVRM = VRMUtils.deepDispose;
     const loader = new GLTFLoader();
     loader.register((parser) => new VRMLoaderPlugin(parser));
     const gltf = await loader.loadAsync(blobUrl);
     vrm = gltf.userData.vrm;
     if (!vrm) throw new Error("that file has no VRM data");
     VRMUtils.removeUnnecessaryVertices?.(gltf.scene);
+    VRMUtils.combineSkeletons?.(gltf.scene);
     VRMUtils.rotateVRM0?.(vrm);
-    // Relaxed arms instead of a T-pose. Any VRM can be loaded here, slim or broad, so the arms aren't hung at
-    // one fixed angle: they are aimed a little into the body and the collision pass (body_collision.js,
-    // sized from this model's own meshes) brings them out until they rest against it.
-    collision = createBodyCollision({ THREE, getBone: (n) => vrm.humanoid.getNormalizedBoneNode(n), body: measureBody(THREE, vrm) });
-    relaxArms();
+    vrm.scene.traverse((o) => { o.frustumCulled = false; });
     scene.add(vrm.scene);
     vrm.scene.updateMatrixWorld(true);
     const headBone = vrm.humanoid.getNormalizedBoneNode("head");
     bodyHeight = headBone ? headBone.getWorldPosition(new THREE.Vector3()).y + 0.17 : 1.5;
-    motion = createAvatarMotion({ THREE, vrm, scene, camera, armDown: ARM_DOWN, elbowBend: ELBOW_BEND });
+    if (vrm.lookAt) vrm.lookAt.target = camera;
+    motion = createAvatarAnimator({ THREE, vrm, camera, api });
     motion.setState(state);
     if (motionCfg) motion.configure(motionCfg);
     shadow.visible = true;
     frameCamera();
   }
-  // The arms' resting aim, set afresh every frame before the collision pass corrects it: upper arms almost
-  // straight down (about 8 degrees inside vertical), elbows a touch bent, so the hands come to rest on the thighs.
-  const ARM_DOWN = 1.43, ELBOW_BEND = 0.22;
-  function relaxArms() {
-    const hum = vrm?.humanoid;
-    for (const [side, s] of [["left", -1], ["right", 1]]) {
-      const upper = hum?.getNormalizedBoneNode(`${side}UpperArm`), lower = hum?.getNormalizedBoneNode(`${side}LowerArm`);
-      if (upper) upper.rotation.set(0, 0, s * ARM_DOWN);
-      if (lower) lower.rotation.set(0, s * ELBOW_BEND, 0);
-    }
-  }
+  // Everything the model put on the GPU goes with it: geometry, materials and textures. (Only the geometry used to be
+  // freed, and the avatar was loaded again on every settings change: its textures piled up into gigabytes.)
   function removeAvatar() {
-    collision = null;
     motion?.dispose();
     motion = null;
     shadow.visible = false;
     if (!vrm) return;
     scene.remove(vrm.scene);
-    vrm.scene.traverse((o) => { o.geometry?.dispose?.(); });
+    if (disposeVRM) disposeVRM(vrm.scene);
+    else vrm.scene.traverse((o) => {
+      o.geometry?.dispose?.();
+      for (const m of [].concat(o.material || [])) { for (const v of Object.values(m)) if (v?.isTexture) v.dispose(); m.dispose?.(); }
+    });
     vrm = null;
+    renderer.renderLists.dispose();
     frameCamera();
   }
-  const restPosition = new THREE.Vector3();
-  let screenDistance = 1;
   // ---- the orbit camera. "home" is the framing: the whole body when the panel is tall enough to show it at a fair
   // size, otherwise from above the knees up, wide enough for the arms either way. The camera eases towards `goal`,
   // which the pointer moves; reset (double-click, the button, or drifting back after a while) sets goal = home.
@@ -252,8 +226,6 @@ export function createRoom(canvas, { colors, getAnalyser }) {
     sph.set(cur.radius * sp * Math.sin(cur.theta), cur.radius * Math.cos(cur.phi), cur.radius * sp * Math.cos(cur.theta));
     camera.position.copy(cur.target).add(sph);
     camera.lookAt(cur.target);
-    restPosition.copy(camera.position);
-    screenDistance = cur.radius * SCREEN_PLANE;
   }
 
   function resetOrbit(now = false) {
@@ -352,23 +324,6 @@ export function createRoom(canvas, { colors, getAnalyser }) {
   resetBtn?.addEventListener("click", () => resetOrbit());
   frameCamera();
 
-  // ---- parallax: the canvas is a window into the room. The eye moves but keeps facing the same way, and the frustum
-  // shears so its edges stay on the window's edges -- at rest that is exactly the normal view.
-  const headTarget = new THREE.Vector3(), head = new THREE.Vector3(), eyeOffset = new THREE.Vector3();
-  const headMoving = () => head.distanceToSquared(headTarget) > 1e-6;
-  function applyParallax(delta) {
-    head.lerp(headTarget, Math.min(1, delta * HEAD_SMOOTHING));
-    eyeOffset.copy(head).multiplyScalar(screenDistance).applyQuaternion(camera.quaternion);
-    camera.position.copy(restPosition).add(eyeOffset);
-    const depth = screenDistance * (1 + head.z);
-    const near = camera.near, scale = near / depth;
-    const top = screenDistance * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)), right = top * camera.aspect;
-    const eyeX = head.x * screenDistance, eyeY = head.y * screenDistance;
-    camera.projectionMatrix.makePerspective((-right - eyeX) * scale, (right - eyeX) * scale,
-      (top - eyeY) * scale, (-top - eyeY) * scale, near, camera.far);
-    camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
-  }
-
   let binHz = 187.5;
   function voiceLevel() {
     const an = getAnalyser();
@@ -398,7 +353,7 @@ export function createRoom(canvas, { colors, getAnalyser }) {
     requestAnimationFrame(frame);
     if (document.hidden || !canvas.clientWidth) return;
     // full rate while anything moves; the idle rate otherwise (the avatar still breathes and blinks at 20-30 fps)
-    const active = getAnalyser() || rippleColor || orbitMoving() || headMoving() || motion?.busy || state !== "idle";
+    const active = getAnalyser() || rippleColor || orbitMoving() || motion?.busy;
     if (!active && now - lastRender < 1000 / opts.fpsIdle - 2) return;
     lastRender = now;
     const delta = Math.min(0.1, clock.getDelta());
@@ -436,12 +391,10 @@ export function createRoom(canvas, { colors, getAnalyser }) {
     // the avatar: avatar_motion.js poses it for what the agent is doing, then the arms come out of the body
     if (vrm) {
       level += ((an ? voiceLevel() : 0) - level) * Math.min(1, delta * 18);
-      motion?.update(delta, { level, freq: an ? freq : null, binHz, replying: state === "replying" });
-      collision?.resolve({ dt: delta });
+      motion?.update(delta, { level, freq: an ? freq : null, binHz });
       vrm.update(delta);
     }
     updateOrbit(delta);
-    applyParallax(delta);
     renderer.render(scene, camera);
   }
   resize();
@@ -471,11 +424,7 @@ export function createRoom(canvas, { colors, getAnalyser }) {
       gridUniforms.uBaseColor.value.copy(col.idle);
       gridUniforms.uThinkingColor.value.copy(col.thinking);
     },
-    setHead({ x, y, z } = { x: 0, y: 0, z: 0 }) {
-      const clamp = THREE.MathUtils.clamp;
-      headTarget.set(clamp(x, -HEAD_LIMIT, HEAD_LIMIT), clamp(y, -HEAD_LIMIT, HEAD_LIMIT), clamp(z, -0.5, 1));
-    },
     loadAvatar, removeAvatar, voiceLevel: () => level || voiceLevel(),
-    destroy() { stopped = true; renderer.dispose(); },
+    destroy() { stopped = true; removeAvatar(); renderer.dispose(); },
   };
 }

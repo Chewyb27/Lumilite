@@ -1660,7 +1660,7 @@ export function createMindMap(host, opts = {}) {
     const w = wrap.clientWidth || 300;
     const h = full ? (wrap.clientHeight || window.innerHeight) : Math.max(280, Math.min(w * 0.62, 400));
     wrap.style.height = full ? "" : `${h}px`;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, full ? 2 : 1.5));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
     renderer.setSize(w, h, true);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
@@ -1686,9 +1686,13 @@ export function createMindMap(host, opts = {}) {
   }
 
   let destroyed = false;   // Lumi-Nite: destroy()
+  const MAP_FPS = 30;
   function frame(ms) {
     if (destroyed) return;
     requestAnimationFrame(frame);
+    // Lumi-Nite: at most MAP_FPS frames a second -- it drifts slowly, and the display's full rate (often 120-165 Hz
+    // here) was the GPU's busiest work in the whole window
+    if (lastMs && ms - lastMs < 1000 / MAP_FPS - 1) return;
     const dt = Math.min(0.1, (ms - (lastMs || ms)) / 1000);
     lastMs = ms;
     clock += dt;

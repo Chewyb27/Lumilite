@@ -2,7 +2,32 @@
 
 Written for a model that has never seen the original conversation. Keep it current after every milestone.
 
-## Latest: 2026-11-24, the native rewrite (branch `remake`, not pushed)
+## Latest: 2026-11-24 (later), memory, speed, layout, animations, Git window, code panel
+
+The user reported: 4-5 GB in each WebView2 process, slow "reading" on NIM GLM 5.3 Flash, almost no thinking text,
+speech only at the end, chat and avatar stacked, poor procedural poses, the parallax camera. Asked for: fixes, a Git
+window like Lumi's (Git button), a code panel swappable with the mind map, Lumi's lighting. All done:
+
+- **Memory**: the avatar was reloaded on every Settings close and only its geometry freed (textures stayed on the
+  GPU). Now `avatar.rev` keys reloads and `VRMUtils.deepDispose` frees everything. Mind map capped at 30 fps and
+  pixel ratio 1.25. MediaPipe/parallax removed (headtrack*.js, vendor/mediapipe). Not measured in the real WebView2
+  window yet: ask the user to check Task Manager after a while.
+- **Speed**: NIM's queue (29-60 s to the first byte, same from Python). Lumi's fallback chain ported to `llm.rs`
+  (first_token_s 8, fallback_models, 2-minute cool-down), bounded reasoning_effort, no gzip on streams, recalled
+  memories moved out of the system prompt. `--bench-llm` measures.
+- **Thinking/speech**: reasoning_content streams as `reasoning` events (thinking blocks in chat, saved with the
+  reply); speech per sentence while streaming.
+- **Layout**: conversations | chat | room | panel (Mind | Code).
+- **Avatar**: `avatar_anim.js` + `animations.rs` (see docs/architecture.md); avatar_motion.js, body_collision.js and
+  tests/room_pose_test.mjs removed. Lights = Lumi's basic room.
+- **Git window**: `git_ui.rs` + `git_panel.js`. **Code panel**: `LiveCode` in agent.rs + `code_view.js`.
+- **Voice**: environments are made with the real Python's `-m venv` (uv's venv launcher points at the 3.11 link,
+  which some PCs refuse, os error 448); a venv whose python won't start is made again.
+- Verified in the browser pane on a copy of the user's data: clips copied from Lumi and baked (7), wave and thinking
+  clips play, a real NIM turn (GLM slow -> Nemotron answered), live code panel diff after an edit_file approval, Git
+  window stage/commit/history in a scratch repo. `cargo test` 21 pass. Installer 15.3 MB.
+
+## Earlier: 2026-11-24, the native rewrite (branch `remake`, not pushed)
 
 The user asked for: a rewrite in something lighter (Rust), choosing the install location and where voice goes, an
 orbit camera, natural procedural movement timed with speech (no AI model), Lumi's progress bubbles and extra chat

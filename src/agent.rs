@@ -8,6 +8,9 @@
 //!   {"type": "phase", "phase": "reading"|"thinking"|"writing"|"replying", ...}   what the model is doing right now,
 //!                                       for the chat's progress bubbles (model, context size, tool being written)
 //!   {"type": "text", "text"}            reply text as it streams (thought already removed)
+//!   {"type": "reasoning", "text"}       the model's own reasoning as it streams (shown as thinking, never spoken)
+//!   {"type": "code", "phase": "open"|"live"|"done"|"read", "path", ...}   the file being read or changed, for the
+//!                                       code panel: "live" carries what the model has written of it so far
 //!   {"type": "thought", "text"}         the private thought for this reply
 //!   {"type": "tool", "phase": "start", "id", "name", "summary"} / {"phase": "end", "id", "name", "ok", "output", "ms"}
 //!   {"type": "approval", ...request}    an approval card (answered via POST /api/approvals/<id>)
@@ -108,12 +111,13 @@ pub fn run_turn(text: &str, emit: Emit, attachments: &[String]) -> Result<String
     };
     MANAGER.set_listener(None);
     match result {
-        Ok((reply, thought, used, stats)) => {
+        Ok((reply, thought, used, mut stats)) => {
+            let reasoning = stats.as_object_mut().and_then(|o| o.remove("_reasoning"));
             if let Some(t) = &thought {
                 mind_store::add_thought(t, "reply");
                 emit(json!({"type": "thought", "text": t}));
             }
-            conversations::append(&conv, json!({"role": "assistant", "content": reply, "thought": thought, "tools": used,
+            conversations::append(&conv, json!({"role": "assistant", "content": reply, "thought": thought, "tools": used, "reasoning": reasoning,
                                               "took": (started.elapsed().as_secs_f64() * 10.0).round() / 10.0}));
             let mut stats = if stats.is_object() { stats } else { json!({}) };
             stats["seconds"] = json!((started.elapsed().as_secs_f64() * 10.0).round() / 10.0);
@@ -201,6 +205,103 @@ fn in_words(messages: &mut [Value], reason: &str) {
 
 type TurnOut = (String, Option<String>, Value, Value);
 
+/// A string value from JSON that is still arriving: `"key": "abc\ndef` -> ("abc\ndef", false). Escapes are decoded;
+/// `complete` says whether the closing quote has arrived.
+pub fn partial_json_str(src: &str, key: &str) -> Option<(String, bool)> {
+    let pat = format!("\"{key}\"");
+    let mut from = 0;
+    let start = loop {
+        let at = src[from..].find(&pat)? + from;
+        let rest = src[at + pat.len()..].trim_start();
+        if let Some(r) = rest.strip_prefix(':') {
+            let r = r.trim_start();
+            if let Some(v) = r.strip_prefix('"') {
+                break src.len() - v.len();
+            }
+        }
+        from = at + pat.len();
+    };
+    let mut out = String::new();
+    let mut it = src[start..].chars();
+    while let Some(c) = it.next() {
+        match c {
+            '"' => return Some((out, true)),
+            '\\' => match it.next() {
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some('r') => {}
+                Some('b') | Some('f') => {}
+                Some('u') => {
+                    let hex: String = it.by_ref().take(4).collect();
+                    if hex.len() < 4 {
+                        break;
+                    }
+                    if let Some(ch) = u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
+                        out.push(ch);
+                    }
+                }
+                Some(o) => out.push(o),
+                None => break,
+            },
+            o => out.push(o),
+        }
+    }
+    Some((out, false))
+}
+
+const CODE_MAX: usize = 300_000;
+
+/// A workspace file's text for the code panel (None if it can't be read or isn't text).
+fn file_text(ws: &str, rel: &str) -> Option<String> {
+    let p = tools::resolve(ws, rel, false).ok()?;
+    let data = std::fs::read(p).ok()?;
+    if data.len() > CODE_MAX || data.contains(&0) {
+        return None;
+    }
+    String::from_utf8(data).ok()
+}
+
+/// Follows a write_file / edit_file call while its arguments stream in, for the code panel.
+#[derive(Default)]
+struct LiveCode {
+    path: String,
+    opened: bool,
+    last: Option<Instant>,
+    sent_len: usize,
+}
+
+impl LiveCode {
+    fn feed(&mut self, tool: &str, args: &str, ws: &str, emit: &Emit) {
+        if tool != "write_file" && tool != "edit_file" {
+            return;
+        }
+        let Some((path, true)) = partial_json_str(args, "path") else { return };
+        if !self.opened || path != self.path {
+            self.path = path.clone();
+            self.opened = true;
+            self.sent_len = 0;
+            emit(json!({"type": "code", "phase": "open", "tool": tool, "path": path, "content": file_text(ws, &path)}));
+        }
+        // a few updates a second is enough to watch it being typed
+        if self.last.is_some_and(|t| t.elapsed().as_millis() < 120) || args.len() < self.sent_len + 8 {
+            return;
+        }
+        self.last = Some(Instant::now());
+        self.sent_len = args.len();
+        if tool == "write_file" {
+            if let Some((text, _)) = partial_json_str(args, "content") {
+                emit(json!({"type": "code", "phase": "live", "tool": tool, "path": self.path, "content": text}));
+            }
+        } else {
+            let old = partial_json_str(args, "old_text");
+            let new = partial_json_str(args, "new_text");
+            emit(json!({"type": "code", "phase": "live", "tool": tool, "path": self.path,
+                        "old_text": old.as_ref().map(|o| &o.0), "old_complete": old.map(|o| o.1).unwrap_or(false),
+                        "new_text": new.map(|n| n.0)}));
+        }
+    }
+}
+
 fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Value], conv: &str) -> Result<TurnOut, String> {
     let mut client = llm::from_settings(st);
     let main_model = client.model.clone();
@@ -210,7 +311,13 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
         names.retain(|n| *n != "screenshot");
     }
     let schemas = tools::schemas(&names);
-    let mut system = persona::system_prompt(st, &ws, recalled, false, true);
+    // The system prompt and the history are the same from one turn to the next, so the provider can reuse what it
+    // already read of them (prefix caching); what memory search found for this message goes just before it instead.
+    let mut system = persona::system_prompt(st, &ws, &[], false, true);
+    if client.thinks_natively() {
+        // these models reason in their own template; a prompted <think> thought breaks them (see llm.rs)
+        system = system.replace(persona::THOUGHTS_ADDENDUM, "");
+    }
     if names.contains(&"screenshot") {
         system.push_str(SHOT_HINT);
     }
@@ -218,6 +325,10 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
     messages.extend(past(conv));
     if messages.last().map(|m| m["content"].as_str() != Some(text)).unwrap_or(true) {
         messages.push(json!({"role": "user", "content": text}));
+    }
+    if let Some(r) = persona::recalled_block(recalled, false) {
+        let at = messages.len() - 1;
+        messages.insert(at, json!({"role": "system", "content": format!("[Background you're recalling for the next message -- not something just said to you.]\n{r}")}));
     }
     let mut seers: Vec<Client> = vec![];
     if !images.is_empty() {
@@ -232,6 +343,8 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
     let mut shown: Vec<Value> = vec![];
     let mut out_chars = 0usize;
     let mut rounds = 0usize;
+    let mut reasoning_all = String::new();
+    let mut answered = client.model.clone();
     events::emit("step", json!({"step": "think"}));
     let mut hit_limit = true;
     for round in 0..MAX_TOOL_ROUNDS {
@@ -240,6 +353,8 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
         let mut streamed = 0usize;
         let mut phase = "reading";
         let mut last_args_note = 0usize;
+        let mut live = LiveCode::default();
+        let ws_now = ctx.workspace.clone();
         emit(json!({"type": "phase", "phase": "reading", "why": if round == 0 { "message" } else { "result" },
                     "model": client.model, "context_tokens": approx_tokens(&messages)}));
         let mut on = |d: Delta| match d {
@@ -264,15 +379,29 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
                     streamed = 0;
                 }
             }
+            Delta::Reasoning(chunk) => {
+                if phase != "thinking" {
+                    phase = "thinking";
+                    emit(json!({"type": "phase", "phase": "thinking"}));
+                }
+                emit(json!({"type": "reasoning", "text": chunk}));
+            }
+            Delta::Switched(model, why) => {
+                phase = "reading";
+                emit(json!({"type": "phase", "phase": "reading", "why": "switch", "model": model, "detail": why}));
+            }
             Delta::ToolStart(name) => {
                 phase = "writing";
+                live = LiveCode::default();
                 emit(json!({"type": "phase", "phase": "writing", "tool": name}));
             }
-            Delta::ToolArgs(n) => {
+            Delta::ToolArgs(name, args) => {
+                let n = args.len();
                 if n >= last_args_note + 400 {
                     last_args_note = n;
                     emit(json!({"type": "phase", "phase": "writing", "chars": n}));
                 }
+                live.feed(name, args, &ws_now, emit);
             }
         };
         let tool_list = Some(&schemas[..]);
@@ -310,6 +439,15 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
                 Err(e) => return Err(e.message),
             }
         };
+        if !out.model.is_empty() {
+            answered = out.model.clone();
+        }
+        if !out.reasoning.trim().is_empty() {
+            if !reasoning_all.is_empty() {
+                reasoning_all.push_str("\n\n");
+            }
+            reasoning_all.push_str(out.reasoning.trim());
+        }
         let tail = ts.flush();
         if !tail.is_empty() {
             emit(json!({"type": "text", "text": tail}));
@@ -343,6 +481,8 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
                 }
                 Some(a) => {
                     emit(json!({"type": "tool", "phase": "start", "id": c.id, "name": c.name, "summary": tools::summary(&c.name, a, &ctx)}));
+                    // the code panel shows the whole proposed change (also while it waits for your approval)
+                    LiveCode::default().feed(&c.name, &c.arguments, &ctx.workspace, emit);
                     events::emit("tool", json!({"phase": "start", "name": c.name}));
                     let r = tools::call(&c.name, a, &mut ctx);
                     events::emit("tool", json!({"phase": "end", "name": c.name, "ok": r.0, "ms": t0.elapsed().as_millis() as u64}));
@@ -350,6 +490,18 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
                 }
             };
             used.push(json!({"name": c.name, "ok": ok}));
+            // the code panel: what was just read or changed
+            if let Some(path) = args.as_ref().and_then(|a| a["path"].as_str()) {
+                let phase = match c.name.as_str() {
+                    "write_file" | "edit_file" => Some("done"),
+                    "read_file" => Some("read"),
+                    _ => None,
+                };
+                if let Some(phase) = phase.filter(|_| ok) {
+                    emit(json!({"type": "code", "phase": phase, "tool": c.name, "path": path, "content": file_text(&ctx.workspace, path),
+                                "start_line": args.as_ref().and_then(|a| a["start_line"].as_u64())}));
+                }
+            }
             let new: Vec<Value> = std::mem::take(&mut ctx.images);
             let mut end = json!({"type": "tool", "phase": "end", "id": c.id, "name": c.name, "ok": ok,
                                  "output": result.chars().take(4000).collect::<String>(), "ms": t0.elapsed().as_millis() as u64});
@@ -381,7 +533,10 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
         said.push(note.into());
         emit(json!({"type": "text", "text": format!("\n\n{note}")}));
     }
-    let stats = json!({"model": client.model, "rounds": rounds, "context_tokens": approx_tokens(&messages), "reply_tokens": out_chars / 4});
+    let mut stats = json!({"model": answered, "rounds": rounds, "context_tokens": approx_tokens(&messages), "reply_tokens": out_chars / 4});
+    if !reasoning_all.is_empty() {
+        stats["_reasoning"] = json!(reasoning_all.chars().take(20_000).collect::<String>());
+    }
     Ok((said.join("\n\n").trim().to_string(), thought, json!(used), stats))
 }
 
@@ -400,6 +555,17 @@ fn maybe_evolve(st: &Value) {
         let client = llm::from_settings(&st);
         persona::evolve(&st, &recent, |p| client.complete(p, 3000, 0.6).map_err(|e| e.message));
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::partial_json_str;
+    #[test]
+    fn partial_strings() {
+        assert_eq!(partial_json_str(r#"{"path": "a/b.rs", "content": "fn x() {\n  \"hi"#, "content"), Some(("fn x() {\n  \"hi".into(), false)));
+        assert_eq!(partial_json_str(r#"{"path":"a/b.rs","#, "path"), Some(("a/b.rs".into(), true)));
+        assert_eq!(partial_json_str(r#"{"pa"#, "path"), None);
+    }
 }
 
 pub fn reflect_now() -> Value {

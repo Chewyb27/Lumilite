@@ -28,6 +28,12 @@ Press **Test the connection**. Then choose the folder your AI works in from the 
 
 - **Small and quick.** One Rust process (8 MB exe) and the WebView2 that is already part of Windows. The backend
   idles at about 17 MB of memory (the Python version it replaces used about 61 MB) and the window opens at once.
+- **Side by side.** Conversations, chat, the avatar and a panel with the **mind map or the live code**: watch the
+  file your AI is changing as it types, with the changed lines marked.
+- **Answers start quickly.** It thinks at a bounded effort, shows its thinking as it streams, starts speaking at the
+  first finished sentence, and on NVIDIA NIM hands a reply that hasn't started in 8 s to a backup model.
+- **A Git window** (the Git button): changes, diffs, commits, history, branches, stashes, tags, remotes, clone --
+  Lumi's git, for your repositories.
 - **Conversations in a sidebar.** Start a new one, switch between them, rename (double-click), delete one or several.
   Each remembers the folder it worked in. ☰ in the top bar (or Ctrl+B) hides the sidebar.
 - **Shows its work as it happens.** Every step of a reply is a bubble in the chat with a progress bar and a clock:
@@ -43,19 +49,17 @@ Press **Test the connection**. Then choose the folder your AI works in from the 
   file it built and look at it.
 - **Two engines.** A small built-in agent loop (default), or [Hermes Agent](https://github.com/NousResearch) driving
   the work while your AI stays themselves. Your approvals apply to both.
-- **An avatar that feels alive** (any VRM). Drag to look around them, scroll to zoom, double-click to reset. They
-  breathe, blink, glance about, shift their weight, and pick up little habits when idle (stretching, looking around,
-  a hand on the hip). They put a hand to their chin while thinking, lean in when they need your approval, and when
-  they talk their hands move on the stressed syllables, they nod, wave at a "hi", shrug at a "maybe", tilt their
-  head at a question, and their mouth follows the voice -- all computed from the sound and the words, with no extra
-  AI model. Energy, gestures and smoothness are adjustable in Settings → Avatar.
+- **An avatar** (any VRM), lit like Lumi's. Drag to look around them, scroll to zoom, double-click to reset. They
+  play premade animations at the right moments -- idle, thinking, a wave at a "hi", a shrug at a "maybe", a stretch
+  now and then -- and breathe, blink, look at you and move their mouth with the voice on top. The animations are
+  Mixamo FBX files (Lumi's are copied over if Lumi is on the PC; add your own in Settings → Avatar).
 - **A personality that is its own**, a **mind map** of what it knows, **voice designed in words** (Chatterbox and
   Qwen3-TTS, installed into the folder you choose), **your memory in your hands**, **palettes**, and optional
   **Discord** (built in; nothing to install) -- as before.
 
 ## Where things are kept
 
-- **Data** (settings, memories, conversations; small): `%APPDATA%\LumiNite` unless you chose another folder.
+- **Data** (settings, memories, conversations, animations; small): `%APPDATA%\LumiNite` unless you chose another folder.
 - **Voice** (engines, a private Python, models; about 16 GB): `%LOCALAPPDATA%\LumiNite\components` unless you chose
   another folder.
 - **Keys:** Windows Credential Manager only.
@@ -83,7 +87,6 @@ build.bat                   # tests, release build, dist\Lumi-Nite\ and dist\Lum
 
 ```powershell
 $env:LUMINITE_FAKE_KEYRING = "1"; cargo test
-node tests\room_pose_test.mjs
 ```
 
 End to end against a scripted model: start `python tests\fake_llm.py --port 8099`, run the app with

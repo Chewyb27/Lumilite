@@ -1,12 +1,13 @@
-// Lumi-Nite's window: the room and the chat on the left, the mind map on the right (the mind map is the main
-// display). Setup runs first if the companion hasn't been made yet. The UI never needs a
+// Lumi-Nite's window, left to right: the conversations, the chat, the avatar's room, and the mind map or the code
+// panel (both tall, so side by side). Setup runs first if the companion hasn't been made yet. The UI never needs a
 // pronoun for the companion: it says their name (any gender works).
 
 import { marked } from "marked";
 import { api, get, post, stream, esc, toast, hasToken } from "./api.js";
 import { createMindMap } from "./mind_map.js";
 import { createRoom } from "./room.js";
-import { startHeadTracking } from "./headtrack.js";
+import { createCodeView } from "./code_view.js";
+import { openGit } from "./git_panel.js";
 import * as palettes from "./palettes.js";
 import { openSetup } from "./setup.js";
 import { openSettings } from "./settings.js";
@@ -82,6 +83,34 @@ export async function speak(text) {
     speakBusy = false;
   }
 }
+// Speaking while the reply streams in: each complete sentence goes to the voice as soon as it has arrived (code blocks
+// are skipped), so the first words play while the rest is still being written. finish() sends whatever is left.
+function speechFeeder() {
+  let buf = "", inCode = false, said = false;
+  const flush = (all) => {
+    // drop fenced code: everything between ``` pairs
+    let out = "";
+    while (buf) {
+      const at = buf.indexOf("```");
+      if (at < 0) { if (!inCode) out += buf; buf = ""; break; }
+      if (!inCode) out += buf.slice(0, at);
+      inCode = !inCode;
+      buf = buf.slice(at + 3);
+    }
+    pendingSpeech += out;
+    const m = all ? pendingSpeech.length : (() => { const r = /[.!?…](?=\s)|\n/g; let last = -1, x; while ((x = r.exec(pendingSpeech))) last = x.index + 1; return last; })();
+    if (m > 0) {
+      const piece = pendingSpeech.slice(0, m);
+      pendingSpeech = pendingSpeech.slice(m);
+      if (piece.trim() && /\w/.test(piece)) { said = true; speak(piece); }
+    }
+  };
+  let pendingSpeech = "";
+  return {
+    feed(t) { buf += t; flush(false); },
+    finish() { flush(true); return said; },
+  };
+}
 // Voice setup runs in the background on the server; wherever the user is, say when it finishes or stops.
 let voiceWatch = null;
 export function watchVoiceSetup() {
@@ -133,25 +162,15 @@ export function applyLook(settings) {
   }
 }
 
-// The camera is off every launch; it only runs after a click on the room's button.
-let parallax = null;
-async function toggleParallax() {
-  const btn = $(".parallax-btn");
-  const off = () => { parallax = null; btn.setAttribute("aria-pressed", "false"); app.room.setHead(); };
-  if (parallax) { parallax.stop(); off(); return; }
-  btn.disabled = true;
-  try {
-    parallax = await startHeadTracking({ onHead: (h) => app.room.setHead(h), onLost: () => app.room.setHead(),
-      onError: (e) => { off(); toast(`Parallax stopped: ${e}`); } });
-    btn.setAttribute("aria-pressed", "true");
-  } catch (e) {
-    toast(`Couldn't start the camera: ${e.message || e}`);
-  }
-  btn.disabled = false;
-}
-
+// The avatar is loaded again only when it actually changed (a new file, shown or hidden). It used to be loaded on every
+// settings save, and each copy's textures stayed on the GPU: gigabytes after a while.
+let avatarKey = null;
 async function loadAvatar(settings) {
-  if (!(settings.avatar?.enabled && settings.avatar?.file)) { app.room.removeAvatar(); return; }
+  const on = !!(settings.avatar?.enabled && settings.avatar?.file);
+  const key = on ? `${settings.avatar.file}|${settings.avatar.rev || ""}` : "";
+  if (key === avatarKey) return;
+  avatarKey = key;
+  if (!on) { app.room.removeAvatar(); return; }
   try {
     const r = await api("/api/avatar", { raw: true });
     if (!r.ok) return;
@@ -159,6 +178,7 @@ async function loadAvatar(settings) {
     await app.room.loadAvatar(url);
     URL.revokeObjectURL(url);
   } catch (e) {
+    avatarKey = null;
     toast(`Couldn't load the avatar: ${e.message || e}`);
   }
 }
@@ -231,7 +251,7 @@ export async function refresh() {
   $(".brain-pill").title = `${name} thinks with ${model || "no model yet"} on ${PROVIDER_NAMES[p.kind] || p.kind}`
     + `${hermes ? ", and Hermes Agent drives the work" : ""}. Click to change.`;
   $(".git-name").textContent = GIT_WORDS[s.git_level] || s.git_level;
-  $(".git-pill").title = `How far ${name} may go with git: ${(GIT_WORDS[s.git_level] || s.git_level).toLowerCase()}. Click to change.`;
+  $(".git-pill").title = `Open the Git window: changes, history, branches, stashes, tags, remotes. (${name} may: ${(GIT_WORDS[s.git_level] || s.git_level).toLowerCase()})`;
   $(".speak").checked = !!s.voice?.autoplay && s.voice?.engine !== "none";
   $(".speak").disabled = s.voice?.engine === "none";
   return st;
@@ -293,6 +313,41 @@ function addStats(el, stats) {
   el.appendChild(s);
 }
 
+// The model's own reasoning, Lumi-style: a quiet "thinking" block that fills as it streams; a pause of a few seconds
+// starts a new one, so separate bursts stay apart.
+const THINK_GAP_MS = 2500;
+function thinkingStream() {
+  let el = null, text = "", last = 0, raf = 0;
+  const draw = () => { raf = 0; if (el) { el.querySelector(".think-text").textContent = text; if (nearBottom()) scrollDown(); } };
+  return {
+    add(t) {
+      const now = Date.now();
+      if (!el || now - last > THINK_GAP_MS || !el.isConnected) {
+        const stick = nearBottom();
+        el = document.createElement("details");
+        el.className = "thinking streaming";
+        el.open = true;
+        el.innerHTML = `<summary>💭 Thinking</summary><div class="think-text"></div>`;
+        log.appendChild(el);
+        text = "";
+        if (stick) scrollDown();
+      }
+      last = now;
+      text += t;
+      if (!raf) raf = requestAnimationFrame(draw);
+    },
+    end() {
+      if (!el) return;
+      draw();
+      el.classList.remove("streaming");
+      el.open = false;
+      el.querySelector("summary").textContent = `💭 Thought for ${text.trim().split(/\s+/).length} words`;
+      el = null;
+    },
+  };
+}
+const nearBottom = () => log.scrollHeight - log.scrollTop - log.clientHeight < 140;
+
 function addMsg(role, text, thought, files, at) {
   const el = document.createElement("div");
   el.className = `msg ${role}`;
@@ -329,10 +384,14 @@ function turnTasks() {
       if (ev.model) model = ev.model;
       if (ev.phase === "reading") {
         endThinking(); endWriting();
+        if (ev.why === "switch" && reading && !reading.done) {
+          reading.update({ detail: `${ev.detail} -- asking ${short()} instead` });
+          return;
+        }
         if (reading && !reading.done) return;
         reading = start({ icon: "📖", className: "tb-compact", estimateKey: `first:${short()}:${ev.why === "result" ? "result" : "message"}`,
-          label: ev.why === "result" ? `${short()} is reading the ${lastTool || "tool"} result` : `${short()} is reading your message`,
-          detail: ev.context_tokens ? tokens(ev.context_tokens) : "" });
+          label: ev.why === "result" ? `${aiName()} is reading the ${lastTool || "tool"} result` : `${aiName()} is reading your message`,
+          detail: [short(), ev.context_tokens ? tokens(ev.context_tokens) : ""].filter(Boolean).join(" · ") });
       } else if (ev.phase === "thinking") {
         endReading();
         if (!thinking) thinking = start({ icon: "💭", className: "tb-compact", label: "Forming a thought", estimateKey: `think:${short()}` });
@@ -422,8 +481,11 @@ async function send(text, files = []) {
   log.querySelector(".empty")?.remove();
   setAgentState("thinking");
   setTimeout(refreshSessions, 400);      // the conversation's title and its "replying" dot
-  let bubble = null, said = "", failed = false;
+  let bubble = null, said = "", failed = false, raf = 0;
   const tasks = turnTasks();
+  const thinking = thinkingStream();
+  const voice = $(".speak").checked ? speechFeeder() : null;
+  const drawReply = () => { raf = 0; if (bubble) { const stick = nearBottom(); bubble.innerHTML = md(said); if (stick) scrollDown(); } };
   controller = new AbortController();
   try {
     await stream("/api/chat", { text, attachments: files.map((f) => f.id) }, (ev) => {
@@ -433,11 +495,18 @@ async function send(text, files = []) {
           if (ev.phase === "writing") setAgentState("working", "Writing a tool call");
           else if (ev.phase === "reading" || ev.phase === "thinking") setAgentState("thinking");
           break;
+        case "reasoning":
+          thinking.add(ev.text);
+          break;
+        case "code":
+          app.code?.event(ev);
+          break;
         case "text":
+          thinking.end();
           said += ev.text;
+          voice?.feed(ev.text);
           if (!bubble) { bubble = addMsg("ai", ""); setAgentState("replying"); }
-          bubble.innerHTML = md(said);
-          scrollDown();
+          if (!raf) raf = requestAnimationFrame(drawReply);
           break;
         case "thought": {
           if (!bubble) bubble = addMsg("ai", said);
@@ -449,6 +518,8 @@ async function send(text, files = []) {
         }
         case "tool":
           if (ev.phase === "start") {
+            thinking.end();
+            if (raf) { cancelAnimationFrame(raf); drawReply(); }
             bubble = null; said = "";
             tasks.toolStart(ev);
             setAgentState("working", `Working · ${toolLabel(ev.name, ev.summary).label}`);
@@ -477,14 +548,17 @@ async function send(text, files = []) {
           app.room.react("notice");
           break;
         case "done":
+          thinking.end();
+          if (raf) { cancelAnimationFrame(raf); drawReply(); }
           tasks.end(true);
           if (!bubble && ev.stats) bubble = [...log.querySelectorAll(".msg.ai")].pop();
           addStats(bubble, ev.stats);
           app.room.ripple("done");
           app.room.react("done");
-          if (ev.reply && $(".speak").checked) speak(ev.reply);
+          voice?.finish();
           break;
         case "error":
+          thinking.end();
           tasks.end(false);
           addMsg("error", ev.message);
           failed = true;
@@ -519,6 +593,13 @@ async function loadHistory() {
     const at = m.t ?? null;
     if (m.role === "user") addMsg("user", m.attachments ? m.content.split("\n\n[Attached: ")[0] : m.content, null, m.attachments, at);
     else if (m.role === "assistant") {
+      if (m.reasoning) {
+        const d = document.createElement("details");
+        d.className = "thinking";
+        d.innerHTML = `<summary>💭 Thought for ${String(m.reasoning).trim().split(/\s+/).length} words</summary><div class="think-text"></div>`;
+        d.querySelector(".think-text").textContent = m.reasoning;
+        log.appendChild(d);
+      }
       const el = addMsg("ai", m.content, m.thought, null, at);
       const used = (m.tools || []).length;
       if (used || m.took) addStats(el, { tools: used, seconds: m.took });
@@ -529,7 +610,8 @@ async function loadHistory() {
 }
 
 // ---------------------------------------------------------------- layout: focus + drag bars
-// What the window shows: "split" (chat beside the mind map), "chat" or "map".
+// What the window shows: "split" (chat, avatar and the panel side by side), "chat" (chat and avatar) or "map" (the
+// panel alone: the mind map or the code).
 let view = "split";
 function setView(v) {
   view = v;
@@ -552,11 +634,29 @@ function dragBars() {
     el.addEventListener("pointermove", move);
     el.addEventListener("pointerup", up);
   });
-  bar($(".drag-h"), "x", (ev) => root.setProperty("--side-w", `${Math.min(70, Math.max(24, ev.clientX / innerWidth * 100))}%`));
-  bar($(".drag-v"), "y", (ev) => {
-    const side = $(".side").getBoundingClientRect();
-    root.setProperty("--room-h", `${Math.min(75, Math.max(12, (ev.clientY - side.top) / side.height * 100))}%`);
+  const lay = () => $(".layout").getBoundingClientRect();
+  bar($(".drag-a"), "x", (ev) => {
+    const l = lay(), left = $(".side").getBoundingClientRect().left;
+    root.setProperty("--chat-w", `${Math.min(60, Math.max(18, (ev.clientX - left) / l.width * 100))}%`);
   });
+  bar($(".drag-h"), "x", (ev) => {
+    const l = lay(), left = $(".room").getBoundingClientRect().left;
+    root.setProperty("--room-w", `${Math.min(55, Math.max(12, (ev.clientX - left) / l.width * 100))}%`);
+  });
+}
+
+// The panel: the mind map or the live code. The Code button shows a dot when something changes there while it's hidden.
+let panel = "mind";
+function setPanel(p, save = true) {
+  panel = p;
+  $(".mind").hidden = p !== "mind";
+  $(".code-view").hidden = p !== "code";
+  document.querySelectorAll(".work-seg button").forEach((b) => {
+    b.classList.toggle("on", b.dataset.panel === p);
+    if (b.dataset.panel === p) b.classList.remove("dot");
+  });
+  if (p === "mind") app.map?.resize();
+  if (save) post("/api/settings", { ui: { panel: p } }).catch(() => {});
 }
 
 // ---------------------------------------------------------------- start
@@ -593,6 +693,14 @@ async function start() {
   });
   applyLook(st.settings);
   loadAvatar(st.settings);
+  app.code = createCodeView($(".code-view"), {
+    onActivity: (f) => {
+      $(".work-note").textContent = `${f.path} · ${f.state}`;
+      if (panel !== "code") $('.work-seg [data-panel="code"]').classList.add("dot");
+    },
+  });
+  setPanel(st.settings.ui?.panel === "code" ? "code" : "mind", false);
+  document.querySelectorAll(".work-seg button").forEach((b) => b.addEventListener("click", () => setPanel(b.dataset.panel)));
   await loadHistory();
   const attachments = createAttachments({ button: $(".attach-btn"), input: $(".attach-input"), tray: $(".attach-tray"),
     dropTarget: $(".chat"), pasteTarget: $(".composer textarea") });
@@ -613,11 +721,15 @@ async function start() {
   $(".stop").addEventListener("click", () => post("/api/chat/stop").catch(() => {}));
   $(".ws").addEventListener("click", pickWorkspace);
   $(".settings-btn").addEventListener("click", () => openSettings());
-  $(".git-pill").addEventListener("click", () => openSettings("git"));
+  $(".git-pill").addEventListener("click", () => openGit({
+    workspace: app.state?.settings?.workspace || "",
+    ask: (text) => { const ta = $(".composer textarea"); ta.value = text; $(".composer").requestSubmit(); },
+    onChange: () => refresh().catch(() => {}),
+    openSettings: () => openSettings("git"),
+  }));
   $(".brain-pill").addEventListener("click", () => openSettings("brain"));
   document.querySelectorAll(".view-seg button").forEach((b) => b.addEventListener("click", () => setView(b.dataset.view)));
   $(".speak").addEventListener("change", (e) => { ensureAudio(); post("/api/settings", { voice: { autoplay: e.target.checked } }).catch(() => {}); });
-  $(".parallax-btn").addEventListener("click", toggleParallax);
   document.addEventListener("keydown", (e) => {
     if (e.key.toLowerCase() === "f" && !/input|textarea|select/i.test(document.activeElement.tagName)) setFocus(view !== "map");
   });

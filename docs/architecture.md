@@ -6,10 +6,11 @@ window (`wry`/`tao` -> WebView2) showing the UI. The UI is plain ES modules plus
 ```
 Lumi-Nite.exe
   window (WebView2)                         static/
-    app.js        layout, chat, audio         mind_map.js   the mind map renderer (vendored)
-    sessions.js   the conversations sidebar   room.js       floor, ring, lights, orbit camera, VRM avatar
-    task_bubbles.js  progress bubbles         avatar_motion.js  procedural motion (no AI model)
-    setup.js / settings.js / forms.js         palettes.js / api.js / headtrack.js
+    app.js        layout, chat, audio         mind_map.js   the mind map renderer (vendored, capped at 30 fps)
+    sessions.js   the conversations sidebar   room.js       floor, ring, Lumi's lights, orbit camera, VRM avatar
+    task_bubbles.js  progress bubbles         avatar_anim.js  premade clips + procedural touches
+    code_view.js  the live code panel         git_panel.js  the Git window
+    setup.js / settings.js / forms.js         palettes.js / api.js
         |  HTTP, 127.0.0.1, X-LumiNite-Token
   src/server.rs (tiny_http)
     agent.rs ---- llm.rs (ureq) ----------> NIM | OpenAI-compatible | Ollama | LM Studio | llama.cpp
@@ -18,6 +19,8 @@ Lumi-Nite.exe
       |-- persona.rs   prompt, thoughts, personality sheet, reflection
       |-- tools.rs --- approvals.rs         every tool call is approved first
       |      \-------- gitdrv.rs            git within the freedom level
+      |-- git_ui.rs      the Git window: your own git (Lumi's agent_git.py, ported)
+      |-- animations.rs  the avatar's FBX clips and their converted (baked) copies
       |      \-------- shots.rs             headless Edge over DevTools (tungstenite)
       |-- conversations.rs  the sessions: one file per conversation
       |-- mind_store.rs  memories, knowledge, journal, thoughts (JSON files)
@@ -64,23 +67,61 @@ folder as the workspace. Memories, notes, thoughts and the personality are share
 
 `app.js` `setAgentState(kind, detail)` is the one place the UI says what the agent is doing: `idle`, `thinking`,
 `working` (a tool is running), `waiting` (an approval is open), `replying`, `error`. It sets the dot and words beside
-the name in the top bar and calls `room.setState`, which `avatar_motion.js` turns into a pose. There is no mood: the
+the name in the top bar and calls `room.setState`, which `avatar_anim.js` turns into a clip (thinking, idle). There is no mood: the
 avatar and the bar show the agent's state and nothing else.
+
+## The window
+
+Left to right: conversations, chat, the avatar's room, and a panel that shows the mind map or the code (Mind | Code
+above it). The chat and the room sit side by side because both are tall. Drag bars between them; the top bar's
+All / Chat / Panel choose what shows.
+
+## The model, its thinking, and speed
+
+`llm.rs` sends a bounded `reasoning_effort` (Settings -> Brain; "low" for short messages; off by default for local
+servers). GLM 5.3 Flash on NIM thinks at "max" when the field is absent. The model's reasoning (`reasoning_content`)
+streams to the chat as a thinking block (`reasoning` events) and is saved with the reply. Models that reason in
+their own template (GLM, DeepSeek, Qwen3, Kimi...) don't get the prompted `<think>` thought, which breaks them.
+GLM's text-form tool calls (`<tool_call>name<arg_key>...`) are parsed as real calls and never shown or spoken.
+
+On NIM a reply that hasn't started within `first_token_s` (8 s) is handed to the next of `fallback_models`
+(Lumi's: Nemotron Ultra, Muse Glimmer, Mistral Large 4), and the slow or rate-limited model is asked last for two
+minutes. The request runs on a helper thread so the deadline also covers a provider sitting on the request. Measured
+2026-11-24: GLM's first byte took 29-60 s (Python requests saw the same: NIM's queue); with the fallback the first
+word came at 9 s, and 1.4-2 s on the next turns. `Lumi-Nite.exe --bench-llm` prints those timings. Streams ask for
+no compression. The recalled memories go in their own message just before the new one, so the system prompt and
+history stay the same between turns (prefix caching).
+
+The reply is spoken a sentence at a time as it streams in (app.js `speechFeeder`), not after the turn.
+
+## The code panel
+
+While the model writes a write_file or edit_file call, `agent.rs` (`LiveCode`) reads the arguments as they stream
+(`partial_json_str`) and sends `code` events: `open` (the file before), `live` (what's written so far), `done` /
+`read` (the file now). `code_view.js` shows it with the changed lines marked; files touched stay as tabs.
+
+## The Git window
+
+`git_ui.rs`: one endpoint, `POST /api/gitui {action, repo, ...}`, for changes, history, branches, stashes, tags,
+remotes and repositories. This is the user acting, so the companion's git level doesn't apply; destructive actions
+are confirmed in the window. Failures that have a known way out come back with `recovery` buttons. A repository must
+be the workspace, a recent workspace, or one added in the window.
 
 ## The avatar
 
-`room.js` lights the scene (key, fill, two rim lights in the palette's colours, a pool of light and a contact shadow
-on the floor), frames the avatar to the panel as the orbit camera's "home", and renders at full rate only while
-something moves (voice, gestures, the camera, a ripple), otherwise at the idle rate from Settings.
+`room.js` lights the scene as Lumi's basic room does (a white key of strength pi from (1, 1, 1), a 0.6 ambient, a
+white/dark-grey hemisphere fill), frames the avatar to the panel as the orbit camera's "home", and renders at full
+rate only while something moves, otherwise at the idle rate from Settings. Removing an avatar frees its geometry,
+materials and textures (`VRMUtils.deepDispose`), and app.js loads the avatar again only when the file changes
+(settings `avatar.rev`): reloading it on every settings save used to pile textures up into gigabytes.
 
-`avatar_motion.js` moves the avatar without animation files or any AI model. Layers of springs: posture per agent
-state, breathing, weight shifts with a bending knee, slow noise, saccades and blinks, idle habits and resting poses.
-Hands use two-bone IK for poses and gestures. While the voice plays, beats found in its loudness (Lumi's onset rule)
-give hand strokes and nods, the hands move between talking poses on beats and hold between them, and the words of
-the clip (handed over by `app.js` with the clip's duration) schedule cues at the moment each word is said: wave,
-shrug, hand to chest, open palm, nod, head shake, counting, wide and small gestures, a head tilt on questions. Mouth
-shapes come from the voice's frequency bands. The head and eyes follow the orbiting camera within a neck's reach.
-`body_collision.js` then keeps the arms out of the body for any VRM.
+`avatar_anim.js` plays premade clips: Mixamo FBX files in `<data>\animations` (`animations.rs`; copied once from
+Lumi's `C:\Lumi\avatar\animations` when that exists). Each FBX is converted once to a clip for the normalized
+humanoid bones (three-vrm's Mixamo retarget, as Lumi does it) and the server keeps the result (`baked\*.json`), so
+later launches never parse an FBX. Idle loops (another idle now and then), thinking/working plays the thinking clip,
+a greeting in the clip's text waves, "maybe"/"not sure" shrugs, a quiet spell brings a stretch or a yawn. On top:
+breathing, blinking, head and eyes following the camera, mouth shapes from the voice's frequency bands, nods on
+stressed syllables, a smile when a reply is done. Without clips the arms rest at the sides.
 
 ## Local models
 
@@ -149,6 +190,6 @@ Plain files the user can read, back up or delete. Keys: Windows Credential Manag
 
 `cargo test` (with `LUMINITE_FAKE_KEYRING=1`): settings, approvals (danger patterns, git levels on shell commands),
 workspace locking, uploads' id sandbox and sniffing, the secret guard, thoughts, storage paths, conversation titles,
-voice planning. `node tests/room_pose_test.mjs`: the relaxed pose on four body shapes. `tests/e2e_api.py` drives the
+voice planning. `tests/e2e_api.py` drives the
 real server against `tests/fake_llm.py`: a turn with an approval, a refused git push, the mind map, reflection,
 conversations.

@@ -46,7 +46,7 @@ needs their say-so, whatever the level. Before a multi-step change, say in a sen
 before you edit. Keep tool output out of your replies -- say what it means instead. When you learn something about
 your user or their project that is worth keeping, save it with remember.";
 
-const THOUGHTS_ADDENDUM: &str = "\n\n[PRIVATE THOUGHTS]\n\
+pub const THOUGHTS_ADDENDUM: &str = "\n\n[PRIVATE THOUGHTS]\n\
 Start EVERY reply with one private thought inside <think>...</think> -- ONE short \
 sentence, first person, in your own voice: your honest gut reaction to what was just \
 said, which you are NOT saying out loud (a feeling, a held-back joke, a private \
@@ -243,19 +243,8 @@ pub fn system_prompt(st: &Value, workspace: &str, recalled: &[Value], for_discor
         let tail = &mems[mems.len().saturating_sub(40)..];
         known.push(format!("Standing facts:\n{}", tail.iter().map(|m| format!("- {}", m["text"].as_str().unwrap_or(""))).collect::<Vec<_>>().join("\n")));
     }
-    let extra: Vec<&Value> = recalled.iter().filter(|r| r["store"] != "memory" && !(for_discord && r["secret"].as_bool().unwrap_or(false))).collect();
-    if !extra.is_empty() {
-        known.push(format!(
-            "Recalled for this reply:\n{}",
-            extra
-                .iter()
-                .map(|r| {
-                    let t = r["title"].as_str().filter(|t| !t.is_empty()).or(r["store"].as_str()).unwrap_or("");
-                    format!("- [{t}] {}", r["text"].as_str().unwrap_or(""))
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-        ));
+    if let Some(r) = recalled_block(recalled, for_discord) {
+        known.push(r);
     }
     if !known.is_empty() {
         parts.push(format!(
@@ -268,6 +257,25 @@ pub fn system_prompt(st: &Value, workspace: &str, recalled: &[Value], for_discor
         prompt.push_str(THOUGHTS_ADDENDUM);
     }
     prompt
+}
+
+/// "Recalled for this reply: ..." -- what memory search found for this message (not the standing facts), or None.
+pub fn recalled_block(recalled: &[Value], for_discord: bool) -> Option<String> {
+    let extra: Vec<&Value> = recalled.iter().filter(|r| r["store"] != "memory" && !(for_discord && r["secret"].as_bool().unwrap_or(false))).collect();
+    if extra.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "Recalled for this reply:\n{}",
+        extra
+            .iter()
+            .map(|r| {
+                let t = r["title"].as_str().filter(|t| !t.is_empty()).or(r["store"].as_str()).unwrap_or("");
+                format!("- [{t}] {}", r["text"].as_str().unwrap_or(""))
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    ))
 }
 
 // ---------------------------------------------------------------- evolution

@@ -334,6 +334,12 @@ fn managed_python(_uv: &Path) -> Option<String> {
     found.pop().map(|p| p.to_string_lossy().into_owned())
 }
 
+fn python_starts(py: &Path) -> bool {
+    let mut c = sys::command(py);
+    c.args(["-c", "import sys"]);
+    sys::run_capture(c, Duration::from_secs(30)).map(|o| o.code == Some(0)).unwrap_or(false)
+}
+
 /// Remove uv's "3.11" links (left by an earlier setup); a stale one makes `uv python install` fail with os error 448.
 fn remove_minor_links() {
     let Ok(rd) = std::fs::read_dir(root().join("python")) else { return };
@@ -360,8 +366,23 @@ fn do_step(i: usize, id: &str, backend: &str) -> bool {
         "chatterbox" | "voicedesign" => {
             let vpy = venv_python(id);
             let venv = root().join(id);
-            if !vpy.exists() && !run_step(i, &uv, &["venv".into(), "--python".into(), managed_python(&uv).unwrap_or_else(|| PYTHON.into()), "--allow-existing".into(), s(&venv)], None, false) {
-                return false;
+            // An environment whose python won't start (one made by uv points at the "3.11" link, which some PCs
+            // refuse: os error 448) is made again.
+            if vpy.exists() && !python_starts(&vpy) {
+                job_log(&format!("the {id} environment's Python doesn't start; making it again"));
+                let _ = std::fs::remove_dir_all(&venv);
+            }
+            if !vpy.exists() {
+                // Python's own venv, run from the real interpreter: its launcher reads pyvenv.cfg, so it never goes
+                // through the link. uv's venv is the fallback when there is no managed Python to run.
+                let made = match managed_python(&uv) {
+                    Some(py) => run_step(i, Path::new(&py), &["-m".into(), "venv".into(), "--without-pip".into(), s(&venv)], None, false),
+                    None => run_step(i, &uv, &["venv".into(), "--python".into(), PYTHON.into(), "--allow-existing".into(), s(&venv)], None, false),
+                };
+                if !made || !python_starts(&vpy) {
+                    job_log(&format!("couldn't make a working {id} environment"));
+                    return false;
+                }
             }
             let mut args: Vec<String> = vec!["pip".into(), "install".into(), "--python".into(), s(&vpy)];
             args.extend(packages(id).iter().map(|p| p.to_string()));

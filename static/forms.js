@@ -450,6 +450,18 @@ export function keysForm(el, st) {
       <label class="field"><span>Address</span><input type="url" class="url" value="${esc(p.base_url)}"></label>
       <label class="field"><span>Model</span><input type="text" class="model" list="models" value="${esc(p.model)}"><datalist id="models"></datalist></label>
     </div>
+    <label class="field"><span>Thinking before answering</span><select class="reasoning">
+      ${[["", "Automatic (medium in the cloud, off on this PC)"], ["off", "Off (fastest)"], ["low", "Low"], ["medium", "Medium"], ["high", "High (slowest)"]]
+        .map(([v, t]) => `<option value="${v}" ${(p.reasoning || "") === v ? "selected" : ""}>${t}</option>`).join("")}</select>
+      <span class="hint">Models that reason (GLM, DeepSeek, Qwen3...) show their thinking in the chat as it happens. Short
+        messages always get low. Higher means slower first words.</span></label>
+    <div class="grid2 nim-only" ${kind === "nim" ? "" : "hidden"}>
+      <label class="field"><span>Backup models when this one is slow or busy (NIM)</span><input type="text" class="fallbacks"
+        value="${esc((p.fallback_models ?? ["nvidia/nemotron-3-ultra-550b-a55b", "meta/muse-glimmer-30b", "mistralai/mistral-large-4-1t-a52b"]).join(", "))}"></label>
+      <label class="field"><span>Ask the next one after (seconds without a first word; 0 = wait)</span><input type="number" class="first-token" min="0" max="120" step="1" value="${p.first_token_s ?? 8}"></label>
+    </div>
+    <p class="hint nim-only" ${kind === "nim" ? "" : "hidden"}>NIM's free models queue at busy times (GLM 5.3 Flash: ~2 s early in the evening, 8-31 s later). When the
+      first word is late, the next model answers instead, and the slow one is asked last for two minutes.</p>
     <div class="key-nim howto" ${st.keys.nim ? "hidden" : ""}>
       <b>Getting your free key takes about two minutes:</b>
       <ol>
@@ -607,6 +619,7 @@ export function keysForm(el, st) {
     const choose = () => {
       if (l.dataset.k === kind) return;
       kind = l.dataset.k;
+      qa(el, ".nim-only").forEach((x) => { x.hidden = kind !== "nim"; });
       qa(el, ".level").forEach((x) => x.classList.toggle("on", x === l));
       q(el, ".url").value = DEFAULT_URLS[kind];
       q(el, ".model").value = DEFAULT_MODELS[kind];
@@ -620,7 +633,8 @@ export function keysForm(el, st) {
     async save() {
       const nim = q(el, ".k-nim").value.trim(), oa = q(el, ".k-openai").value.trim();
       // the address first: the custom key is pinned to the host it is saved for
-      await saveSettings({ provider: { kind, base_url: q(el, ".url").value.trim(), model: q(el, ".model").value.trim() } });
+      await saveSettings({ provider: { kind, base_url: q(el, ".url").value.trim(), model: q(el, ".model").value.trim(), reasoning: q(el, ".reasoning").value,
+        ...(kind === "nim" ? { fallback_models: q(el, ".fallbacks").value.split(",").map((m) => m.trim()).filter(Boolean), first_token_s: +q(el, ".first-token").value || 0 } : {}) } });
       if (nim) await post("/api/keys", { name: "nim", value: nim });
       if (oa) await post("/api/keys", { name: "openai_compat", value: oa });
       q(el, ".k-nim").value = ""; q(el, ".k-openai").value = "";
@@ -971,11 +985,17 @@ export function motionForm(el, st) {
   const s = st.settings, m = s.motion || {}, c = s.camera || {}, p = s.performance || {};
   el.innerHTML = `
     <h4>Movement</h4>
-    <p class="hint">${nm()} moves without any extra AI model: breathing, blinking, glancing around, shifting weight,
-      small habits while idle, and hand gestures and nods timed to the voice.</p>
-    <label class="field"><span>Energy: calm ↔ lively</span><input type="range" class="m-energy" min="0" max="1" step="0.05" value="${m.energy ?? 0.55}"></label>
-    <label class="row"><input type="checkbox" class="m-gestures" ${m.gestures !== false ? "checked" : ""}> Gesture while speaking</label>
-    <label class="row"><input type="checkbox" class="m-idle" ${m.idle_life !== false ? "checked" : ""}> Little habits while idle (stretching, looking around)</label>
+    <p class="hint">${nm()} plays premade animations at the right moments (idle, thinking, a wave hello, a shrug, a
+      stretch now and then) with a little breathing, blinking, looking at you and lip sync on top. No AI model moves them.</p>
+    <label class="field"><span>Energy of the little movements: calm ↔ lively</span><input type="range" class="m-energy" min="0" max="1" step="0.05" value="${m.energy ?? 0.55}"></label>
+    <label class="row"><input type="checkbox" class="m-gestures" ${m.gestures !== false ? "checked" : ""}> Wave hello and shrug while speaking</label>
+    <label class="row"><input type="checkbox" class="m-idle" ${m.idle_life !== false ? "checked" : ""}> A stretch or a yawn after a quiet while</label>
+    <h4>Animations</h4>
+    <div class="anims hint">Looking…</div>
+    <div class="row"><button class="a-import">Add animations from a folder…</button><button class="a-open">Open the animations folder</button></div>
+    <p class="hint">FBX files from mixamo.com (download as FBX, "Without Skin"), named for what they're for: <code>idle</code>,
+      <code>thinking</code>, <code>wave</code>, <code>shrug</code>, <code>stretch</code>, <code>yawn</code> -- add <code>_2</code>,
+      <code>_happy</code>... for variants (one is picked each time). Each file is prepared once; reopen the window to use new ones.</p>
     <h4>Camera</h4>
     <p class="hint">Drag in the room to look around ${nm()}, scroll to zoom, right-drag (or Shift-drag) to move the view, double-click to put it back.</p>
     <label class="row"><input type="checkbox" class="c-orbit" ${c.orbit !== false ? "checked" : ""}> Let me move the camera</label>
@@ -987,6 +1007,24 @@ export function motionForm(el, st) {
       <label class="field"><span>Detail</span><select class="p-ratio">
         ${[[1, "Standard (lightest)"], [1.5, "High (default)"], [2, "Sharpest"]].map(([v, t]) => `<option value="${v}" ${(p.pixel_ratio ?? 1.5) === v ? "selected" : ""}>${t}</option>`).join("")}</select></label>
     </div>`;
+  let animFolder = "";
+  const showAnims = (r) => {
+    animFolder = r.folder;
+    const kinds = {};
+    for (const c of r.clips) (kinds[c.name] ??= []).push(c.file);
+    q(el, ".anims").innerHTML = r.clips.length
+      ? `${r.imported_from ? `Copied from Lumi (${esc(r.imported_from)}). ` : ""}${Object.entries(kinds).map(([k, v]) => `<b>${esc(k)}</b> ${v.length > 1 ? `×${v.length}` : ""}`).join(" · ")}`
+      : `No animations yet: ${nm()} stands with arms relaxed and still breathes, blinks and talks.${r.lumi ? ` Lumi's are at ${esc(r.lumi)}: add them with the button below.` : ""}`;
+  };
+  get("/api/animations").then(showAnims).catch((e) => { q(el, ".anims").textContent = e.message; });
+  q(el, ".a-open").addEventListener("click", () => animFolder && post("/api/reveal", { what: "animations" }).catch((e) => toast(e.message)));
+  q(el, ".a-import").addEventListener("click", async () => {
+    let from = "";
+    try { from = (await post("/api/pick-folder", { title: "Folder with .fbx animations" })).path; } catch { return; }
+    if (!from) return;
+    try { const r = await post("/api/animations/import", { from }); showAnims(r.list); toast(`Added ${r.copied} animation${r.copied === 1 ? "" : "s"}. Reopen Lumi-Nite to use them.`); }
+    catch (e) { toast(e.message); }
+  });
   const save = async () => {
     await saveSettings({
       motion: { energy: +q(el, ".m-energy").value, gestures: q(el, ".m-gestures").checked, idle_life: q(el, ".m-idle").checked },

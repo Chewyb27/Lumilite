@@ -50,15 +50,77 @@ pub struct StreamOut {
     pub finish: String,
     /// Tokens the provider says were used, when it says (some do in the last chunk).
     pub usage: Option<Value>,
+    /// The model's own reasoning (reasoning_content), when it streams one.
+    pub reasoning: String,
+    /// The model that answered (a backup when the chosen one was slow or busy).
+    pub model: String,
+}
+
+/// One try with one model: it answered, it was too slow to start, or it failed.
+pub enum Attempt {
+    Slow(f64),
+    Failed(LlmError),
+}
+
+enum Msg {
+    Line(String),
+    Eof,
+    /// The error, and the provider's own words (to tell a refused reasoning_effort from other 400s).
+    Fail(LlmError, String),
+}
+
+/// Lumi's backups on NIM, from live probes (2026-10/11): Nemotron Ultra started medium-effort replies in ~1 s with
+/// working tool calls; Muse Glimmer is a separate pool of capacity (4-9 s); Mistral Large 4 last (1-35 s).
+pub const NIM_FALLBACKS: &[&str] = &["nvidia/nemotron-3-ultra-550b-a55b", "meta/muse-glimmer-30b", "mistralai/mistral-large-4-1t-a52b"];
+/// How long a reply may take to start before the next model is asked (Lumi's measured default).
+pub const FIRST_TOKEN_S: f64 = 8.0;
+/// A model that was slow or busy is asked last for this long.
+const COOL_FOR: std::time::Duration = std::time::Duration::from_secs(120);
+static COOLING: std::sync::Mutex<Vec<(String, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+
+fn cool_down(model: &str) {
+    let mut c = COOLING.lock().unwrap();
+    c.retain(|(m, _)| m != model);
+    c.push((model.to_string(), std::time::Instant::now()));
+}
+
+pub fn short_name(model: &str) -> &str {
+    model.rsplit('/').next().unwrap_or(model)
 }
 
 /// What arrives while a reply streams in.
 pub enum Delta<'a> {
     Text(&'a str),
+    /// The model's own reasoning, as it streams (shown as thinking text, never spoken).
+    Reasoning(&'a str),
     /// The model started writing a tool call (its name, as far as it is known yet).
     ToolStart(&'a str),
-    /// More of a tool call's arguments arrived (total characters so far).
-    ToolArgs(usize),
+    /// More of a tool call's arguments arrived: the tool's name and the arguments so far (partial JSON).
+    ToolArgs(&'a str, &'a str),
+    /// The chosen model was slow or busy: this backup model is being asked instead (and why).
+    Switched(&'a str, &'a str),
+}
+
+/// Messages this short are small talk: thinking about them gains nothing (Lumi measured GLM 5.3 Flash on NIM:
+/// low effort ~1.7 s to the first word, high/max ~3 s on a plain "hey").
+const TRIVIAL_CHARS: usize = 24;
+/// Some providers reject reasoning_effort (HTTP 400): once one does, it isn't sent to that address again.
+static NO_EFFORT: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// GLM on NIM sometimes writes a tool call as text in its own template format instead of a real tool call.
+const TEXT_TOOL: &str = "<tool_call>";
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn text_tool_calls_parse() {
+        let (before, calls) = super::text_tool_calls("Let me look. <tool_call>read_file<arg_key>path</arg_key><arg_value>src/a.rs</arg_value><arg_key>start_line</arg_key><arg_value>3</arg_value></tool_call>");
+        assert_eq!(before, "Let me look.");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "read_file");
+        let a: serde_json::Value = serde_json::from_str(&calls[0].arguments).unwrap();
+        assert_eq!(a["path"], "src/a.rs");
+        assert_eq!(a["start_line"], 3);
+    }
 }
 
 #[derive(Clone)]
@@ -67,11 +129,39 @@ pub struct Client {
     pub base_url: String,
     pub model: String,
     key: String,
+    /// How hard the model may think before it answers: "off", "low", "medium" or "high" (Settings -> Brain).
+    pub reasoning: String,
+    /// NIM: the models asked when this one is slow to start or busy, and how long "slow" is (None: wait).
+    pub fallbacks: Vec<String>,
+    pub first_token_s: Option<f64>,
 }
 
 impl Client {
     pub fn new(kind: &str, base_url: &str, model: &str, key: &str) -> Self {
-        Client { kind: kind.into(), base_url: base_url.trim_end_matches('/').into(), model: model.into(), key: key.into() }
+        let reasoning = if local_models::is_local(kind) { "off" } else { "medium" };
+        Client { kind: kind.into(), base_url: base_url.trim_end_matches('/').into(), model: model.into(), key: key.into(), reasoning: reasoning.into(), fallbacks: vec![], first_token_s: None }
+    }
+
+    /// Does this model reason in a template of its own (GLM, DeepSeek, Qwen3, Kimi, MiniMax)? Asking one of these to
+    /// also open its reply with a <think> thought breaks it (Lumi measured up to 38 s before the first word, and
+    /// tool calls written as text), so they get no prompted thought: their reasoning is shown instead.
+    pub fn thinks_natively(&self) -> bool {
+        let m = self.model.to_lowercase();
+        ["glm", "deepseek", "qwen3", "kimi", "minimax", "gpt-oss", "nemotron"].iter().any(|k| m.contains(k))
+    }
+
+    fn effort_for(&self, messages: &[Value]) -> Option<&'static str> {
+        let level = match self.reasoning.as_str() {
+            "low" => "low",
+            "high" => "high",
+            "off" | "none" => return None,
+            _ => "medium",
+        };
+        if NO_EFFORT.lock().unwrap().contains(&self.base_url) {
+            return None;
+        }
+        let last_user = messages.iter().rev().find(|m| m["role"] == "user").and_then(|m| m["content"].as_str()).unwrap_or("");
+        Some(if !last_user.is_empty() && last_user.trim().chars().count() <= TRIVIAL_CHARS { "low" } else { level })
     }
 
     fn headers(&self) -> Vec<(String, String)> {
@@ -83,23 +173,34 @@ impl Client {
     }
 
     fn body(&self, messages: &[Value], tools: Option<&[Value]>, stream: bool, max_tokens: u32, temperature: f64) -> Value {
+        self.body_with(messages, tools, stream, max_tokens, temperature, true)
+    }
+
+    fn body_with(&self, messages: &[Value], tools: Option<&[Value]>, stream: bool, max_tokens: u32, temperature: f64, effort: bool) -> Value {
         let mut body = json!({"model": self.model, "messages": messages, "stream": stream, "max_tokens": max_tokens, "temperature": temperature});
         if let Some(t) = tools.filter(|t| !t.is_empty()) {
             body["tools"] = json!(t);
             body["tool_choice"] = json!("auto");
         }
-        // The model's own hidden reasoning is switched off: the companion's one-line thought is asked for in the
-        // prompt instead, and on a home PC reasoning makes every reply many times slower (measured: 82 s -> 3 s).
-        match self.kind.as_str() {
-            "nim" | "llamacpp" => body["chat_template_kwargs"] = json!({"thinking": false, "enable_thinking": false}),
-            "ollama" => body["reasoning_effort"] = json!("none"),
+        // Thinking is bounded, never left to the provider: GLM 5.3 Flash on NIM thinks at "max" when the field is
+        // absent, and that was most of the wait before the first word. Its reasoning streams in and is shown.
+        // Off (the default on a home PC, where reasoning made replies many times slower: 82 s -> 3 s): switched off.
+        match (self.effort_for(messages).filter(|_| effort), self.kind.as_str()) {
+            (Some(e), _) => body["reasoning_effort"] = json!(e),
+            (None, "nim" | "llamacpp") => body["chat_template_kwargs"] = json!({"thinking": false, "enable_thinking": false}),
+            (None, "ollama") => body["reasoning_effort"] = json!("none"),
             _ => {}
         }
         body
     }
 
     fn post(&self, body: &Value) -> Result<net::Response, LlmError> {
-        let h = self.headers();
+        let mut h = self.headers();
+        if body["stream"] == true {
+            // no compression on a stream: a gzipped event stream can arrive in big lumps (or all at the end)
+            h.push(("Accept-Encoding".into(), "identity".into()));
+            h.push(("Accept".into(), "text/event-stream".into()));
+        }
         let hr: Vec<(&str, &str)> = h.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
         net::post_json(Profile::Model, &format!("{}/chat/completions", self.base_url), &hr, body).map_err(|e| self.unreachable(&e))
     }
@@ -109,29 +210,136 @@ impl Client {
         self.stream_max(messages, tools, on, cancel, 4096)
     }
 
+    /// Stream a reply. On NVIDIA NIM, when the model hasn't started (not a thought, a word or a tool call) by the
+    /// first-word deadline, or is rate-limited, the next backup model is asked instead and the slow one is passed over
+    /// for a while (Lumi's fallback chain: GLM 5.3 Flash starts in ~2 s early in the evening and 8-31 s later on,
+    /// which is NIM's queue, while Nemotron Ultra starts in 1-2 s at the same moment).
     pub fn stream_max(&self, messages: &[Value], tools: Option<&[Value]>, on: &mut dyn FnMut(Delta), cancel: &AtomicBool, max_tokens: u32) -> Result<StreamOut, LlmError> {
         if self.model.is_empty() {
             return Err(LlmError::new("No model is set -- pick one in Settings -> Brain."));
         }
-        let mut r = self.post(&self.body(messages, tools, true, max_tokens, 0.6))?;
-        let st = net::status(&r);
-        if st >= 400 {
-            let text = net::text(&mut r);
-            return Err(LlmError { message: explain(st, &text, &self.kind, has_images(messages), &self.model), status: Some(st) });
+        let chain = self.model_chain(tools.is_some_and(|t| !t.is_empty()) || has_images(messages));
+        let mut why = String::new();
+        for (i, model) in chain.iter().enumerate() {
+            let last = i + 1 == chain.len();
+            let mut c = self.clone();
+            c.model = model.clone();
+            if i > 0 {
+                on(Delta::Switched(model, &why));
+            }
+            match c.stream_once(messages, tools, on, cancel, max_tokens, if last { None } else { self.first_token_s }) {
+                Ok(mut o) => {
+                    o.model = model.clone();
+                    return Ok(o);
+                }
+                Err(Attempt::Slow(secs)) if !last => {
+                    cool_down(model);
+                    why = format!("{} hadn't started after {secs:.0} s", short_name(model));
+                }
+                Err(Attempt::Failed(e)) if !last && matches!(e.status, Some(429 | 404 | 500 | 502 | 503 | 504)) => {
+                    cool_down(model);
+                    why = format!("{} {}", short_name(model), if e.status == Some(429) { "is busy (429)" } else { "didn't answer" });
+                }
+                Err(Attempt::Slow(_)) => return Err(LlmError::new("The model didn't start answering in time.")),
+                Err(Attempt::Failed(e)) => return Err(e),
+            }
         }
+        Err(LlmError::new("No model is set -- pick one in Settings -> Brain."))
+    }
+
+    /// The model, then its backups (NIM only), with any that were just slow or busy moved to the back.
+    fn model_chain(&self, _needs_tools: bool) -> Vec<String> {
+        let mut chain = vec![self.model.clone()];
+        if self.kind == "nim" {
+            for m in &self.fallbacks {
+                if !m.is_empty() && !chain.contains(m) {
+                    chain.push(m.clone());
+                }
+            }
+        }
+        let cooling = COOLING.lock().unwrap();
+        let hot = |m: &String| cooling.iter().any(|(x, t)| x == m && t.elapsed() < COOL_FOR);
+        let (mut ok, slow): (Vec<String>, Vec<String>) = chain.into_iter().partition(|m| !hot(m));
+        ok.extend(slow);
+        ok
+    }
+
+    /// The request, on a helper thread so the wait for the first word can end on time even while the provider sits
+    /// on the request; lines come back over a channel.
+    fn spawn_request(&self, body: Value, images: bool) -> std::sync::mpsc::Receiver<Msg> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let c = self.clone();
+        std::thread::spawn(move || {
+            let mut r = match c.post(&body) {
+                Ok(r) => r,
+                Err(e) => {
+                    let _ = tx.send(Msg::Fail(e, String::new()));
+                    return;
+                }
+            };
+            let st = net::status(&r);
+            if st >= 400 {
+                let text = net::text(&mut r);
+                let _ = tx.send(Msg::Fail(LlmError { message: explain(st, &text, &c.kind, images, &c.model), status: Some(st) }, text));
+                return;
+            }
+            for line in net::lines(r) {
+                match line {
+                    Ok(l) => {
+                        if tx.send(Msg::Line(l)).is_err() {
+                            return; // nobody is listening any more (a backup model took over, or Stop)
+                        }
+                    }
+                    Err(e) => {
+                        let ne = if e.kind() == std::io::ErrorKind::TimedOut { NetError::Timeout } else { NetError::Other(e.to_string()) };
+                        let _ = tx.send(Msg::Fail(c.unreachable(&ne), String::new()));
+                        return;
+                    }
+                }
+            }
+            let _ = tx.send(Msg::Eof);
+        });
+        rx
+    }
+
+    fn stream_once(&self, messages: &[Value], tools: Option<&[Value]>, on: &mut dyn FnMut(Delta), cancel: &AtomicBool, max_tokens: u32, first_token_s: Option<f64>) -> Result<StreamOut, Attempt> {
+        let images = has_images(messages);
+        let mut rx = self.spawn_request(self.body(messages, tools, true, max_tokens, 0.6), images);
+        let t0 = std::time::Instant::now();
+        let mut started = false;
+        let mut retried_effort = false;
         let mut out = StreamOut::default();
         let mut calls: BTreeMap<u64, ToolCall> = BTreeMap::new();
-        for line in net::lines(r) {
+        // text is passed on as it comes, except a tail that could be the start of a text-form tool call
+        let mut sent = 0usize;
+        let mut text_tool = false;
+        loop {
             if cancel.load(Ordering::Relaxed) {
                 out.finish = "cancelled".into();
                 break;
             }
-            let line = match line {
-                Ok(l) => l,
-                Err(e) => {
-                    let ne = if e.kind() == std::io::ErrorKind::TimedOut { NetError::Timeout } else { NetError::Other(e.to_string()) };
-                    return Err(self.unreachable(&ne));
+            let line = match rx.recv_timeout(std::time::Duration::from_millis(200)) {
+                Ok(Msg::Line(l)) => l,
+                Ok(Msg::Eof) => break,
+                Ok(Msg::Fail(e, raw)) => {
+                    // a provider that doesn't take reasoning_effort: drop it for good and ask again
+                    if e.status == Some(400) && !retried_effort && !started && raw.to_lowercase().contains("reasoning") && self.effort_for(messages).is_some() {
+                        retried_effort = true;
+                        NO_EFFORT.lock().unwrap().push(self.base_url.clone());
+                        rx = self.spawn_request(self.body_with(messages, tools, true, max_tokens, 0.6, false), images);
+                        continue;
+                    }
+                    return Err(Attempt::Failed(e));
                 }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    if let Some(limit) = first_token_s.filter(|_| !started) {
+                        if t0.elapsed().as_secs_f64() > limit {
+                            return Err(Attempt::Slow(limit));
+                        }
+                    }
+                    continue;
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
             };
             let Some(data) = line.strip_prefix("data:") else { continue };
             let data = data.trim();
@@ -144,9 +352,38 @@ impl Client {
             }
             let choice = &chunk["choices"][0];
             let delta = &choice["delta"];
+            if !started && (delta["content"].as_str().is_some_and(|t| !t.is_empty()) || delta["tool_calls"].is_array()
+                || delta["reasoning_content"].as_str().or(delta["reasoning"].as_str()).is_some_and(|t| !t.is_empty())) {
+                started = true;
+            }
+            if let Some(t) = delta["reasoning_content"].as_str().or(delta["reasoning"].as_str()).filter(|t| !t.is_empty()) {
+                out.reasoning.push_str(t);
+                on(Delta::Reasoning(t));
+            }
             if let Some(t) = delta["content"].as_str().filter(|t| !t.is_empty()) {
                 out.content.push_str(t);
-                on(Delta::Text(t));
+                if !text_tool {
+                    if let Some(at) = out.content[sent..].find(TEXT_TOOL) {
+                        text_tool = true;
+                        let upto = sent + at;
+                        if upto > sent {
+                            on(Delta::Text(&out.content[sent..upto]));
+                        }
+                        sent = upto;
+                    } else {
+                        let mut upto = out.content.len();
+                        for k in (1..TEXT_TOOL.len()).rev() {
+                            if out.content.len() >= sent + k && out.content.is_char_boundary(out.content.len() - k) && TEXT_TOOL.starts_with(&out.content[out.content.len() - k..]) {
+                                upto = out.content.len() - k;
+                                break;
+                            }
+                        }
+                        if upto > sent {
+                            on(Delta::Text(&out.content[sent..upto]));
+                            sent = upto;
+                        }
+                    }
+                }
             }
             if let Some(tcs) = delta["tool_calls"].as_array() {
                 for tc in tcs {
@@ -160,14 +397,18 @@ impl Client {
                     slot.arguments.push_str(tc["function"]["arguments"].as_str().unwrap_or(""));
                     if fresh {
                         on(Delta::ToolStart(&slot.name));
-                    } else {
-                        on(Delta::ToolArgs(slot.arguments.len()));
+                    }
+                    if !slot.arguments.is_empty() {
+                        on(Delta::ToolArgs(&slot.name, &slot.arguments));
                     }
                 }
             }
             if let Some(f) = choice["finish_reason"].as_str() {
                 out.finish = f.into();
             }
+        }
+        if !text_tool && sent < out.content.len() {
+            on(Delta::Text(&out.content[sent..]));
         }
         out.tool_calls = calls
             .into_iter()
@@ -179,6 +420,13 @@ impl Client {
                 c
             })
             .collect();
+        if text_tool {
+            let (before, found) = text_tool_calls(&out.content);
+            if out.tool_calls.is_empty() {
+                out.tool_calls = found;
+            }
+            out.content = before;
+        }
         Ok(out)
     }
 
@@ -229,6 +477,29 @@ impl Client {
     }
 }
 
+/// The text before the first text-form tool call, and the calls themselves:
+/// `<tool_call>name<arg_key>k</arg_key><arg_value>v</arg_value>...</tool_call>`.
+pub fn text_tool_calls(content: &str) -> (String, Vec<ToolCall>) {
+    let Some(at) = content.find(TEXT_TOOL) else { return (content.to_string(), vec![]) };
+    let re = regex::Regex::new(r"(?s)<tool_call>\s*([A-Za-z0-9_.\-]+)\s*((?:<arg_key>.*?</arg_key>\s*<arg_value>.*?</arg_value>\s*)*)(?:</tool_call>|$)").unwrap();
+    let arg = regex::Regex::new(r"(?s)<arg_key>(.*?)</arg_key>\s*<arg_value>(.*?)</arg_value>").unwrap();
+    let calls = re
+        .captures_iter(&content[at..])
+        .enumerate()
+        .map(|(i, c)| {
+            let mut args = serde_json::Map::new();
+            for a in arg.captures_iter(&c[2]) {
+                let v = a[2].trim();
+                // numbers, booleans and JSON values stay what they are; anything else is a string
+                let parsed = serde_json::from_str::<Value>(v).ok().filter(|x| !x.is_string());
+                args.insert(a[1].trim().to_string(), parsed.unwrap_or_else(|| json!(v)));
+            }
+            ToolCall { id: format!("text_call_{i}"), name: c[1].to_string(), arguments: Value::Object(args).to_string() }
+        })
+        .collect();
+    (content[..at].trim_end().to_string(), calls)
+}
+
 pub fn explain(status: u16, body: &str, kind: &str, had_images: bool, model: &str) -> String {
     if had_images && status == 400 {
         return "That model can't take images (HTTP 400).".into();
@@ -269,8 +540,50 @@ pub fn key_for(kind: &str, base_url: &str) -> String {
     }
 }
 
+/// `Lumi-Nite.exe --bench-llm`: time to the first reasoning, the first word and the end, for each reasoning level,
+/// with the configured model and a short coding question. Prints timings only (never the key).
+pub fn bench(st: &Value) {
+    let base = from_settings(st);
+    let messages = vec![
+        json!({"role": "system", "content": "You are a helpful coding companion. Keep replies short."}),
+        json!({"role": "user", "content": "In two sentences: what does a Python function that returns 'hi ' + name do, and one thing you'd improve?"}),
+    ];
+    println!("model {} on {} ({})", base.model, base.base_url, base.kind);
+    for level in ["off", "low", "medium"] {
+        let mut c = base.clone();
+        c.reasoning = level.into();
+        let t0 = std::time::Instant::now();
+        let (mut first_think, mut first_word) = (None, None);
+        let cancel = AtomicBool::new(false);
+        let r = c.stream_max(&messages, None, &mut |d| match d {
+            Delta::Reasoning(_) => { first_think.get_or_insert(t0.elapsed()); }
+            Delta::Text(_) => { first_word.get_or_insert(t0.elapsed()); }
+            _ => {}
+        }, &cancel, 600);
+        let f = |d: Option<std::time::Duration>| d.map(|d| format!("{:.1}s", d.as_secs_f64())).unwrap_or("-".into());
+        match r {
+            Ok(o) => println!("reasoning {level:>6}: first thought {}, first word {}, done {:.1}s ({} reasoning chars, {} reply chars)",
+                f(first_think), f(first_word), t0.elapsed().as_secs_f64(), o.reasoning.len(), o.content.len()),
+            Err(e) => println!("reasoning {level:>6}: failed after {:.1}s: {}", t0.elapsed().as_secs_f64(), e.message),
+        }
+    }
+}
+
 pub fn from_settings(st: &Value) -> Client {
     let kind = s(st, &["provider", "kind"]);
     let base = s(st, &["provider", "base_url"]);
-    Client::new(kind, base, s(st, &["provider", "model"]), &key_for(kind, base))
+    let mut c = Client::new(kind, base, s(st, &["provider", "model"]), &key_for(kind, base));
+    let r = s(st, &["provider", "reasoning"]);
+    if matches!(r, "off" | "low" | "medium" | "high") {
+        c.reasoning = r.into();
+    }
+    if kind == "nim" {
+        c.fallbacks = match st["provider"]["fallback_models"].as_array() {
+            Some(list) => list.iter().filter_map(|m| m.as_str().map(|m| m.trim().to_string())).filter(|m| !m.is_empty()).collect(),
+            None => NIM_FALLBACKS.iter().map(|m| m.to_string()).collect(),
+        };
+        let secs = st["provider"]["first_token_s"].as_f64().unwrap_or(FIRST_TOKEN_S);
+        c.first_token_s = (secs > 0.0).then_some(secs);
+    }
+    c
 }

@@ -26,8 +26,6 @@ if (-not $SkipTests) {
     $env:LUMINITE_FAKE_KEYRING = "1"
     & $cargo test --quiet
     if ($LASTEXITCODE -ne 0) { throw "tests failed" }
-    node tests\room_pose_test.mjs
-    if ($LASTEXITCODE -ne 0) { throw "room pose test failed" }
 }
 
 Write-Host "==> Building (release)"

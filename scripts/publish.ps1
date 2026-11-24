@@ -12,6 +12,7 @@
 # ASCII only on purpose: Windows PowerShell 5.1 misreads UTF-8 punctuation.
 
 param([string]$Message = "", [switch]$Rebuild, [string]$Version = "", [switch]$NoWait)
+$already = $false
 
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
@@ -75,9 +76,14 @@ if ($Rebuild) {
   $ahead = [int]((Invoke-Git rev-list --count origin/main..HEAD) | Select-Object -First 1)
   $behind = [int]((Invoke-Git rev-list --count HEAD..origin/main) | Select-Object -First 1)
   if ($behind -gt 0) { Fail "GitHub has $behind commit(s) you don't have yet. Run: git pull --rebase   then publish again." }
-  if ($ahead -eq 0) { Fail "Nothing new to publish (use -Rebuild to build the same code again)." }
-  Write-Host "==> Pushing $ahead commit(s) to main"
-  Invoke-Git push -q origin main | Out-Null
+  if ($ahead -eq 0) {
+    # already pushed (by GitHub Desktop, VS Code, git push...): every push to main is built, so follow that build
+    Write-Host "==> Your latest commit is already on GitHub: $((Invoke-Git log -1 --format=%s) | Select-Object -First 1)"
+    $already = $true
+  } else {
+    Write-Host "==> Pushing $ahead commit(s) to main"
+    Invoke-Git push -q origin main | Out-Null
+  }
 }
 
 $sha = ((Invoke-Git rev-parse HEAD) | Select-Object -First 1).Trim()
@@ -87,9 +93,16 @@ Write-Host "==> Following the build at GitHub (Ctrl+C stops watching; the build 
 $run = $null
 for ($i = 0; $i -lt 40 -and -not $run; $i++) {
   try { $run = (Api "/actions/workflows/release.yml/runs?branch=main&per_page=10").workflow_runs | Where-Object { $_.head_sha -eq $sha } | Select-Object -First 1 } catch { }
+  if (-not $run -and $already -and $i -ge 2) { break }   # pushed a while ago and never built: say so instead of waiting
   if (-not $run) { Start-Sleep -Seconds 6 }
 }
+if (-not $run -and $already) { Fail "GitHub has no build of this commit. Run publish.bat -Rebuild to build it." }
 if (-not $run) { Fail "The build hasn't shown up at GitHub. Look at https://github.com/$repo/actions" }
+if ($already -and $run.status -eq "completed" -and $run.conclusion -eq "success") {
+  Write-Host ""
+  Write-Host "  Already published: release build-$($run.run_number). Nothing new to do." -ForegroundColor Green
+  exit 0
+}
 Write-Host "    build $($run.run_number): $($run.html_url)"
 $started = Get-Date
 $last = ""

@@ -117,6 +117,7 @@ pub fn resolve(ws: &str, rel: &str, for_write: bool) -> Result<PathBuf, PathErr>
 
 fn rel_of(ws: &str, p: &Path) -> String {
     let root = canonical_lexical(Path::new(ws));
+    let p = canonical_lexical(p);
     let r = p.strip_prefix(&root).map(|x| x.to_string_lossy().replace('\\', "/")).unwrap_or_else(|_| p.to_string_lossy().into_owned());
     if r.is_empty() { ".".into() } else { r }
 }
@@ -642,3 +643,4 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
+

@@ -2,7 +2,19 @@
 
 Written for a model that has never seen the original conversation. Keep it current after every milestone.
 
-## Latest: 2026-11-25, the built-in agent keeps going, checks its work, and waits less
+## Latest: 2026-11-26, the avatar's hands stay out of the hips
+
+The user reported the hands clipping through the outfit into the hips when the arms hang at the sides (the Mixamo
+clips assume other proportions than a VRM's narrow shoulders). `avatar_anim.js` now measures the model's outline
+from the knees to the waist once (its own skinned meshes, arms/head/hair left out, so skirts and holsters count) and
+each frame swings an arm out at the shoulder, about the body's forward axis, just far enough for the lower forearm,
+wrist and fingertips to clear it (at most 20 degrees, eased in and out). Hands in front of or behind the body are
+left alone. Verified in the browser pane on copies of Neri and Reina with the user's clips: Neri's hands went from
+buried in the shorts/holster to beside them (about 5-9 degrees); Reina's from inside the coat hem to beside it
+(1-7 degrees). An earlier try that also tested the elbow over the whole torso swung Reina's arm out to the cap
+(her idle sways the chest over the hips), hence waist-down only. Not checked: wave/shrug/thinking one-shots by eye.
+
+## Earlier: 2026-11-25, the built-in agent keeps going, checks its work, and waits less
 
 The user reported the built-in engine stopping after one of its first messages about a task. Their conversations
 showed why: replies like "Let me read both files." with no tool call (the loop ended on any reply without one, and

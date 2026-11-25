@@ -12,6 +12,8 @@
 //   on top      breathing, blinking, the head and eyes following the camera, the mouth following the voice, a small
 //               nod on stressed syllables while talking, a smile when a reply is done
 //   no clips    the arms rest at the sides and the procedural touches still run
+//   last        the arms are swung out at the shoulder just enough to keep the forearms and hands out of the hips
+//               and the outfit (the clips were made for a rig with other proportions), measured from the model
 //
 // Settings -> Avatar: energy (how much the procedural touches move), gestures (wave and shrug), idle habits.
 
@@ -179,6 +181,124 @@ export function createAvatarAnimator({ THREE, vrm, camera, api }) {
     }
   }
 
+  // ---- arms clear the body. The clips were made for Mixamo's rig, so on a VRM with narrower shoulders (or wider
+  // hips, or a skirt) an arm hanging at the side puts the hand inside the outfit. Once, from the model's own meshes,
+  // the outline of the hips and legs is read as slices by height (hips space, from the waist down): how far out it
+  // reaches on each side and how deep it is. Each frame, the lower forearm, wrist and fingertips are tested against
+  // it; an arm whose points sit inside is swung out at the shoulder, about the body's forward axis, just far enough
+  // (20 degrees at most). The clip's motion is kept as it is, only moved out; a hand in front of or behind the body
+  // (thinking, clasped) is left alone. Above the waist the clips sway the chest over the hips, so a hips-space
+  // outline would be wrong there, and an elbow against a jacket isn't what shows.
+  const CLEAR = { step: 0.01, max: 0.35, rise: 18, fall: 6 };
+  const sizeK = THREE.MathUtils.clamp(hipsHeight / 0.9, 0.5, 1.6);
+  const outline = measureOutline();
+  const armFix = { left: 0, right: 0 };
+  function measureOutline() {
+    const hips = bone("hips");
+    if (!hips) return null;
+    vrm.scene.updateMatrixWorld(true);
+    const toHips = hips.matrixWorld.clone().invert();
+    // vertices driven by the arms, the neck/head (hair too) are not the body the hands rest against
+    const roots = new Set(["leftShoulder", "leftUpperArm", "rightShoulder", "rightUpperArm", "neck", "head"]
+      .map((n) => hum.getRawBoneNode(n)).filter(Boolean));
+    // from the knees to the waist (the spine joint, or a little above the hips)
+    const spine = bone("spine");
+    const waist = spine ? spine.getWorldPosition(new THREE.Vector3()).applyMatrix4(toHips).y : hipsHeight * 0.12;
+    const y0 = -hipsHeight * 0.8, n = Math.max(1, Math.ceil((Math.max(waist, 0.02) - y0) / CLEAR.step));
+    // per slice and side: reach out from the centre line, front and back
+    const S = { l: { w: new Float32Array(n), z0: new Float32Array(n).fill(Infinity), z1: new Float32Array(n).fill(-Infinity) },
+                r: { w: new Float32Array(n), z0: new Float32Array(n).fill(Infinity), z1: new Float32Array(n).fill(-Infinity) } };
+    const v = new THREE.Vector3();
+    let count = 0;
+    vrm.scene.traverse((o) => {
+      if (!o.isSkinnedMesh || !o.skeleton || !o.geometry?.attributes?.skinIndex) return;
+      const excluded = o.skeleton.bones.map((b) => { for (let p = b; p; p = p.parent) if (roots.has(p)) return true; return false; });
+      const { position, skinIndex, skinWeight } = o.geometry.attributes;
+      const stride = Math.max(1, Math.floor(position.count / 40000));
+      for (let i = 0; i < position.count; i += stride) {
+        let off = 0;
+        for (let c = 0; c < 4; c++) if (excluded[skinIndex.getComponent(i, c)]) off += skinWeight.getComponent(i, c);
+        if (off > 0.25) continue;
+        o.getVertexPosition(i, v);
+        v.applyMatrix4(o.matrixWorld).applyMatrix4(toHips);
+        const k = Math.round((v.y - y0) / CLEAR.step);
+        if (k < 0 || k >= n) continue;
+        const s = v.x >= 0 ? S.l : S.r;
+        const w = Math.abs(v.x);
+        if (w > s.w[k]) s.w[k] = w;
+        if (v.z < s.z0[k]) s.z0[k] = v.z;
+        if (v.z > s.z1[k]) s.z1[k] = v.z;
+        count++;
+      }
+    });
+    if (count < 200) return null;
+    // a hand is a few centimetres tall, and the sampling leaves gaps: each slice takes the widest of its neighbours
+    for (const s of [S.l, S.r]) {
+      const w = s.w.slice(), z0 = s.z0.slice(), z1 = s.z1.slice();
+      for (let k = 0; k < n; k++) {
+        for (let j = Math.max(0, k - 2); j <= Math.min(n - 1, k + 2); j++) {
+          if (w[j] > s.w[k]) s.w[k] = w[j];
+          if (z0[j] < s.z0[k]) s.z0[k] = z0[j];
+          if (z1[j] > s.z1[k]) s.z1[k] = z1[j];
+        }
+      }
+    }
+    // which side of hips space each arm hangs on (VRM 0 models are turned round)
+    const side = {};
+    for (const a of ["left", "right"]) {
+      const u = bone(`${a}UpperArm`);
+      side[a] = u ? Math.sign(u.getWorldPosition(v).applyMatrix4(toHips).x) || (a === "left" ? 1 : -1) : 0;
+    }
+    return { hips, y0, n, S, side };
+  }
+  const armPts = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+  const armR = [0, 0.033, 0.028, 0.02].map((r) => r * sizeK);   // elbow (not tested), mid forearm, wrist, fingers
+  const shoulderP = new THREE.Vector3(), hipsInv = new THREE.Matrix4(), hipsQ = new THREE.Quaternion();
+  const parentQ = new THREE.Quaternion(), axisW = new THREE.Vector3(), fixQ = new THREE.Quaternion();
+  function clearArms(dt) {
+    if (!outline) return;
+    const { hips, y0, n, S, side } = outline;
+    hips.updateWorldMatrix(true, true);
+    hipsInv.copy(hips.matrixWorld).invert();
+    hips.getWorldQuaternion(hipsQ);
+    for (const a of ["left", "right"]) {
+      const s = side[a], up = bone(`${a}UpperArm`), lo = bone(`${a}LowerArm`), hand = bone(`${a}Hand`);
+      if (!s || !up || !lo || !hand) continue;
+      const sl = s > 0 ? S.l : S.r;
+      up.getWorldPosition(shoulderP).applyMatrix4(hipsInv);
+      lo.getWorldPosition(armPts[0]);
+      hand.getWorldPosition(armPts[2]);
+      armPts[1].lerpVectors(armPts[0], armPts[2], 0.5);
+      // the fingertips: past the knuckles by about as far again, or a hand's length on along the forearm
+      const knuckle = bone(`${a}MiddleProximal`);
+      if (knuckle) knuckle.getWorldPosition(armPts[3]).sub(armPts[2]).multiplyScalar(1.9).add(armPts[2]);
+      else armPts[3].subVectors(armPts[2], armPts[0]).setLength(0.16 * sizeK).add(armPts[2]);
+      let need = 0;
+      for (let i = 1; i < armPts.length; i++) {
+        const p = armPts[i].applyMatrix4(hipsInv), r = armR[i];
+        const dy = shoulderP.y - p.y;
+        if (s * p.x <= 0 || dy < 0.05) continue;           // crossed the middle, or not hanging below the shoulder
+        const k = Math.round((p.y - y0) / CLEAR.step);
+        if (k < 0 || k >= n || !sl.w[k]) continue;
+        if (p.z < sl.z0[k] - r || p.z > sl.z1[k] + r) continue;   // in front of or behind the body
+        const req = sl.w[k] + r;
+        if (s * p.x >= req) continue;
+        // swinging the arm out by t turns this point about the shoulder: solve for the t that puts it at req
+        const dx = s * (p.x - shoulderP.x), len = Math.hypot(dx, dy);
+        const t = Math.asin(THREE.MathUtils.clamp((req - s * shoulderP.x) / len, -1, 1)) - Math.atan2(dx, dy);
+        if (t > need) need = t;
+      }
+      need = Math.min(need, CLEAR.max);
+      armFix[a] += (need - armFix[a]) * (1 - Math.exp(-dt * (need > armFix[a] ? CLEAR.rise : CLEAR.fall)));
+      if (armFix[a] < 1e-4) continue;
+      // the turn is about the body's forward axis, in world space, brought into the upper arm's parent space
+      axisW.set(0, 0, 1).applyQuaternion(hipsQ);
+      fixQ.setFromAxisAngle(axisW, s * armFix[a]);
+      up.parent.getWorldQuaternion(parentQ);
+      up.quaternion.premultiply(fixQ.premultiply(parentQ.clone().invert()).multiply(parentQ));
+    }
+  }
+
   // ---- fingers: the clips don't animate finger bones, so a hand raised to the chin keeps its splayed T-pose
   // fingers. While the thinking pose is on, the fingers curl gently into it (VRM1 names, legacy numbered names
   // as the fallback); they relax back to their rest as the pose leaves.
@@ -203,7 +323,7 @@ export function createAvatarAnimator({ THREE, vrm, camera, api }) {
 
   // ---- the procedural layer, added on top of whatever the clips set this frame. What it added is taken off again
   // before the next mixer update, so bones the clip doesn't animate don't drift.
-  const touched = ["spine", "chest", "upperChest", "neck", "head"].map((n) => [n, bone(n)]).filter(([, b]) => b);
+  const touched = ["spine", "chest", "upperChest", "neck", "head", "leftUpperArm", "rightUpperArm"].map((n) => [n, bone(n)]).filter(([, b]) => b);
   const saved = new Map(touched.map(([n, b]) => [n, b.quaternion.clone()]));
   const tmpQ = new THREE.Quaternion(), tmpE = new THREE.Euler(), camLocal = new THREE.Vector3(), headPos = new THREE.Vector3();
   const add = (b, x, y, z) => { tmpE.set(x, y, z, "YXZ"); tmpQ.setFromEuler(tmpE); b.quaternion.multiply(tmpQ); };
@@ -266,6 +386,8 @@ export function createAvatarAnimator({ THREE, vrm, camera, api }) {
     const w = oneShot ? 0.4 : 1;    // a clip that moves the head itself gets less on top
     if (neck) add(neck, look.pitch * 0.4 * w + nod * 0.03, look.yaw * 0.4 * w, tilt * 0.5);
     if (head) add(head, look.pitch * 0.6 * w + nod * 0.05, look.yaw * 0.6 * w, tilt * 0.5);
+    // last of the bones: arms out of the hips and the outfit
+    clearArms(dt);
 
     // blinking: every 2-6 s, now and then twice
     if (has("blink")) {
@@ -330,6 +452,8 @@ export function createAvatarAnimator({ THREE, vrm, camera, api }) {
     ready: clipsReady,
     get busy() { return !!oneShot || Math.abs(nodV) > 0.01 || blinkT >= 0; },
     get hasClips() { return !!base; },
+    // how far each arm is swung out to clear the body this frame (radians), for checking
+    get armClearance() { return { left: armFix.left, right: armFix.right, measured: !!outline }; },
     update,
     setState(s) {
       state = s;

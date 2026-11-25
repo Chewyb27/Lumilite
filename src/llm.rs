@@ -11,7 +11,9 @@ use crate::settings::s;
 use crate::{keystore, local_models, settings};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone)]
 pub struct LlmError {
@@ -56,10 +58,15 @@ pub struct StreamOut {
     pub model: String,
 }
 
-/// One try with one model: it answered, it was too slow to start, or it failed.
-pub enum Attempt {
-    Slow(f64),
-    Failed(LlmError),
+/// One request in a race between the chosen model and its backups.
+struct Racer {
+    model: String,
+    t0: Instant,
+    /// Tells the request's thread to stop reading (it lost the race, or Stop was pressed).
+    stop: Arc<AtomicBool>,
+    alive: bool,
+    effort_retried: bool,
+    max_retried: bool,
 }
 
 enum Msg {
@@ -106,8 +113,15 @@ pub enum Delta<'a> {
 const TRIVIAL_CHARS: usize = 24;
 /// Some providers reject reasoning_effort (HTTP 400): once one does, it isn't sent to that address again.
 static NO_EFFORT: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-/// GLM on NIM sometimes writes a tool call as text in its own template format instead of a real tool call.
-const TEXT_TOOL: &str = "<tool_call>";
+/// Some models on some providers write a tool call as text in their own template format instead of a real tool call
+/// (GLM and Qwen: <tool_call>, Nemotron: <TOOLCALL>, Mistral: [TOOL_CALLS]). Text from the first of these on is held
+/// back from the chat and parsed into tool calls when the reply ends.
+const TEXT_TOOL_MARKERS: &[&str] = &["<tool_call>", "<TOOLCALL>", "[TOOL_CALLS]"];
+/// Output room for one reply: reasoning and a whole file written in a tool call both come out of it.
+pub const MAX_TOKENS: u32 = 8192;
+/// Providers that refused MAX_TOKENS for a model (HTTP 400): that model is asked with this instead.
+const SMALL_MAX_TOKENS: u32 = 4096;
+static SMALL_MAX: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 #[cfg(test)]
 mod tests {
@@ -120,6 +134,27 @@ mod tests {
         let a: serde_json::Value = serde_json::from_str(&calls[0].arguments).unwrap();
         assert_eq!(a["path"], "src/a.rs");
         assert_eq!(a["start_line"], 3);
+    }
+
+    #[test]
+    fn other_text_tool_formats_parse() {
+        // Qwen / Hermes
+        let (before, calls) = super::text_tool_calls("On it.\n<tool_call>\n{\"name\": \"read_file\", \"arguments\": {\"path\": \"a.js\"}}\n</tool_call>");
+        assert_eq!(before, "On it.");
+        assert_eq!(calls[0].name, "read_file");
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&calls[0].arguments).unwrap()["path"], "a.js");
+        // Nemotron, two calls
+        let (_, calls) = super::text_tool_calls("<TOOLCALL>[{\"name\": \"read_file\", \"arguments\": {\"path\": \"a.js\"}}, {\"name\": \"git_status\", \"arguments\": {}}]</TOOLCALL>");
+        assert_eq!(calls.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["read_file", "git_status"]);
+        assert_ne!(calls[0].id, calls[1].id);
+        // Mistral, both shapes
+        let (_, calls) = super::text_tool_calls("[TOOL_CALLS][{\"name\": \"search\", \"arguments\": {\"pattern\": \"x\"}}]");
+        assert_eq!(calls[0].name, "search");
+        let (_, calls) = super::text_tool_calls("[TOOL_CALLS]list_dir[ARGS]{\"path\": \"src\"}");
+        assert_eq!(calls[0].name, "list_dir");
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&calls[0].arguments).unwrap()["path"], "src");
+        // no marker: nothing
+        assert!(super::text_tool_calls("plain words").1.is_empty());
     }
 }
 
@@ -207,44 +242,150 @@ impl Client {
 
     /// Stream one completion; `on` hears text and tool-call progress as it lands.
     pub fn stream(&self, messages: &[Value], tools: Option<&[Value]>, on: &mut dyn FnMut(Delta), cancel: &AtomicBool) -> Result<StreamOut, LlmError> {
-        self.stream_max(messages, tools, on, cancel, 4096)
+        self.stream_max(messages, tools, on, cancel, MAX_TOKENS)
     }
 
     /// Stream a reply. On NVIDIA NIM, when the model hasn't started (not a thought, a word or a tool call) by the
-    /// first-word deadline, or is rate-limited, the next backup model is asked instead and the slow one is passed over
-    /// for a while (Lumi's fallback chain: GLM 5.3 Flash starts in ~2 s early in the evening and 8-31 s later on,
-    /// which is NIM's queue, while Nemotron Ultra starts in 1-2 s at the same moment).
+    /// first-word deadline, the next backup model is asked *as well* and whichever starts first answers; the other
+    /// request is dropped. The slow one keeps its place in the provider's queue meanwhile, so a race never costs more
+    /// than waiting would have (Lumi's fallback chain abandoned the slow request instead). A model that is busy
+    /// (429) or failing hands over at once. Slow or busy models are passed over for a while.
     pub fn stream_max(&self, messages: &[Value], tools: Option<&[Value]>, on: &mut dyn FnMut(Delta), cancel: &AtomicBool, max_tokens: u32) -> Result<StreamOut, LlmError> {
         if self.model.is_empty() {
             return Err(LlmError::new("No model is set -- pick one in Settings -> Brain."));
         }
         let chain = self.model_chain(tools.is_some_and(|t| !t.is_empty()) || has_images(messages));
-        let mut why = String::new();
-        for (i, model) in chain.iter().enumerate() {
-            let last = i + 1 == chain.len();
+        let images = has_images(messages);
+        let (tx, rx) = std::sync::mpsc::channel::<(usize, Msg)>();
+        let mut racers: Vec<Racer> = vec![];
+        let start = |i: usize, racers: &mut Vec<Racer>, effort: bool, max: u32| {
             let mut c = self.clone();
-            c.model = model.clone();
-            if i > 0 {
-                on(Delta::Switched(model, &why));
+            c.model = chain[i].clone();
+            let max = if SMALL_MAX.lock().unwrap().contains(&c.model) { max.min(SMALL_MAX_TOKENS) } else { max };
+            let stop = Arc::new(AtomicBool::new(false));
+            c.spawn_request(c.body_with(messages, tools, true, max, 0.6, effort), images, i, tx.clone(), stop.clone());
+            let r = Racer { model: chain[i].clone(), t0: Instant::now(), stop, alive: true, effort_retried: !effort, max_retried: max <= SMALL_MAX_TOKENS };
+            if i < racers.len() {
+                racers[i].stop.store(true, Ordering::Relaxed);
+                racers[i] = r;
+            } else {
+                racers.push(r);
             }
-            match c.stream_once(messages, tools, on, cancel, max_tokens, if last { None } else { self.first_token_s }) {
-                Ok(mut o) => {
-                    o.model = model.clone();
-                    return Ok(o);
+        };
+        start(0, &mut racers, true, max_tokens);
+        let mut next = 1usize;
+        let mut last_start = Instant::now();
+        let mut winner: Option<usize> = None;
+        let mut out = StreamOut::default();
+        let mut p = Parse::default();
+        let drop_others = |racers: &mut [Racer], keep: usize| {
+            for (j, r) in racers.iter_mut().enumerate() {
+                if j != keep {
+                    r.stop.store(true, Ordering::Relaxed);
+                    r.alive = false;
                 }
-                Err(Attempt::Slow(secs)) if !last => {
-                    cool_down(model);
-                    why = format!("{} hadn't started after {secs:.0} s", short_name(model));
+            }
+        };
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                for r in &racers {
+                    r.stop.store(true, Ordering::Relaxed);
                 }
-                Err(Attempt::Failed(e)) if !last && matches!(e.status, Some(429 | 404 | 500 | 502 | 503 | 504)) => {
-                    cool_down(model);
-                    why = format!("{} {}", short_name(model), if e.status == Some(429) { "is busy (429)" } else { "didn't answer" });
+                out.finish = "cancelled".into();
+                break;
+            }
+            let (i, msg) = match rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(m) => m,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    // nobody has started by the deadline: ask the next model too
+                    if let (None, Some(limit)) = (winner, self.first_token_s) {
+                        if next < chain.len() && last_start.elapsed().as_secs_f64() > limit {
+                            let slow = racers.iter().rev().find(|r| r.alive).map(|r| r.model.clone()).unwrap_or_default();
+                            cool_down(&slow);
+                            let why = format!("{} hadn't started after {limit:.0} s", short_name(&slow));
+                            on(Delta::Switched(&chain[next], &why));
+                            start(next, &mut racers, true, max_tokens);
+                            next += 1;
+                            last_start = Instant::now();
+                        }
+                    }
+                    continue;
                 }
-                Err(Attempt::Slow(_)) => return Err(LlmError::new("The model didn't start answering in time.")),
-                Err(Attempt::Failed(e)) => return Err(e),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            };
+            if winner.is_some_and(|w| w != i) || !racers[i].alive {
+                continue; // a request that lost the race (its thread is stopping)
+            }
+            match msg {
+                Msg::Line(line) => {
+                    let Some(data) = line.strip_prefix("data:").map(str::trim) else { continue };
+                    if data == "[DONE]" {
+                        if winner.is_none() {
+                            winner = Some(i); // finished without a word: that is its answer
+                            drop_others(&mut racers, i);
+                        }
+                        break;
+                    }
+                    let Ok(chunk) = serde_json::from_str::<Value>(data) else { continue };
+                    if winner.is_none() {
+                        if !carries_output(&chunk) {
+                            continue;
+                        }
+                        let racing = racers.iter().filter(|r| r.alive).count() > 1;
+                        winner = Some(i);
+                        drop_others(&mut racers, i);
+                        crate::sys::log(&format!("llm: {} started after {:.1}s", racers[i].model, racers[i].t0.elapsed().as_secs_f64()));
+                        if racing {
+                            on(Delta::Switched(&racers[i].model, "it started first"));
+                        }
+                    }
+                    p.feed(&chunk, &mut out, on);
+                }
+                Msg::Eof => {
+                    if winner.is_none() {
+                        winner = Some(i);
+                        drop_others(&mut racers, i);
+                    }
+                    break;
+                }
+                Msg::Fail(e, raw) => {
+                    let low = raw.to_lowercase();
+                    let (effort_retried, max_retried, model) = (racers[i].effort_retried, racers[i].max_retried, racers[i].model.clone());
+                    // a provider that doesn't take reasoning_effort: drop it for good and ask again
+                    if winner.is_none() && e.status == Some(400) && !effort_retried && low.contains("reasoning") && self.effort_for(messages).is_some() {
+                        NO_EFFORT.lock().unwrap().push(self.base_url.clone());
+                        start(i, &mut racers, false, max_tokens);
+                        continue;
+                    }
+                    // a model that won't give this much room for the reply: ask with less, and remember
+                    if winner.is_none() && e.status == Some(400) && !max_retried && (low.contains("max_tokens") || low.contains("max_completion_tokens") || low.contains("maximum")) {
+                        SMALL_MAX.lock().unwrap().push(model.clone());
+                        start(i, &mut racers, !effort_retried, SMALL_MAX_TOKENS);
+                        continue;
+                    }
+                    if winner == Some(i) {
+                        return Err(e); // it broke off mid-reply
+                    }
+                    racers[i].alive = false;
+                    if matches!(e.status, Some(429 | 404 | 500 | 502 | 503 | 504)) && next < chain.len() {
+                        cool_down(&model);
+                        let why = format!("{} {}", short_name(&model), if e.status == Some(429) { "is busy (429)" } else { "didn't answer" });
+                        on(Delta::Switched(&chain[next], &why));
+                        start(next, &mut racers, true, max_tokens);
+                        next += 1;
+                        last_start = Instant::now();
+                        continue;
+                    }
+                    if racers.iter().any(|r| r.alive) {
+                        continue; // another model is still in the race
+                    }
+                    return Err(e);
+                }
             }
         }
-        Err(LlmError::new("No model is set -- pick one in Settings -> Brain."))
+        out.model = racers.get(winner.unwrap_or(0)).map(|r| r.model.clone()).unwrap_or_default();
+        p.finish(&mut out, on);
+        Ok(out)
     }
 
     /// The model, then its backups (NIM only), with any that were just slow or busy moved to the back.
@@ -265,170 +406,42 @@ impl Client {
     }
 
     /// The request, on a helper thread so the wait for the first word can end on time even while the provider sits
-    /// on the request; lines come back over a channel.
-    fn spawn_request(&self, body: Value, images: bool) -> std::sync::mpsc::Receiver<Msg> {
-        let (tx, rx) = std::sync::mpsc::channel();
+    /// on the request; lines come back over the shared channel, tagged with this request's place in the race.
+    fn spawn_request(&self, body: Value, images: bool, idx: usize, tx: std::sync::mpsc::Sender<(usize, Msg)>, stop: Arc<AtomicBool>) {
         let c = self.clone();
         std::thread::spawn(move || {
             let mut r = match c.post(&body) {
                 Ok(r) => r,
                 Err(e) => {
-                    let _ = tx.send(Msg::Fail(e, String::new()));
+                    let _ = tx.send((idx, Msg::Fail(e, String::new())));
                     return;
                 }
             };
             let st = net::status(&r);
             if st >= 400 {
                 let text = net::text(&mut r);
-                let _ = tx.send(Msg::Fail(LlmError { message: explain(st, &text, &c.kind, images, &c.model), status: Some(st) }, text));
+                let _ = tx.send((idx, Msg::Fail(LlmError { message: explain(st, &text, &c.kind, images, &c.model), status: Some(st) }, text)));
                 return;
             }
             for line in net::lines(r) {
+                if stop.load(Ordering::Relaxed) {
+                    return; // lost the race, or Stop: dropping the response closes the request
+                }
                 match line {
                     Ok(l) => {
-                        if tx.send(Msg::Line(l)).is_err() {
-                            return; // nobody is listening any more (a backup model took over, or Stop)
+                        if tx.send((idx, Msg::Line(l))).is_err() {
+                            return; // nobody is listening any more
                         }
                     }
                     Err(e) => {
                         let ne = if e.kind() == std::io::ErrorKind::TimedOut { NetError::Timeout } else { NetError::Other(e.to_string()) };
-                        let _ = tx.send(Msg::Fail(c.unreachable(&ne), String::new()));
+                        let _ = tx.send((idx, Msg::Fail(c.unreachable(&ne), String::new())));
                         return;
                     }
                 }
             }
-            let _ = tx.send(Msg::Eof);
+            let _ = tx.send((idx, Msg::Eof));
         });
-        rx
-    }
-
-    fn stream_once(&self, messages: &[Value], tools: Option<&[Value]>, on: &mut dyn FnMut(Delta), cancel: &AtomicBool, max_tokens: u32, first_token_s: Option<f64>) -> Result<StreamOut, Attempt> {
-        let images = has_images(messages);
-        let mut rx = self.spawn_request(self.body(messages, tools, true, max_tokens, 0.6), images);
-        let t0 = std::time::Instant::now();
-        let mut started = false;
-        let mut retried_effort = false;
-        let mut out = StreamOut::default();
-        let mut calls: BTreeMap<u64, ToolCall> = BTreeMap::new();
-        // text is passed on as it comes, except a tail that could be the start of a text-form tool call
-        let mut sent = 0usize;
-        let mut text_tool = false;
-        loop {
-            if cancel.load(Ordering::Relaxed) {
-                out.finish = "cancelled".into();
-                break;
-            }
-            let line = match rx.recv_timeout(std::time::Duration::from_millis(200)) {
-                Ok(Msg::Line(l)) => l,
-                Ok(Msg::Eof) => break,
-                Ok(Msg::Fail(e, raw)) => {
-                    // a provider that doesn't take reasoning_effort: drop it for good and ask again
-                    if e.status == Some(400) && !retried_effort && !started && raw.to_lowercase().contains("reasoning") && self.effort_for(messages).is_some() {
-                        retried_effort = true;
-                        NO_EFFORT.lock().unwrap().push(self.base_url.clone());
-                        rx = self.spawn_request(self.body_with(messages, tools, true, max_tokens, 0.6, false), images);
-                        continue;
-                    }
-                    return Err(Attempt::Failed(e));
-                }
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                    if let Some(limit) = first_token_s.filter(|_| !started) {
-                        if t0.elapsed().as_secs_f64() > limit {
-                            return Err(Attempt::Slow(limit));
-                        }
-                    }
-                    continue;
-                }
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-            };
-            let Some(data) = line.strip_prefix("data:") else { continue };
-            let data = data.trim();
-            if data == "[DONE]" {
-                break;
-            }
-            let Ok(chunk) = serde_json::from_str::<Value>(data) else { continue };
-            if chunk.get("usage").is_some_and(|u| u.is_object()) {
-                out.usage = Some(chunk["usage"].clone());
-            }
-            let choice = &chunk["choices"][0];
-            let delta = &choice["delta"];
-            if !started && (delta["content"].as_str().is_some_and(|t| !t.is_empty()) || delta["tool_calls"].as_array().is_some_and(|a| !a.is_empty())
-                || delta["reasoning_content"].as_str().or(delta["reasoning"].as_str()).is_some_and(|t| !t.is_empty())) {
-                started = true;
-                crate::sys::log(&format!("llm: {} started after {:.1}s", self.model, t0.elapsed().as_secs_f64()));
-            }
-            if let Some(t) = delta["reasoning_content"].as_str().or(delta["reasoning"].as_str()).filter(|t| !t.is_empty()) {
-                out.reasoning.push_str(t);
-                on(Delta::Reasoning(t));
-            }
-            if let Some(t) = delta["content"].as_str().filter(|t| !t.is_empty()) {
-                out.content.push_str(t);
-                if !text_tool {
-                    if let Some(at) = out.content[sent..].find(TEXT_TOOL) {
-                        text_tool = true;
-                        let upto = sent + at;
-                        if upto > sent {
-                            on(Delta::Text(&out.content[sent..upto]));
-                        }
-                        sent = upto;
-                    } else {
-                        let mut upto = out.content.len();
-                        for k in (1..TEXT_TOOL.len()).rev() {
-                            if out.content.len() >= sent + k && out.content.is_char_boundary(out.content.len() - k) && TEXT_TOOL.starts_with(&out.content[out.content.len() - k..]) {
-                                upto = out.content.len() - k;
-                                break;
-                            }
-                        }
-                        if upto > sent {
-                            on(Delta::Text(&out.content[sent..upto]));
-                            sent = upto;
-                        }
-                    }
-                }
-            }
-            if let Some(tcs) = delta["tool_calls"].as_array() {
-                for tc in tcs {
-                    let idx = tc["index"].as_u64().unwrap_or(0);
-                    let fresh = !calls.contains_key(&idx);
-                    let slot = calls.entry(idx).or_default();
-                    if let Some(id) = tc["id"].as_str().filter(|i| !i.is_empty()) {
-                        slot.id = id.into();
-                    }
-                    slot.name.push_str(tc["function"]["name"].as_str().unwrap_or(""));
-                    slot.arguments.push_str(tc["function"]["arguments"].as_str().unwrap_or(""));
-                    if fresh {
-                        on(Delta::ToolStart(&slot.name));
-                    }
-                    if !slot.arguments.is_empty() {
-                        on(Delta::ToolArgs(&slot.name, &slot.arguments));
-                    }
-                }
-            }
-            if let Some(f) = choice["finish_reason"].as_str() {
-                out.finish = f.into();
-            }
-        }
-        if !text_tool && sent < out.content.len() {
-            on(Delta::Text(&out.content[sent..]));
-        }
-        out.tool_calls = calls
-            .into_iter()
-            .filter(|(_, c)| !c.name.is_empty())
-            .map(|(i, mut c)| {
-                if c.id.is_empty() {
-                    c.id = format!("call_{i}");
-                }
-                c
-            })
-            .collect();
-        if text_tool {
-            let (before, found) = text_tool_calls(&out.content);
-            if out.tool_calls.is_empty() {
-                out.tool_calls = found;
-            }
-            out.content = before;
-        }
-        Ok(out)
     }
 
     /// One non-streamed answer to one user message; content is a string or a list of text / image_url parts.
@@ -478,14 +491,196 @@ impl Client {
     }
 }
 
-/// The text before the first text-form tool call, and the calls themselves:
-/// `<tool_call>name<arg_key>k</arg_key><arg_value>v</arg_value>...</tool_call>`.
+/// Does this streamed chunk carry any of the reply (a word, a thought or a tool call), not just bookkeeping?
+fn carries_output(chunk: &Value) -> bool {
+    let d = &chunk["choices"][0]["delta"];
+    d["content"].as_str().is_some_and(|t| !t.is_empty())
+        || d["tool_calls"].as_array().is_some_and(|a| !a.is_empty())
+        || d["reasoning_content"].as_str().or(d["reasoning"].as_str()).is_some_and(|t| !t.is_empty())
+}
+
+/// Turns the chunks of one streamed reply into a StreamOut, passing text and tool-call progress on as it lands.
+#[derive(Default)]
+struct Parse {
+    calls: BTreeMap<u64, ToolCall>,
+    /// How much of the content has been passed on (a tail that could be the start of a text-form tool call waits).
+    sent: usize,
+    text_tool: bool,
+}
+
+impl Parse {
+    fn feed(&mut self, chunk: &Value, out: &mut StreamOut, on: &mut dyn FnMut(Delta)) {
+        if chunk.get("usage").is_some_and(|u| u.is_object()) {
+            out.usage = Some(chunk["usage"].clone());
+        }
+        let choice = &chunk["choices"][0];
+        let delta = &choice["delta"];
+        if let Some(t) = delta["reasoning_content"].as_str().or(delta["reasoning"].as_str()).filter(|t| !t.is_empty()) {
+            out.reasoning.push_str(t);
+            on(Delta::Reasoning(t));
+        }
+        if let Some(t) = delta["content"].as_str().filter(|t| !t.is_empty()) {
+            out.content.push_str(t);
+            if !self.text_tool {
+                let sent = self.sent;
+                if let Some(at) = first_marker(&out.content[sent..]) {
+                    self.text_tool = true;
+                    if at > 0 {
+                        on(Delta::Text(&out.content[sent..sent + at]));
+                    }
+                    self.sent = sent + at;
+                } else {
+                    // hold back a tail that could be the start of a marker
+                    let mut upto = out.content.len();
+                    for m in TEXT_TOOL_MARKERS {
+                        for k in (1..m.len()).rev() {
+                            let cut = out.content.len().saturating_sub(k);
+                            if cut >= sent && cut < upto && out.content.is_char_boundary(cut) && m.starts_with(&out.content[cut..]) {
+                                upto = cut;
+                                break;
+                            }
+                        }
+                    }
+                    if upto > sent {
+                        on(Delta::Text(&out.content[sent..upto]));
+                        self.sent = upto;
+                    }
+                }
+            }
+        }
+        if let Some(tcs) = delta["tool_calls"].as_array() {
+            for tc in tcs {
+                let idx = tc["index"].as_u64().unwrap_or(0);
+                let fresh = !self.calls.contains_key(&idx);
+                let slot = self.calls.entry(idx).or_default();
+                if let Some(id) = tc["id"].as_str().filter(|i| !i.is_empty()) {
+                    slot.id = id.into();
+                }
+                slot.name.push_str(tc["function"]["name"].as_str().unwrap_or(""));
+                // most providers stream the arguments as text; a few send the finished object
+                match &tc["function"]["arguments"] {
+                    Value::String(a) => slot.arguments.push_str(a),
+                    a @ Value::Object(_) => slot.arguments = a.to_string(),
+                    _ => {}
+                }
+                if fresh {
+                    on(Delta::ToolStart(&slot.name));
+                }
+                if !slot.arguments.is_empty() {
+                    on(Delta::ToolArgs(&slot.name, &slot.arguments));
+                }
+            }
+        }
+        if let Some(f) = choice["finish_reason"].as_str() {
+            out.finish = f.into();
+        }
+    }
+
+    /// The reply has ended: pass on held-back text, and pick up tool calls written as text (in the reply, or -- when
+    /// the reply is empty -- at the end of the model's reasoning, where some models put them by mistake).
+    fn finish(&mut self, out: &mut StreamOut, on: &mut dyn FnMut(Delta)) {
+        if !self.text_tool && self.sent < out.content.len() {
+            on(Delta::Text(&out.content[self.sent..]));
+        }
+        out.tool_calls = std::mem::take(&mut self.calls)
+            .into_iter()
+            .filter(|(_, c)| !c.name.is_empty())
+            .map(|(i, mut c)| {
+                if c.id.is_empty() {
+                    c.id = format!("call_{i}");
+                }
+                c
+            })
+            .collect();
+        if self.text_tool {
+            let (before, found) = text_tool_calls(&out.content);
+            if out.tool_calls.is_empty() {
+                out.tool_calls = found;
+            }
+            out.content = before;
+        }
+        if out.tool_calls.is_empty() && out.content.trim().is_empty() {
+            if let Some(at) = first_marker(&out.reasoning) {
+                let (_, found) = text_tool_calls(&out.reasoning[at..]);
+                out.tool_calls = found;
+            }
+        }
+    }
+}
+
+/// Where the first text-form tool call starts, if there is one.
+fn first_marker(content: &str) -> Option<usize> {
+    TEXT_TOOL_MARKERS.iter().filter_map(|m| content.find(m)).min()
+}
+
+/// A tool call written as a JSON object: {"name", "arguments"|"parameters"} or {"function": {...}}.
+fn json_call(v: &Value) -> Option<ToolCall> {
+    let f = if v["function"].is_object() { &v["function"] } else { v };
+    let name = f["name"].as_str().filter(|n| !n.is_empty())?;
+    let args = match f.get("arguments").or_else(|| f.get("parameters")) {
+        Some(Value::String(s)) => s.clone(),
+        Some(a @ Value::Object(_)) => a.to_string(),
+        _ => "{}".into(),
+    };
+    Some(ToolCall { id: String::new(), name: name.to_string(), arguments: args })
+}
+
+fn numbered_calls(mut calls: Vec<ToolCall>) -> Vec<ToolCall> {
+    for (i, c) in calls.iter_mut().enumerate() {
+        c.id = format!("text_call_{i}");
+    }
+    calls
+}
+
+/// Every JSON value written one after another from the start of `s` (stops at the first thing that isn't one).
+fn json_values(s: &str) -> Vec<Value> {
+    serde_json::Deserializer::from_str(s.trim_start()).into_iter::<Value>().map_while(Result::ok).collect()
+}
+
+/// The text before the first text-form tool call, and the calls themselves. Models whose provider didn't turn their
+/// tool-call template into real tool calls write them as text, in one of these shapes:
+///   GLM:      `<tool_call>name<arg_key>k</arg_key><arg_value>v</arg_value>...</tool_call>`
+///   Qwen/Hermes: `<tool_call>{"name": ..., "arguments": {...}}</tool_call>`
+///   Nemotron: `<TOOLCALL>[{"name": ..., "arguments": {...}}]</TOOLCALL>`
+///   Mistral:  `[TOOL_CALLS][{"name": ..., "arguments": {...}}]` or `[TOOL_CALLS]name[ARGS]{...}`
 pub fn text_tool_calls(content: &str) -> (String, Vec<ToolCall>) {
-    let Some(at) = content.find(TEXT_TOOL) else { return (content.to_string(), vec![]) };
+    let Some(at) = first_marker(content) else { return (content.to_string(), vec![]) };
+    let rest = &content[at..];
+    let mut calls: Vec<ToolCall> = vec![];
+    // Qwen / Hermes and Nemotron: JSON inside the markers
+    for (open, close) in [("<tool_call>", "</tool_call>"), ("<TOOLCALL>", "</TOOLCALL>")] {
+        for chunk in rest.split(open).skip(1) {
+            let body = chunk.split(close).next().unwrap_or("");
+            for v in json_values(body) {
+                let items = if let Value::Array(a) = v { a } else { vec![v] };
+                calls.extend(items.iter().filter_map(json_call));
+            }
+        }
+        if !calls.is_empty() {
+            return (content[..at].trim_end().to_string(), numbered_calls(calls));
+        }
+    }
+    // Mistral
+    for chunk in rest.split("[TOOL_CALLS]").skip(1) {
+        let body = chunk.trim_start();
+        if body.starts_with('[') || body.starts_with('{') {
+            for v in json_values(body) {
+                let items = if let Value::Array(a) = v { a } else { vec![v] };
+                calls.extend(items.iter().filter_map(json_call));
+            }
+        } else if let Some((name, args)) = body.split_once("[ARGS]") {
+            let args = json_values(args).into_iter().next().unwrap_or(json!({}));
+            calls.push(ToolCall { id: String::new(), name: name.trim().to_string(), arguments: args.to_string() });
+        }
+    }
+    if !calls.is_empty() {
+        return (content[..at].trim_end().to_string(), numbered_calls(calls));
+    }
+    // GLM's own format
     let re = regex::Regex::new(r"(?s)<tool_call>\s*([A-Za-z0-9_.\-]+)\s*((?:<arg_key>.*?</arg_key>\s*<arg_value>.*?</arg_value>\s*)*)(?:</tool_call>|$)").unwrap();
     let arg = regex::Regex::new(r"(?s)<arg_key>(.*?)</arg_key>\s*<arg_value>(.*?)</arg_value>").unwrap();
     let calls = re
-        .captures_iter(&content[at..])
+        .captures_iter(rest)
         .enumerate()
         .map(|(i, c)| {
             let mut args = serde_json::Map::new();

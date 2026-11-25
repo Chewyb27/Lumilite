@@ -100,9 +100,21 @@ fn sweep() {
 
 fn problems(events: &[Value]) -> Vec<String> {
     let mut out: Vec<String> = vec![];
+    let mut urls: std::collections::HashMap<String, String> = Default::default();
     for e in events {
         let p = &e["params"];
         let line = match e["method"].as_str() {
+            Some("Network.requestWillBeSent") => {
+                urls.insert(p["requestId"].as_str().unwrap_or("").into(), p["request"]["url"].as_str().unwrap_or("").into());
+                None
+            }
+            Some("Network.responseReceived") if p["response"]["status"].as_u64().is_some_and(|s| s >= 400) => {
+                Some(format!("HTTP {} for {}", p["response"]["status"], p["response"]["url"].as_str().unwrap_or("").chars().take(160).collect::<String>()))
+            }
+            Some("Network.loadingFailed") if p["canceled"] != true => {
+                let url = urls.get(p["requestId"].as_str().unwrap_or("")).cloned().unwrap_or_default();
+                Some(format!("failed to load {} ({})", url.chars().take(160).collect::<String>(), p["errorText"].as_str().unwrap_or("")))
+            }
             Some("Runtime.exceptionThrown") => {
                 let d = &p["exceptionDetails"];
                 let desc = d["exception"]["description"].as_str().or(d["text"].as_str()).unwrap_or("");
@@ -112,7 +124,8 @@ fn problems(events: &[Value]) -> Vec<String> {
                 let args: Vec<String> = p["args"].as_array().into_iter().flatten().map(|a| a.get("value").or(a.get("description")).map(|v| v.as_str().map(String::from).unwrap_or_else(|| v.to_string())).unwrap_or_default()).collect();
                 Some(format!("console error: {}", args.join(" ").chars().take(200).collect::<String>()))
             }
-            Some("Log.entryAdded") if p["entry"]["level"] == "error" => {
+            // a resource that failed to load is already reported from the network events
+            Some("Log.entryAdded") if p["entry"]["level"] == "error" && !p["entry"]["text"].as_str().unwrap_or("").starts_with("Failed to load resource") => {
                 let url = p["entry"]["url"].as_str().filter(|u| !u.is_empty()).map(|u| format!(" ({u})")).unwrap_or_default();
                 Some(format!("error: {}{url}", p["entry"]["text"].as_str().unwrap_or("").chars().take(160).collect::<String>()))
             }
@@ -187,19 +200,171 @@ impl Cdp {
     }
 }
 
+/// What to do on the page before the picture, and what to take a picture of.
+#[derive(Default)]
+pub struct ShotOpts {
+    pub width: u32,
+    pub height: u32,
+    pub wait_ms: u64,
+    /// The whole page, not just the first screenful.
+    pub full_page: bool,
+    /// Only this element (a CSS selector).
+    pub selector: String,
+    /// Steps run in order after the page loads: {"action": "click"|"hover"|"type"|"press"|"scroll"|"wait"|"eval", ...}.
+    pub actions: Vec<Value>,
+}
+
 pub struct Shot {
     pub id: String,
     pub width: u32,
     pub height: u32,
     pub problems: Vec<String>,
+    /// What each step did, in order.
+    pub steps: Vec<String>,
+    pub title: String,
+    /// The start of the page's visible text, and how long all of it is (None for an image).
+    pub text: Option<(String, usize)>,
 }
 
-/// Open the target in a hidden browser, wait, take one picture.
-pub fn capture(ws_root: &str, target: &str, width: u32, height: u32, wait_ms: u64) -> Result<Shot, String> {
+pub const MAX_ACTIONS: usize = 25;
+const FULL_PAGE_MAX_H: f64 = 4000.0;
+
+/// A one-line description of a step, for the approval card and the result.
+pub fn describe_action(a: &Value) -> String {
+    let s = |k: &str| a[k].as_str().unwrap_or("").chars().take(120).collect::<String>();
+    match a["action"].as_str().unwrap_or("") {
+        "click" => format!("click {}", s("selector")),
+        "hover" => format!("hover {}", s("selector")),
+        "type" => format!("type {:?} into {}", s("text"), if s("selector").is_empty() { "the focused field".into() } else { s("selector") }),
+        "press" => format!("press {}", s("key")),
+        "scroll" => if s("selector").is_empty() { format!("scroll by {}", a["y"].as_i64().unwrap_or(600)) } else { format!("scroll to {}", s("selector")) },
+        "wait" => format!("wait {} ms", a["ms"].as_u64().unwrap_or(500)),
+        "eval" => format!("run in the page: {}", s("js")),
+        other => format!("{other} (unknown step)"),
+    }
+}
+
+fn key_info(key: &str) -> (&'static str, &'static str, i64, &'static str) {
+    match key.to_lowercase().as_str() {
+        "enter" | "return" => ("Enter", "Enter", 13, "\r"),
+        "tab" => ("Tab", "Tab", 9, ""),
+        "escape" | "esc" => ("Escape", "Escape", 27, ""),
+        "backspace" => ("Backspace", "Backspace", 8, ""),
+        "delete" => ("Delete", "Delete", 46, ""),
+        "space" | " " => (" ", "Space", 32, " "),
+        "arrowdown" | "down" => ("ArrowDown", "ArrowDown", 40, ""),
+        "arrowup" | "up" => ("ArrowUp", "ArrowUp", 38, ""),
+        "arrowleft" | "left" => ("ArrowLeft", "ArrowLeft", 37, ""),
+        "arrowright" | "right" => ("ArrowRight", "ArrowRight", 39, ""),
+        "home" => ("Home", "Home", 36, ""),
+        "end" => ("End", "End", 35, ""),
+        "pagedown" => ("PageDown", "PageDown", 34, ""),
+        "pageup" => ("PageUp", "PageUp", 33, ""),
+        _ => ("", "", 0, ""),
+    }
+}
+
+impl Cdp {
+    /// Run JavaScript in the page and return its value (promises are awaited).
+    fn eval(&mut self, js: &str) -> Result<Value, String> {
+        let r = self.send("Runtime.evaluate", json!({"expression": js, "returnByValue": true, "awaitPromise": true, "userGesture": true}))?;
+        if let Some(ex) = r.get("exceptionDetails") {
+            let d = ex["exception"]["description"].as_str().or(ex["text"].as_str()).unwrap_or("error");
+            return Err(format!("script error: {}", d.lines().next().unwrap_or(d).chars().take(200).collect::<String>()));
+        }
+        Ok(r["result"]["value"].clone())
+    }
+
+    /// An element's middle in the viewport (scrolled into view first), or why not.
+    fn middle(&mut self, sel: &str) -> Result<(f64, f64), String> {
+        let js = format!(
+            "(() => {{ const e = document.querySelector({}); if (!e) return null; e.scrollIntoView({{block: 'center', inline: 'center'}}); \
+             const r = e.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2, r.width, r.height]; }})()",
+            json!(sel)
+        );
+        let v = self.eval(&js)?;
+        let a = v.as_array().ok_or_else(|| format!("no element matches {sel}"))?;
+        let n = |i: usize| a.get(i).and_then(Value::as_f64).unwrap_or(0.0);
+        if n(2) <= 0.0 || n(3) <= 0.0 {
+            return Err(format!("{sel} is there but not visible (zero size)"));
+        }
+        Ok((n(0), n(1)))
+    }
+
+    fn mouse(&mut self, kind: &str, x: f64, y: f64) -> Result<(), String> {
+        let mut p = json!({"type": kind, "x": x, "y": y});
+        if kind != "mouseMoved" {
+            p["button"] = json!("left");
+            p["clickCount"] = json!(1);
+        }
+        self.send("Input.dispatchMouseEvent", p).map(|_| ())
+    }
+
+    /// One step; returns what it found (eval's value), or why it couldn't.
+    fn step(&mut self, a: &Value) -> Result<String, String> {
+        let sel = a["selector"].as_str().unwrap_or("").trim();
+        let out = match a["action"].as_str().unwrap_or("") {
+            "click" => {
+                let (x, y) = self.middle(sel)?;
+                self.mouse("mouseMoved", x, y)?;
+                self.mouse("mousePressed", x, y)?;
+                self.mouse("mouseReleased", x, y)?;
+                String::new()
+            }
+            "hover" => {
+                let (x, y) = self.middle(sel)?;
+                self.mouse("mouseMoved", x, y)?;
+                String::new()
+            }
+            "type" => {
+                if !sel.is_empty() {
+                    let (x, y) = self.middle(sel)?;
+                    self.mouse("mousePressed", x, y)?;
+                    self.mouse("mouseReleased", x, y)?;
+                }
+                self.send("Input.insertText", json!({"text": a["text"].as_str().unwrap_or("")}))?;
+                String::new()
+            }
+            "press" => {
+                let (key, code, vk, text) = key_info(a["key"].as_str().unwrap_or(""));
+                if key.is_empty() {
+                    return Err("unknown key (use Enter, Tab, Escape, Backspace, Delete, Space, arrows, Home, End, PageUp, PageDown)".into());
+                }
+                self.send("Input.dispatchKeyEvent", json!({"type": "keyDown", "key": key, "code": code, "windowsVirtualKeyCode": vk, "text": text}))?;
+                self.send("Input.dispatchKeyEvent", json!({"type": "keyUp", "key": key, "code": code, "windowsVirtualKeyCode": vk}))?;
+                String::new()
+            }
+            "scroll" => {
+                if sel.is_empty() {
+                    self.eval(&format!("window.scrollBy(0, {})", a["y"].as_i64().unwrap_or(600)))?;
+                } else {
+                    self.middle(sel)?;
+                }
+                String::new()
+            }
+            "wait" => {
+                self.drain(Duration::from_millis(a["ms"].as_u64().unwrap_or(500).min(5000)))?;
+                return Ok(String::new());
+            }
+            "eval" => {
+                let v = self.eval(a["js"].as_str().unwrap_or("undefined"))?;
+                let text = if let Value::String(s) = &v { s.clone() } else { v.to_string() };
+                format!("= {}", text.chars().take(800).collect::<String>())
+            }
+            other => return Err(format!("there's no step called {other:?}")),
+        };
+        self.drain(Duration::from_millis(150))?; // let the page react
+        Ok(out)
+    }
+}
+
+/// Open the target in a hidden browser, run the steps, wait, take one picture.
+pub fn capture(ws_root: &str, target: &str, opts: &ShotOpts) -> Result<Shot, String> {
     let url = target_url(ws_root, target).map_err(|r| r.0)?;
     let exe = find_browser().ok_or("No Edge or Chrome was found on this PC, so I can't take screenshots.")?;
-    let (width, height) = (width.clamp(320, 2560), height.clamp(200, 2000));
-    let wait = Duration::from_millis(wait_ms.min(5000));
+    let (width, height) = (opts.width.clamp(320, 2560), opts.height.clamp(200, 2000));
+    let wait = Duration::from_millis(opts.wait_ms.min(5000));
+    let is_page = url.starts_with("http") || url.to_lowercase().ends_with(".html") || url.to_lowercase().ends_with(".htm");
     sweep();
     let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map(|a| a.port()).map_err(|e| e.to_string())?;
     let profile = std::env::temp_dir().join(format!("luminite-shot-{}", sys::hex_id(8)));
@@ -224,7 +389,8 @@ pub fn capture(ws_root: &str, target: &str, width: u32, height: u32, wait_ms: u6
         .spawn()
         .map_err(|e| format!("The browser wouldn't start ({e})."))?;
     let deadline = Instant::now() + TIMEOUT;
-    let result = (|| -> Result<(Vec<u8>, Vec<Value>), String> {
+    type Got = (Vec<u8>, Vec<Value>, Vec<String>, String, Option<(String, usize)>, (u32, u32));
+    let result = (|| -> Result<Got, String> {
         let mut page = None;
         while Instant::now() < deadline {
             if let Ok(mut r) = crate::net::get(crate::net::Profile::Probe, &format!("http://127.0.0.1:{port}/json"), &[]) {
@@ -235,37 +401,90 @@ pub fn capture(ws_root: &str, target: &str, width: u32, height: u32, wait_ms: u6
                     }
                 }
             }
-            std::thread::sleep(Duration::from_millis(250));
+            std::thread::sleep(Duration::from_millis(100));
         }
         let page = page.ok_or("The browser started but never answered. Try again.")?;
         let ws_url = page["webSocketDebuggerUrl"].as_str().ok_or("The browser started but never answered. Try again.")?;
         let (ws, _) = tungstenite::connect(ws_url).map_err(|e| format!("The browser couldn't be driven ({e})."))?;
         let mut cdp = Cdp { ws, n: 0, events: vec![], deadline };
-        for d in ["Page", "Runtime", "Log"] {
+        for d in ["Page", "Runtime", "Log", "Network"] {
             cdp.send(&format!("{d}.enable"), json!({}))?;
         }
+        cdp.send("Emulation.setDeviceMetricsOverride", json!({"width": width, "height": height, "deviceScaleFactor": 1, "mobile": false}))?;
         cdp.send("Page.setInterceptFileChooserDialog", json!({"enabled": true}))?;
         let nav = cdp.send("Page.navigate", json!({"url": url}))?;
         if let Some(e) = nav["errorText"].as_str().filter(|e| !e.is_empty()) {
             return Err(format!("That page didn't open ({e}). Is the server running?"));
         }
         while Instant::now() + Duration::from_secs(5) < deadline && !cdp.events.iter().any(|e| e["method"] == "Page.loadEventFired") {
-            cdp.drain(Duration::from_millis(100))?;
+            cdp.drain(Duration::from_millis(50))?;
         }
         cdp.drain(wait)?;
-        let shot = cdp.send("Page.captureScreenshot", json!({"format": "jpeg", "quality": 75}))?;
+        let mut steps = vec![];
+        for a in opts.actions.iter().take(MAX_ACTIONS) {
+            let what = describe_action(a);
+            match cdp.step(a) {
+                Ok(found) if found.is_empty() => steps.push(format!("{what}: ok")),
+                Ok(found) => steps.push(format!("{what} {found}")),
+                Err(e) => steps.push(format!("{what}: FAILED -- {e}")),
+            }
+            if Instant::now() + Duration::from_secs(4) > deadline {
+                steps.push("(stopped: out of time)".into());
+                break;
+            }
+        }
+        if !opts.actions.is_empty() {
+            cdp.drain(Duration::from_millis(300))?;
+        }
+        let (mut title, mut text) = (String::new(), None);
+        if is_page {
+            let v = cdp
+                .eval("(() => { const t = (document.body && document.body.innerText || '').replace(/\\s+/g, ' ').trim(); return {title: document.title, text: t.slice(0, 600), n: t.length}; })()")
+                .unwrap_or(Value::Null);
+            title = v["title"].as_str().unwrap_or("").to_string();
+            text = Some((v["text"].as_str().unwrap_or("").to_string(), v["n"].as_u64().unwrap_or(0) as usize));
+        }
+        // what to take: the screenful, the whole page, or one element
+        let mut params = json!({"format": "jpeg", "quality": 75});
+        let mut size = (width, height);
+        if !opts.selector.trim().is_empty() {
+            let js = format!(
+                "(() => {{ const e = document.querySelector({}); if (!e) return null; e.scrollIntoView({{block: 'center'}}); const r = e.getBoundingClientRect(); \
+                 return [r.left + window.scrollX, r.top + window.scrollY, r.width, r.height]; }})()",
+                json!(opts.selector.trim())
+            );
+            let r = cdp.eval(&js)?;
+            let a = r.as_array().ok_or_else(|| format!("No element matches {} -- no screenshot taken.", opts.selector.trim()))?;
+            let n = |i: usize| a.get(i).and_then(Value::as_f64).unwrap_or(0.0);
+            if n(2) < 1.0 || n(3) < 1.0 {
+                return Err(format!("{} is there but has no size, so there's nothing to take a picture of.", opts.selector.trim()));
+            }
+            let (x, y) = ((n(0) - 8.0).max(0.0), (n(1) - 8.0).max(0.0));
+            let (w, h) = (n(2) + 16.0, (n(3) + 16.0).min(FULL_PAGE_MAX_H));
+            params["clip"] = json!({"x": x, "y": y, "width": w, "height": h, "scale": 1});
+            params["captureBeyondViewport"] = json!(true);
+            size = (w as u32, h as u32);
+        } else if opts.full_page {
+            let m = cdp.send("Page.getLayoutMetrics", json!({}))?;
+            let cs = if m["cssContentSize"].is_object() { &m["cssContentSize"] } else { &m["contentSize"] };
+            let h = cs["height"].as_f64().unwrap_or(height as f64).clamp(height as f64, FULL_PAGE_MAX_H);
+            params["clip"] = json!({"x": 0, "y": 0, "width": width, "height": h, "scale": 1});
+            params["captureBeyondViewport"] = json!(true);
+            size = (width, h as u32);
+        }
+        let shot = cdp.send("Page.captureScreenshot", params)?;
         let data = base64::engine::general_purpose::STANDARD.decode(shot["data"].as_str().unwrap_or("")).map_err(|e| e.to_string())?;
         let _ = cdp.ws.close(None);
-        Ok((data, cdp.events))
+        Ok((data, cdp.events, steps, title, text, size))
     })();
     sys::kill_tree(&mut child);
     let _ = child.wait();
     let _ = std::fs::remove_dir_all(&profile);
-    let (data, events) = result?;
+    let (data, events, steps, title, text, (w, h)) = result?;
     if data.len() > MAX_SHOT_BYTES {
         return Err("The screenshot is too big. Try a smaller width or height.".into());
     }
     let id = sys::hex_id(12);
     std::fs::write(folder().join(format!("{id}.jpg")), &data).map_err(|e| e.to_string())?;
-    Ok(Shot { id, width, height, problems: problems(&events) })
+    Ok(Shot { id, width: w, height: h, problems: problems(&events), steps, title, text })
 }

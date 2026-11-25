@@ -41,6 +41,32 @@ def _plan(body: dict):
     if images and body.get("model") != "fake-vision":
         return {"status": 400, "error": "this model does not accept images"}
     asked = " ".join(_text(m.get("content")) for m in msgs if m.get("role") == "user").lower()
+    if "personality sheet" in last_user:   # first: the reflection prompt quotes earlier messages
+        return {"content": json.dumps({"personality": "Opinions & stances:\n- Prefers small functions\nRunning bits:\n- Calls YAML 'the whitespace swamp'",
+                                       "journal": "We wrote a hello file together."})}
+    nudged = "[lumi-nite:" in last_user.lower()
+    # the user's own latest message (not a nudge from the loop, not an earlier turn)
+    cur = next((_text(m["content"]) for m in reversed(msgs) if m.get("role") == "user" and not _text(m["content"]).startswith("[Lumi-Nite:")), "").lower()
+    # announces the work and stops (no tool call); once nudged, it does it
+    if "announce then read" in cur:
+        if not tool_results and not nudged:
+            return {"content": "Sure. Let me read the hello file first."}
+        if not tool_results:
+            return {"content": "", "tool": ("read_file", {"path": "hello.txt"})}
+        return {"content": f"It says: {tool_results[-1]['content'][:60]}"}
+    # answers a question, gets no nudge
+    if "just chat" in cur:
+        return {"content": "Sure -- what's on your mind?"}
+    # the tool call written as text, Nemotron style
+    if "nemotron style" in cur and not tool_results:
+        return {"content": 'Looking. <TOOLCALL>[{"name": "list_dir", "arguments": {"path": "."}}]</TOOLCALL>'}
+    # try the page: type, click, check the result
+    if "try the page" in cur and not tool_results:
+        return {"content": "", "tool": ("screenshot", {"target": "page.html", "actions": [
+            {"action": "type", "selector": "#name", "text": "Ada"},
+            {"action": "click", "selector": "#go"},
+            {"action": "eval", "js": "document.querySelector('#out').textContent"},
+            {"action": "click", "selector": "#missing"}]})}
     if "three screenshots" in asked and len(tool_results) < 3:
         return {"content": "Another one.", "tool": ("screenshot", {"target": "index.html"})}
     if "screenshot of index.html" in asked and not tool_results:
@@ -50,9 +76,6 @@ def _plan(body: dict):
     if images:
         return {"content": f"<think>Nice picture.</think>I can see {len(images)} image(s); the first starts "
                            f"{images[0]['image_url']['url'][:22]}"}
-    if "personality sheet" in last_user:
-        return {"content": json.dumps({"personality": "Opinions & stances:\n- Prefers small functions\nRunning bits:\n- Calls YAML 'the whitespace swamp'",
-                                       "journal": "We wrote a hello file together."})}
     if tool_results:
         return {"content": f"<think>That went fine.</think>Done -- the tool said: {tool_results[-1]['content'][:80]}"}
     low = last_user.lower()
@@ -102,6 +125,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
+        if body.get("model") == "fake-slow":   # a queue: the first word comes late
+            import time
+            time.sleep(4)
 
         def send(obj):
             self.wfile.write(f"data: {json.dumps(obj)}\n\n".encode())

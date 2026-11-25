@@ -183,6 +183,15 @@ fn a_bool(a: &Value, k: &str) -> bool {
     a.get(k).and_then(Value::as_bool).unwrap_or(false)
 }
 
+/// The screenshot tool's steps (models sometimes send the list as a JSON string).
+fn actions_of(a: &Value) -> Vec<Value> {
+    match a.get("actions") {
+        Some(Value::Array(v)) => v.iter().filter(|x| x.is_object()).cloned().collect(),
+        Some(Value::String(s)) => serde_json::from_str::<Vec<Value>>(s).unwrap_or_default().into_iter().filter(Value::is_object).collect(),
+        _ => vec![],
+    }
+}
+
 fn numbered(lines: &[&str], a: &Value) -> String {
     let start = a_int(a, "start_line").unwrap_or(1).max(1) as usize;
     let end = (a_int(a, "end_line").map(|e| e as usize).unwrap_or(start + 799)).min(lines.len());
@@ -222,14 +231,34 @@ fn run_tool(name: &str, a: &Value, ctx: &mut Ctx) -> Result<String, Fail> {
         }
         "screenshot" => {
             let target = need_str(a, "target")?;
-            let w = a_int(a, "width").unwrap_or(1280).max(0) as u32;
-            let h = a_int(a, "height").unwrap_or(800).max(0) as u32;
-            let wait = a_int(a, "wait_ms").unwrap_or(800).max(0) as u64;
-            let r = shots::capture(&ws, target, w, h, wait)?;
-            ctx.images.push(json!({"id": r.id, "label": format!("{target} at {}x{}", r.width, r.height)}));
-            let mut text = format!("Took a screenshot of {target} at {}x{}. The picture follows.", r.width, r.height);
-            if !r.problems.is_empty() {
-                text.push_str("\nThe page reported problems while loading:\n");
+            let opts = shots::ShotOpts {
+                width: a_int(a, "width").unwrap_or(1280).max(0) as u32,
+                height: a_int(a, "height").unwrap_or(800).max(0) as u32,
+                wait_ms: a_int(a, "wait_ms").unwrap_or(500).max(0) as u64,
+                full_page: a_bool(a, "full_page"),
+                selector: a_str(a, "selector").to_string(),
+                actions: actions_of(a),
+            };
+            let r = shots::capture(&ws, target, &opts)?;
+            let what = if opts.selector.trim().is_empty() { target.to_string() } else { format!("{} on {target}", opts.selector.trim()) };
+            ctx.images.push(json!({"id": r.id, "label": format!("{what} at {}x{}", r.width, r.height)}));
+            let mut text = format!("Took a screenshot of {what} at {}x{}. The picture follows.", r.width, r.height);
+            if !r.steps.is_empty() {
+                text.push_str("\nSteps:\n");
+                text.push_str(&r.steps.iter().map(|s| format!("- {s}")).collect::<Vec<_>>().join("\n"));
+            }
+            if !r.title.is_empty() {
+                text.push_str(&format!("\nPage title: {}", r.title));
+            }
+            match &r.text {
+                Some((_, 0)) => text.push_str("\nThe page shows no text at all -- check whether it rendered."),
+                Some((t, n)) => text.push_str(&format!("\nVisible text ({n} characters): {t}{}", if *n > t.chars().count() { " ..." } else { "" })),
+                None => {}
+            }
+            if r.problems.is_empty() {
+                text.push_str("\nNo script errors or failed requests.");
+            } else {
+                text.push_str("\nThe page reported problems:\n");
                 text.push_str(&r.problems.iter().map(|p| format!("- {p}")).collect::<Vec<_>>().join("\n"));
             }
             Ok(text)
@@ -443,13 +472,13 @@ fn gate(name: &str, a: &Value, ctx: &Ctx) -> Result<(String, String, String, boo
         "screenshot" => {
             let target = a_str(a, "target");
             let url = shots::target_url(ws, target).map_err(|r| Fail::Refused(r.0))?;
-            Ok((
-                format!("screenshot {target}"),
-                format!("Opens {url} in a hidden browser window and takes a picture. The page can run its own scripts, but cannot reach the internet from there."),
-                target.to_string(),
-                false,
-                String::new(),
-            ))
+            let mut detail = format!("Opens {url} in a hidden browser window and takes a picture. The page can run its own scripts, but cannot reach the internet from there.");
+            let steps = actions_of(a);
+            if !steps.is_empty() {
+                detail.push_str("\nFirst:\n");
+                detail.push_str(&steps.iter().take(shots::MAX_ACTIONS).map(|s| format!("- {}", shots::describe_action(s))).collect::<Vec<_>>().join("\n"));
+            }
+            Ok((format!("screenshot {target}"), detail, target.to_string(), false, String::new()))
         }
         "git_commit" => git_gate("commit", format!("commit: {}", a_str(a, "message").chars().take(120).collect::<String>())),
         "git_branch" => git_gate(if a_str(a, "action") == "list" { "none" } else { "branch" }, format!("branch {} {}", a_str(a, "action"), a_str(a, "name"))),
@@ -506,7 +535,22 @@ pub fn schema(name: &str) -> Value {
     match name {
         "read_file" => f(name, "Read a text file in the workspace, with line numbers.", json!({"path": s, "start_line": i, "end_line": i}), &["path"]),
         "read_upload" => f(name, "Read a text file the user attached to the chat, by its id, with line numbers.", json!({"id": s, "start_line": i, "end_line": i}), &["id"]),
-        "screenshot" => f(name, "Take a screenshot of a web page on localhost (e.g. http://localhost:5173/) or of an HTML, SVG or image file in the workspace, and look at it. Use it after you change something visual. width/height in pixels (default 1280x800); wait_ms lets the page settle (default 800).", json!({"target": s, "width": i, "height": i, "wait_ms": i}), &["target"]),
+        "screenshot" => f(
+            name,
+            "Open a web page on localhost (e.g. http://localhost:5173/) or an HTML, SVG or image file in the workspace in a hidden browser, \
+optionally interact with it, take a screenshot and look at it. Use it to check anything visual you made or changed, and to test that it works: \
+click buttons, type into fields, press keys, then see the result. The result also lists script errors, failed requests, the page title and its visible text. \
+width/height: viewport in pixels (default 1280x800). wait_ms: let the page settle after loading (default 500). \
+full_page: the whole page instead of the first screenful. selector: only this element (CSS selector). \
+actions: steps run in order before the picture, each one of {\"action\":\"click\",\"selector\":\"#save\"}, {\"action\":\"hover\",\"selector\":\".menu\"}, \
+{\"action\":\"type\",\"selector\":\"input[name=q]\",\"text\":\"hello\"}, {\"action\":\"press\",\"key\":\"Enter\"}, {\"action\":\"scroll\",\"y\":600} or {\"action\":\"scroll\",\"selector\":\"#footer\"}, \
+{\"action\":\"wait\",\"ms\":500}, {\"action\":\"eval\",\"js\":\"document.querySelectorAll('.card').length\"} (returns the value, to check the page's state).",
+            json!({"target": s, "width": i, "height": i, "wait_ms": i, "full_page": b, "selector": s,
+                   "actions": {"type": "array", "items": {"type": "object", "properties": {
+                       "action": {"type": "string", "enum": ["click", "hover", "type", "press", "scroll", "wait", "eval"]},
+                       "selector": s, "text": s, "key": s, "y": i, "ms": i, "js": s}, "required": ["action"]}}}),
+            &["target"],
+        ),
         "list_dir" => f(name, "List a folder in the workspace.", json!({"path": s}), &[]),
         "glob" => f(name, "Find files by glob pattern, e.g. **/*.py or *.md.", json!({"pattern": s, "path": s}), &["pattern"]),
         "search" => f(name, "Search file contents with a regex. Optional glob filters file names (e.g. *.py).", json!({"pattern": s, "path": s, "glob": s, "case_sensitive": b}), &["pattern"]),

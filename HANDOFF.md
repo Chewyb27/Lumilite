@@ -2,7 +2,31 @@
 
 Written for a model that has never seen the original conversation. Keep it current after every milestone.
 
-## Latest: 2026-11-24 (later), memory, speed, layout, animations, Git window, code panel
+## Latest: 2026-11-25, the built-in agent keeps going, checks its work, and waits less
+
+The user reported the built-in engine stopping after one of its first messages about a task. Their conversations
+showed why: replies like "Let me read both files." with no tool call (the loop ended on any reply without one, and
+WORK_PROMPT told it to "say in a sentence what you're about to do"), and one reply claiming a fix and a commit
+that no tool made. Done:
+
+- **Keeps going** (`agent.rs`): `stalled()` + a one-off nudge (see docs/architecture.md); WORK_PROMPT rewritten
+  (act, don't announce; keep going; batch independent calls; never claim unmade changes; check before done).
+  Round limit 24 -> `agent.max_rounds` 40 with a closing summary call; repeated identical calls get a note;
+  context trimming; earlier replies carry a tools-used note so it knows what it did last turn.
+- **Tool calls written as text**: Qwen / Nemotron / Mistral formats as well as GLM's, also found at the end of the
+  reasoning when the reply is empty. max_tokens 4096 -> 8192 (back to 4096 for a model whose provider refuses it);
+  a call cut off by the limit says so and suggests writing in parts.
+- **Faster**: the NIM backup chain races instead of abandoning the slow request. Reina's `first_token_s` is 120 in
+  her character.json, so for her the race only starts after 2 minutes: lowering it (8-15) is the user's call.
+- **Checks its work** (`shots.rs`, `tools.rs`): screenshot takes `actions` (click, hover, type, press, scroll,
+  wait, eval), `full_page`, `selector`; the result lists each step, the page title and visible text, script errors
+  and failed requests (Network domain). SHOT_HINT says how to check UI, dev servers and renders.
+- Verified: `cargo test` 25 pass; new `tests/e2e_agent.py` (announce -> nudge -> read_file; no nudge on a
+  question; Nemotron text call; race answered by the backup in 1.1 s; type/click/eval on a page in headless Edge)
+  and `tests/e2e_api.py` pass against `tests/fake_llm.py`. Not verified: a real NIM model end to end, the UI label
+  "is carrying on" in the window.
+
+## Earlier: 2026-11-24 (later), memory, speed, layout, animations, Git window, code panel
 
 The user reported: 4-5 GB in each WebView2 process, slow "reading" on NIM GLM 5.3 Flash, almost no thinking text,
 speech only at the end, chat and avatar stacked, poor procedural poses, the parallax camera. Asked for: fixes, a Git

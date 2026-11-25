@@ -20,23 +20,31 @@ use crate::approvals::MANAGER;
 use crate::llm::{self, Client, Delta, LlmError};
 use crate::settings::s;
 use crate::{conversations, events, hermes, mind_store, persona, settings, shots, tools, uploads, vision};
+use regex::Regex;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Instant;
 
-pub const MAX_TOOL_ROUNDS: usize = 24;
 const HISTORY_TURNS: usize = 30;
 const SHOT_MARK: &str = "[Screenshot] ";
 const SHOTS_KEPT: usize = 2;
-const SHOT_HINT: &str = "\n\nYou can take a screenshot of a localhost page or a workspace HTML/SVG/image file and look at it. \
-After you change something people look at, take one and check it before you say it's done.";
+const SHOT_HINT: &str = "\n\n[CHECKING WHAT YOU MADE]\nYou can open a localhost page or a workspace HTML/SVG/image file with the screenshot \
+tool, click, type and press keys on it, and look at the result. After you change something people look at, check it before \
+you say it's done: take a screenshot, and when it's interactive, use actions to try it (click the button, then look). \
+Fix script errors and failed requests the result lists. If a dev server is needed, start it with run_command first \
+(in the background, e.g. Start-Process) and screenshot its localhost address. For a 3D model or a render, save a \
+picture of it to an image file in the workspace and screenshot that file.";
 
 static TURN: Mutex<()> = Mutex::new(());
 pub static CANCEL: AtomicBool = AtomicBool::new(false);
 static SINCE_EVOLVE: AtomicUsize = AtomicUsize::new(0);
 
 pub type Emit = Arc<dyn Fn(Value) + Send + Sync>;
+
+fn sys_log(line: &str) {
+    crate::sys::log(line);
+}
 
 /// Is a turn running right now?
 pub fn busy() -> bool {
@@ -48,13 +56,37 @@ pub fn cancel() {
     MANAGER.cancel_all();
 }
 
+/// The recent conversation. Each earlier reply carries a short note of the tools it used, so the model knows what it
+/// actually did last time (without it, models "remember" edits they never made, or redo ones they did).
 fn past(conv: &str) -> Vec<Value> {
     let h = conversations::messages(conv);
     h[h.len().saturating_sub(HISTORY_TURNS)..]
         .iter()
         .filter(|m| matches!(m["role"].as_str(), Some("user" | "assistant")) && m["content"].as_str().is_some_and(|c| !c.is_empty()))
-        .map(|m| json!({"role": m["role"], "content": m["content"]}))
+        .map(|m| {
+            let mut content = m["content"].as_str().unwrap_or("").to_string();
+            if let Some(note) = tool_note(&m["tools"]) {
+                content.push_str("\n\n");
+                content.push_str(&note);
+            }
+            json!({"role": m["role"], "content": content})
+        })
         .collect()
+}
+
+fn tool_note(used: &Value) -> Option<String> {
+    let used = used.as_array().filter(|u| !u.is_empty())?;
+    let items: Vec<String> = used
+        .iter()
+        .take(30)
+        .map(|u| {
+            let what = u["summary"].as_str().filter(|s| !s.is_empty()).or(u["name"].as_str()).unwrap_or("?");
+            let what: String = what.chars().take(90).collect();
+            if u["ok"].as_bool() == Some(false) { format!("{what} (failed)") } else { what }
+        })
+        .collect();
+    let more = if used.len() > 30 { format!("; and {} more", used.len() - 30) } else { String::new() };
+    Some(format!("{TOOL_NOTE}{}{more}]", items.join("; ")))
 }
 
 /// Roughly how many tokens a request carries (4 characters a token is close enough for a progress bubble).
@@ -216,6 +248,132 @@ fn in_words(messages: &mut [Value], reason: &str) {
 
 type TurnOut = (String, Option<String>, Value, Value);
 
+// ---------------------------------------------------------------- keeping the turn going
+/// Why a reply that made no tool call shouldn't end the turn yet.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Stall {
+    /// Nothing visible came back (only reasoning, or nothing at all).
+    Empty,
+    /// The reply hit the output limit mid-way.
+    CutOff,
+    /// It said what it was about to do ("Let me read the file.") and stopped there.
+    Announced,
+    /// It said it changed something, but no tool that changes anything ran this turn.
+    Claimed,
+}
+
+impl Stall {
+    fn nudge(self) -> &'static str {
+        match self {
+            Stall::Empty => "[Lumi-Nite: your reply was empty. Carry on with the task using your tools, or answer your user.]",
+            Stall::CutOff => "[Lumi-Nite: your reply was cut off by the output limit. Carry on exactly where it stopped, without repeating what you already said. Write big files in parts (write_file the first part, then edit_file to add the rest).]",
+            Stall::Announced => "[Lumi-Nite: your reply ended without a tool call, so nothing was done, and your turn ends here unless you act. If you meant to do what you just said, call the tool now (don't say it again). If you are finished, or need your user to answer or decide something, reply with only the word DONE.]",
+            Stall::Claimed => "[Lumi-Nite: you said you changed something, but no tool that changes files or runs commands has succeeded in this turn, so nothing changed. Make the change now with your tools. If you were talking about earlier work, reply with only the word DONE.]",
+        }
+    }
+}
+
+/// Tools whose success means something was actually done (not just looked at).
+const ACTS: &[&str] = &["write_file", "edit_file", "delete_file", "run_command", "git_commit", "git_branch", "git_merge", "git_push", "remember"];
+const NUDGES_MAX: usize = 3;
+const DEFAULT_MAX_ROUNDS: u64 = 40;
+/// Past this many (approximate) tokens, older tool results are cut down so each round is quick to read.
+const DEFAULT_CONTEXT_BUDGET: u64 = 60_000;
+/// The newest tool results are never cut.
+const KEEP_TOOL_RESULTS: usize = 6;
+const TOOL_NOTE: &str = "[tools used for this reply: ";
+
+static CLAIM: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\bi(?:'ve| have| just|’ve)?\s+(?:now\s+|also\s+)?(?:updated|changed|edited|fixed|added|written|wrote|committed|created|removed|deleted|renamed|patched|applied|implemented|replaced|refactored|moved|rewrote|rewritten)\b").unwrap()
+});
+static SENTENCE_END: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[.!?…]+\s+|\n+").unwrap());
+static NOTE_RX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)\[tools used for this reply: [^\]]*\]").unwrap());
+
+const INTENT: &[&str] = &[
+    "let me ", "let's ", "i'll ", "i will ", "i'm going to ", "i am going to ", "going to ", "now i'", "next, i", "next i ", "first, i",
+    "first i'", "time to ", "i need to ", "i'm now ", "i am now ", "now let", "i'm about to ", "about to ",
+];
+const NOT_INTENT: &[&str] = &[
+    "let me know", "i'll be ", "i'll wait", "i'll leave", "if you", "when you", "once you", "you can", "you could", "want me to", "should i",
+    "tell me", "let me hear", "would you", "do you",
+];
+
+fn last_sentence(t: &str) -> String {
+    let t = t.trim_end_matches(|c: char| c.is_whitespace() || ".!…".contains(c));
+    let start = SENTENCE_END.find_iter(t).last().map(|m| m.end()).unwrap_or(0);
+    t[start..].trim().to_lowercase().replace('’', "'")
+}
+
+/// Should this reply (which made no tool call) end the turn, or was it a stall? `acted`: a tool that does something
+/// succeeded earlier in this turn.
+pub fn stalled(visible: &str, finish: &str, acted: bool) -> Option<Stall> {
+    if finish == "length" {
+        return Some(Stall::CutOff);
+    }
+    let t = visible.trim();
+    if t.is_empty() {
+        return Some(Stall::Empty);
+    }
+    if !acted && CLAIM.is_match(t) {
+        return Some(Stall::Claimed);
+    }
+    if t.ends_with('?') {
+        return None; // a question for the user: waiting for them is right
+    }
+    if t.ends_with(':') {
+        return Some(Stall::Announced);
+    }
+    let last = last_sentence(t);
+    if NOT_INTENT.iter().any(|n| last.contains(n)) {
+        return None;
+    }
+    if INTENT.iter().any(|k| last.starts_with(k.trim_start()) || last.contains(k)) || last == "on it" {
+        return Some(Stall::Announced);
+    }
+    // "Checking the file now." / "Reading it..."
+    let words: Vec<&str> = last.split_whitespace().collect();
+    let gerund = words.first().is_some_and(|w| w.len() > 4 && w.ends_with("ing") && !["nothing", "something", "anything", "everything"].contains(w));
+    if gerund && words.len() <= 8 && (last.ends_with(" now") || t.ends_with("...") || t.ends_with('…')) {
+        return Some(Stall::Announced);
+    }
+    None
+}
+
+/// Is this reply just the word DONE (the answer to a nudge when there was nothing left to do)?
+fn is_done(t: &str) -> bool {
+    t.trim().trim_matches(|c: char| !c.is_alphanumeric()).eq_ignore_ascii_case("done")
+}
+
+/// Could text that has arrived so far still turn out to be just DONE?
+fn may_be_done(t: &str) -> bool {
+    let x: String = t.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+    t.len() < 12 && "done".starts_with(&x)
+}
+
+/// Cut older tool results down when the request has grown past the budget, so each round stays quick to read. Done in
+/// one go down to well under the budget, so the provider can keep reusing the start of the request afterwards.
+fn trim_context(messages: &mut [Value], budget: u64) -> bool {
+    if approx_tokens(messages) <= budget {
+        return false;
+    }
+    let tools_at: Vec<usize> = messages.iter().enumerate().filter(|(_, m)| m["role"] == "tool").map(|(i, _)| i).collect();
+    let old = tools_at.len().saturating_sub(KEEP_TOOL_RESULTS);
+    let mut cut = false;
+    for &i in &tools_at[..old] {
+        let Some(text) = messages[i]["content"].as_str() else { continue };
+        let n = text.chars().count();
+        if n > 1200 {
+            let head: String = text.chars().take(500).collect();
+            messages[i]["content"] = json!(format!("{head}\n... [cut to save room: {} more characters -- run the tool again if you need them]", n - 500));
+            cut = true;
+        }
+        if approx_tokens(messages) < budget * 7 / 10 {
+            break;
+        }
+    }
+    cut
+}
+
 /// A string value from JSON that is still arriving: `"key": "abc\ndef` -> ("abc\ndef", false). Escapes are decoded;
 /// `complete` says whether the closing quote has arrived.
 pub fn partial_json_str(src: &str, key: &str) -> Option<(String, bool)> {
@@ -357,8 +515,16 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
     let mut reasoning_all = String::new();
     let mut answered = client.model.clone();
     events::emit("step", json!({"step": "think"}));
+    let max_rounds = st["agent"]["max_rounds"].as_u64().unwrap_or(DEFAULT_MAX_ROUNDS).clamp(4, 200) as usize;
+    let budget = st["agent"]["context_budget"].as_u64().unwrap_or(DEFAULT_CONTEXT_BUDGET).max(8_000);
+    // keep going when a reply announces work and stops (only where there are tools to do the work with)
+    let auto_continue = settings::b(st, &["agent", "auto_continue"], true) && !ctx.workspace.is_empty();
+    let mut nudges = 0usize;
+    let mut nudged = false;
+    let mut acted = false;
+    let mut last_call = (String::new(), 0usize);
     let mut hit_limit = true;
-    for round in 0..MAX_TOOL_ROUNDS {
+    for round in 0..max_rounds {
         rounds = round + 1;
         let mut ts = persona::ThoughtStream::default();
         let mut streamed = 0usize;
@@ -366,7 +532,14 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
         let mut last_args_note = 0usize;
         let mut live = LiveCode::default();
         let ws_now = ctx.workspace.clone();
-        emit(json!({"type": "phase", "phase": "reading", "why": if round == 0 { "message" } else { "result" },
+        let after_nudge = std::mem::take(&mut nudged);
+        // after a nudge the answer may be just "DONE": hold the first characters back until it's clear
+        let mut holding = after_nudge;
+        let mut held = String::new();
+        if trim_context(&mut messages, budget) {
+            sys_log(&format!("agent: cut older tool results down (context over {budget} tokens)"));
+        }
+        emit(json!({"type": "phase", "phase": "reading", "why": if after_nudge { "continue" } else if round == 0 { "message" } else { "result" },
                     "model": client.model, "context_tokens": approx_tokens(&messages)}));
         let mut on = |d: Delta| match d {
             Delta::Text(chunk) => {
@@ -378,6 +551,16 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
                     }
                     return;
                 }
+                let clean = if holding {
+                    held.push_str(&clean);
+                    if may_be_done(&held) {
+                        return;
+                    }
+                    holding = false;
+                    std::mem::take(&mut held)
+                } else {
+                    clean
+                };
                 if phase != "replying" {
                     phase = "replying";
                     emit(json!({"type": "phase", "phase": "replying"}));
@@ -459,16 +642,18 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
             }
             reasoning_all.push_str(out.reasoning.trim());
         }
-        let tail = ts.flush();
-        if !tail.is_empty() {
+        let tail = format!("{held}{}", ts.flush());
+        let (visible, _) = persona::extract_thought(&out.content);
+        let visible = NOTE_RX.replace_all(&visible, "").trim().to_string();
+        let said_done = after_nudge && is_done(&visible);
+        if !tail.is_empty() && !(after_nudge && is_done(&tail)) {
             emit(json!({"type": "text", "text": tail}));
         }
         if thought.is_none() {
             thought = ts.thought.clone();
         }
-        let (visible, _) = persona::extract_thought(&out.content);
-        if !visible.trim().is_empty() {
-            said.push(visible.trim().to_string());
+        if !visible.is_empty() && !said_done {
+            said.push(visible.clone());
         }
         if out.finish == "cancelled" || CANCEL.load(Ordering::Relaxed) {
             said.push("(stopped)".into());
@@ -476,6 +661,18 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
             break;
         }
         if out.tool_calls.is_empty() {
+            // A reply without a tool call ends the turn -- unless it stopped short of what it said it would do.
+            let stall = if auto_continue && nudges < NUDGES_MAX && !said_done { stalled(&visible, &out.finish, acted) } else { None };
+            // one nudge per stall: if it still doesn't act after being told, it has its reasons (a cut-off may repeat)
+            if let Some(stall) = stall.filter(|s| !after_nudge || *s == Stall::CutOff) {
+                nudges += 1;
+                sys_log(&format!("agent: round {rounds} ended without a tool call ({stall:?}); nudging"));
+                let content = if out.content.trim().is_empty() { "(no reply)".to_string() } else { out.content.clone() };
+                messages.push(json!({"role": "assistant", "content": content}));
+                messages.push(json!({"role": "user", "content": stall.nudge()}));
+                nudged = true;
+                continue;
+            }
             hit_limit = false;
             break;
         }
@@ -485,13 +682,20 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
         for c in &out.tool_calls {
             let args: Option<Value> = serde_json::from_str::<Value>(if c.arguments.trim().is_empty() { "{}" } else { &c.arguments }).ok().filter(Value::is_object);
             let t0 = Instant::now();
-            let (ok, result) = match &args {
+            let mut summary = c.name.clone();
+            let (ok, mut result) = match &args {
                 None => {
                     emit(json!({"type": "tool", "phase": "start", "id": c.id, "name": c.name, "summary": c.name}));
-                    (false, "Failed: the arguments weren't valid JSON.".to_string())
+                    if out.finish == "length" {
+                        (false, "Failed: your reply hit the output limit and this call was cut off before its arguments were complete, so nothing was done. \
+Write big files in parts: write_file the first part, then add the rest with edit_file.".to_string())
+                    } else {
+                        (false, "Failed: the arguments weren't valid JSON.".to_string())
+                    }
                 }
                 Some(a) => {
-                    emit(json!({"type": "tool", "phase": "start", "id": c.id, "name": c.name, "summary": tools::summary(&c.name, a, &ctx)}));
+                    summary = tools::summary(&c.name, a, &ctx);
+                    emit(json!({"type": "tool", "phase": "start", "id": c.id, "name": c.name, "summary": summary}));
                     // the code panel shows the whole proposed change (also while it waits for your approval)
                     LiveCode::default().feed(&c.name, &c.arguments, &ctx.workspace, emit);
                     events::emit("tool", json!({"phase": "start", "name": c.name}));
@@ -500,7 +704,16 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
                     r
                 }
             };
-            used.push(json!({"name": c.name, "ok": ok}));
+            used.push(json!({"name": c.name, "ok": ok, "summary": summary}));
+            if ok && ACTS.contains(&c.name.as_str()) {
+                acted = true;
+            }
+            // the same call again and again gets the same answer: say so, so it tries something else
+            let sig = format!("{}\u{0}{}", c.name, c.arguments);
+            last_call = if last_call.0 == sig { (sig, last_call.1 + 1) } else { (sig, 1) };
+            if last_call.1 >= 3 {
+                result.push_str(&format!("\n\n[Lumi-Nite: that is the same call, with the same arguments, {} times in a row. Doing it again won't change anything: try a different approach, or tell your user what's in the way.]", last_call.1));
+            }
             // the code panel: what was just read or changed
             if let Some(path) = args.as_ref().and_then(|a| a["path"].as_str()) {
                 let phase = match c.name.as_str() {
@@ -540,9 +753,36 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
         keep_latest_shots(&mut messages);
     }
     if hit_limit {
-        let note = "(I hit my limit of tool steps for one message -- tell me to carry on if you want more.)";
-        said.push(note.into());
-        emit(json!({"type": "text", "text": format!("\n\n{note}")}));
+        // out of steps: one last reply without tools, so the user hears where things stand instead of silence
+        messages.push(json!({"role": "user", "content": format!("[Lumi-Nite: that was the last tool step allowed for one message ({max_rounds}). Don't call any more tools. \
+In a few short sentences, tell your user what you did, what you checked, and what is left to do.]")}));
+        emit(json!({"type": "phase", "phase": "reading", "why": "continue", "model": client.model, "context_tokens": approx_tokens(&messages)}));
+        let mut ts = persona::ThoughtStream::default();
+        let mut first = true;
+        let r = client.stream(&messages, Some(&schemas[..]), &mut |d| {
+            if let Delta::Text(chunk) = d {
+                let clean = ts.feed(chunk);
+                if !clean.is_empty() {
+                    if first {
+                        emit(json!({"type": "phase", "phase": "replying"}));
+                        first = false;
+                    }
+                    emit(json!({"type": "text", "text": clean}));
+                }
+            }
+        }, &CANCEL);
+        let tail = ts.flush();
+        if !tail.is_empty() {
+            emit(json!({"type": "text", "text": tail}));
+        }
+        match r.map(|o| NOTE_RX.replace_all(&persona::extract_thought(&o.content).0, "").trim().to_string()) {
+            Ok(summary) if !summary.is_empty() => said.push(summary),
+            _ => {
+                let note = "(I hit my limit of tool steps for one message -- tell me to carry on if you want more.)";
+                said.push(note.into());
+                emit(json!({"type": "text", "text": format!("\n\n{note}")}));
+            }
+        }
     }
     let mut stats = json!({"model": answered, "rounds": rounds, "context_tokens": approx_tokens(&messages), "reply_tokens": out_chars / 4});
     if !reasoning_all.is_empty() {
@@ -570,7 +810,52 @@ fn maybe_evolve(st: &Value) {
 
 #[cfg(test)]
 mod tests {
-    use super::partial_json_str;
+    use super::{Stall, partial_json_str, stalled, tool_note, trim_context};
+    use serde_json::json;
+
+    #[test]
+    fn stalls_are_caught() {
+        // real replies that ended a turn with nothing done
+        assert_eq!(stalled("Let me look at the actual mouth code to see what's still letting it hang open.\n\nLet me read both files to see what's actually in there now.", "stop", false), Some(Stall::Announced));
+        assert_eq!(stalled("Working tree is clean — let me check the current state of the mouth code to see what's actually there now.", "stop", false), Some(Stall::Announced));
+        assert_eq!(stalled("Found it. The gate threshold is too low. I'll add hysteresis and speed up the close.", "stop", false), Some(Stall::Announced));
+        assert_eq!(stalled("Checking the file now.", "stop", false), Some(Stall::Announced));
+        assert_eq!(stalled("Here's the plan:", "stop", false), Some(Stall::Announced));
+        assert_eq!(stalled("Let me read src/room.js", "stop", false), Some(Stall::Announced));
+        assert_eq!(stalled("I've fixed the gate in avatar_anim.js. Refresh and try it.", "stop", false), Some(Stall::Claimed));
+        assert_eq!(stalled("", "stop", false), Some(Stall::Empty));
+        assert_eq!(stalled("The function returns", "length", false), Some(Stall::CutOff));
+        // real endings that are fine
+        assert_eq!(stalled("I've fixed the gate in avatar_anim.js. Refresh and try it.", "stop", true), None);
+        assert_eq!(stalled("What's still off — is it hanging open between words, or snapping shut too hard?", "stop", false), None);
+        assert_eq!(stalled("Running smooth, thanks. How are things on your end?", "stop", false), None);
+        assert_eq!(stalled("Done. The mouth closes between words now. Let me know how it looks.", "stop", true), None);
+        assert_eq!(stalled("Refresh and talk again. Tell me if it still sags.", "stop", true), None);
+        assert_eq!(stalled("Sure, here's a quick test. One two three. Testing, testing.", "stop", false), None);
+    }
+
+    #[test]
+    fn earlier_tools_are_noted() {
+        let n = tool_note(&json!([{"name": "read_file", "ok": true, "summary": "read static/a.js"}, {"name": "edit_file", "ok": false, "summary": "edit static/a.js"}])).unwrap();
+        assert_eq!(n, "[tools used for this reply: read static/a.js; edit static/a.js (failed)]");
+        assert!(tool_note(&json!([])).is_none());
+        assert!(tool_note(&json!(null)).is_none());
+    }
+
+    #[test]
+    fn old_tool_results_are_cut_when_over_budget() {
+        let big = "x".repeat(40_000);
+        let mut m = vec![json!({"role": "system", "content": "hi"})];
+        for i in 0..10 {
+            m.push(json!({"role": "tool", "tool_call_id": format!("c{i}"), "content": big}));
+        }
+        assert!(trim_context(&mut m, 60_000));
+        assert!(m[1]["content"].as_str().unwrap().len() < 1000, "the oldest result is cut");
+        assert_eq!(m[10]["content"].as_str().unwrap().len(), 40_000, "the newest results stay whole");
+        let mut small = vec![json!({"role": "tool", "content": "short"})];
+        assert!(!trim_context(&mut small, 60_000));
+    }
+
     #[test]
     fn partial_strings() {
         assert_eq!(partial_json_str(r#"{"path": "a/b.rs", "content": "fn x() {\n  \"hi"#, "content"), Some(("fn x() {\n  \"hi".into(), false)));

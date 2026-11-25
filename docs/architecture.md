@@ -41,7 +41,14 @@ the private-thought instruction -> the engine runs:
 
 - **builtin**: stream from the model with tool schemas; a `ThoughtStream` strips the leading `<think>` block live so
   the thought never reaches the reply; each tool call goes `tools::call` -> gate (describe + hard refusals) ->
-  `approvals::MANAGER.check` (may block on the user) -> run. Up to 24 tool rounds.
+  `approvals::MANAGER.check` (may block on the user) -> run. Up to `agent.max_rounds` (default 40) rounds; out of
+  rounds, one last call asks for a summary. A round without a tool call ends the turn, unless `agent::stalled` says
+  it stopped short (announced a step and didn't take it, claimed an edit no tool made, empty, or cut off by the
+  output limit): then a bracketed `[Lumi-Nite: ...]` user message nudges it on (at most 3 per turn, never twice in a
+  row; it may answer just DONE, which is swallowed). Older tool results are cut down past `agent.context_budget`
+  tokens (default 60k). Earlier replies go back to the model with a `[tools used for this reply: ...]` note.
+  `llm.rs` races backups on NIM: past `first_token_s` the next model is asked too and the first to start answers.
+  Text-form tool calls (GLM, Qwen `<tool_call>`, Nemotron `<TOOLCALL>`, Mistral `[TOOL_CALLS]`) are parsed.
 - **hermes**: connect (token scrape or password login + ws-ticket), wait for `gateway.ready`, send
   `client.capabilities {server_requests: true}`, `session.create`, optional `config.set model`, `prompt.submit`
   with the persona as a preamble. Hermes' `srq-approval` requests go through the same approval manager; `sudo`,

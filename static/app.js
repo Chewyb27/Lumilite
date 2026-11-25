@@ -391,8 +391,9 @@ function turnTasks() {
           return;
         }
         if (reading && !reading.done) return;
-        reading = start({ icon: "📖", className: "tb-compact", estimateKey: `first:${short()}:${ev.why === "result" ? "result" : "message"}`,
-          label: ev.why === "result" ? `${aiName()} is reading the ${lastTool || "tool"} result` : `${aiName()} is reading your message`,
+        reading = start({ icon: "📖", className: "tb-compact", estimateKey: `first:${short()}:${ev.why === "message" ? "message" : "result"}`,
+          label: ev.why === "result" ? `${aiName()} is reading the ${lastTool || "tool"} result`
+            : ev.why === "continue" ? `${aiName()} is carrying on` : `${aiName()} is reading your message`,
           detail: [short(), ev.context_tokens ? tokens(ev.context_tokens) : ""].filter(Boolean).join(" · ") });
       } else if (ev.phase === "thinking") {
         endReading();

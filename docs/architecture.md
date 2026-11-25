@@ -83,8 +83,10 @@ avatar and the bar show the agent's state and nothing else.
 settings (`CHAR_KEYS`: name, pronouns, personality seed, palette, avatar, tagline; and voice reference / design prompt
 / Fish id) live in character.json and are laid over the shared settings.json by `settings::load`; `settings::update`
 sends them back to her file. `paths::mind_dir()` and `paths::char_sub()` follow the active character
-(`<data>\active_character`). Three presets (Reina, Neri, Mika) are made once each (`characters_made`); their voices
-are `assets\voices\<id>.wav`. An install from before characters is moved into a character named after it. Switching
+(`<data>\active_character`). Five presets (Reina, Neri, Mika, Evan, Vire) are made once each (`characters_made`, so an
+existing install gains a new preset once); their voices are `assets\voices\<id>.wav` where one has been designed (Evan
+and Vire have only their description so far). Setup's Name stage shows the presets as cards plus "Create your own",
+which makes a blank character (removed again if a preset is picked while it is still unnamed). An install from before characters is moved into a character named after it. Switching
 (`POST /api/characters/<id>/activate`, refused mid-turn) reloads the window. Deleting moves the folder to
 `characters\.deleted`.
 

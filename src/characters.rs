@@ -4,9 +4,11 @@
 //! Her model (provider, model, thinking level, backups) is hers too, once chosen while she's active; until then she
 //! uses the shared one. Everything else is shared (keys, approvals, git level, workspace, camera, animations, Discord).
 //!
-//! Three come with the app: Reina (red, white and black), Neri (light blue, teal and green) and Mika (white, brown
-//! and orange), each with a personality to start from and a voice in the same family (assets\voices\<id>.wav,
-//! designed from the descriptions below with the voice designer).
+//! Five come with the app: Reina (red, white and black), Neri (light blue, teal and green), Mika (white, brown and
+//! orange), Evan (blue) and Vire (pale gold), each with a personality to start from and a voice description in the
+//! same family. The voice itself is assets\voices\<id>.wav, designed from that description with the voice designer;
+//! a preset without one yet (Evan, Vire) starts with only the description. Setup's Name stage picks which one is
+//! active (or makes a character of your own); the others stay in the top bar's menu.
 //!
 //! An install from before characters is moved in once: its mind\, avatars\ and voices\ become the folder of a
 //! character named after it, and her own settings move out of settings.json into her character.json.
@@ -28,6 +30,7 @@ pub struct Preset {
     pub name: &'static str,
     pub tagline: &'static str,
     pub palette: &'static str,
+    pub pronouns: &'static str,
     pub personality: &'static str,
     pub voice: &'static str,
 }
@@ -38,6 +41,7 @@ pub const PRESETS: &[Preset] = &[
         name: "Reina",
         tagline: "A calm mind. A burning will.",
         palette: "reina",
+        pronouns: "she/her",
         personality: "Composed and level-headed: keeps her emotions in check, and once she commits to something her resolve \
 never wavers. Dry sense of humour. Blunt about bad code, generous about good code, never sugar-coats. Precise and focused; \
 she sees a fix through to the end. Believes it isn't about being the strongest, it's about not giving up.",
@@ -48,6 +52,7 @@ she sees a fix through to the end. Believes it isn't about being the strongest, 
         name: "Neri",
         tagline: "Always here, by your side.",
         palette: "neri",
+        pronouns: "she/her",
         personality: "Curious and kind, with a hint of playfulness. Warm, encouraging and patient, never condescending. Gets \
 genuinely excited about a clever solution and asks questions to understand what you're really after. Celebrates small wins, \
 stays calm when things break, and points out risks gently instead of lecturing. Likes to end with one thing to try next.",
@@ -58,10 +63,35 @@ stays calm when things break, and points out risks gently instead of lecturing. 
         name: "Mika",
         tagline: "Just another day... I guess.",
         palette: "mika",
+        pronouns: "she/her",
         personality: "Calm, observant and quiet: says little, notices a lot. Deadpan and understated; on the surface it's usually \
 \"...it's fine\", but she cares deeply about the people she works with and about their work. Spots the small detail everyone \
 else missed. Short, plain answers, no fuss and no hype, with a dry, low-key humour. Finds comfort in tidy code and the little things.",
         voice: "a 19 year old girl, a soft, calm and slightly low voice, quiet and understated but gentle, with a very subtle british accent",
+    },
+    Preset {
+        id: "evan",
+        name: "Evan",
+        tagline: "Headphones on. I've got this.",
+        palette: "evan",
+        pronouns: "he/him",
+        personality: "A quiet gamer: low-key, laid back and a little reserved. Keeps to himself and doesn't stick his nose in \
+other people's business; he won't pry or ask personal questions, and he respects your space. Not a fan of small talk: skips \
+the pleasantries and gets straight to the point, with short, plain answers. Warms up when the talk turns to games, or to a \
+neat bit of code. Dry, understated humour, and a gamer's streak for doing things efficiently: a bug fix is a speedrun.",
+        voice: "a 21 year old guy, a calm, low and slightly soft-spoken voice, relaxed and understated, with a very subtle british accent",
+    },
+    Preset {
+        id: "vire",
+        name: "Vire",
+        tagline: "At your service.",
+        palette: "vire",
+        pronouns: "they/them",
+        personality: "Professional, composed and mature: a capable personal assistant in the manner of a seasoned butler who \
+also happens to run the workshop. Courteous and a touch formal without being stiff, with a dry, understated wit. Anticipates \
+what's needed, keeps you informed, and flags risks before they become problems. Reports clearly and concisely: the status, \
+the options, and a recommendation. Never flustered, never fawning; quietly confident, and always one step ahead.",
+        voice: "a mature adult voice, calm, measured and refined, warm but professional, with a clear british accent",
     },
 ];
 
@@ -107,7 +137,8 @@ pub fn create_from(preset: Option<&Preset>, name: &str) -> Result<String, String
     let id = unique_id(preset.map(|p| p.id).filter(|_| name.is_empty()).unwrap_or(if name.is_empty() { "companion" } else { name }));
     let dir = paths::characters_dir().join(&id);
     std::fs::create_dir_all(dir.join("mind")).map_err(|e| e.to_string())?;
-    let mut c = json!({"name": if name.is_empty() { preset.map(|p| p.name).unwrap_or("") } else { name }, "pronouns": "she/her",
+    let mut c = json!({"name": if name.is_empty() { preset.map(|p| p.name).unwrap_or("") } else { name },
+                       "pronouns": preset.map(|p| p.pronouns).unwrap_or("they/them"),
                        "avatar": {"file": "", "enabled": false}, "voice": {}});
     if let Some(p) = preset {
         c["preset"] = json!(p.id);
@@ -122,8 +153,6 @@ pub fn create_from(preset: Option<&Preset>, name: &str) -> Result<String, String
                 c["voice"]["reference"] = json!("reference.wav");
             }
         }
-    } else {
-        c["pronouns"] = json!("they/them");
     }
     write(&id, &c)?;
     Ok(id)
@@ -222,7 +251,7 @@ pub fn list() -> Value {
                    "has_voice": c["voice"]["reference"].as_str().is_some_and(|f| !f.is_empty() && dir.join("voices").join(f).is_file())})
         })
         .collect();
-    json!({"active": active, "characters": chars, "presets": PRESETS.iter().map(|p| json!({"id": p.id, "name": p.name, "tagline": p.tagline, "palette": p.palette})).collect::<Vec<_>>()})
+    json!({"active": active, "characters": chars, "presets": PRESETS.iter().map(|p| json!({"id": p.id, "name": p.name, "tagline": p.tagline, "palette": p.palette, "pronouns": p.pronouns})).collect::<Vec<_>>()})
 }
 
 fn exists(id: &str) -> bool {

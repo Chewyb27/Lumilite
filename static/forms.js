@@ -36,13 +36,17 @@ function wirePronouns(root) {
 }
 
 // ---------------------------------------------------------------- name, pronouns, you + colours
+// The character "Create your own" made during this setup, while it has no name yet: picking a preset after all
+// removes it again, so changing your mind leaves nothing behind.
+let blankId = null;
+
 export function nameForm(el, st) {
   const s = st.settings, u = s.user || {};
   el.innerHTML = `
     <h3>Who are they?</h3>
-    <p class="lead">Start with one of the three (each has her own personality, look and voice), or make your own: a name,
-      and the pronouns they go by. You can change everything later, and keep all three (switch from the name in the top bar).</p>
-    <div class="row ch-pick"></div>
+    <p class="lead">Start with one of the presets (each has their own personality, look and voice), or create your own.
+      You can change everything later, and the others stay a click away (the name in the top bar).</p>
+    <div class="ch-cards"></div>
     <input type="text" class="big-name" maxlength="40" value="${esc(s.name)}" placeholder="Give them a name" aria-label="Their name" autofocus>
     <label class="field"><span>Their pronouns</span>${pronounPicker("ai-p", s.pronouns || "they/them")}</label>
     <h4>And you?</h4>
@@ -55,15 +59,44 @@ export function nameForm(el, st) {
     <h4>Their colours</h4>
     <p class="hint">They colour the mind map, the room and the whole window.</p>
     <div class="palette-slot"></div>`;
-  // the characters: picking one makes her the active one (her name, look, voice and personality) and shows her here
+  // the characters: picking one makes them the active one (their name, look, voice and personality) and shows them
+  // here; "Create your own" makes a blank character and makes that the active one
+  const pick = async (id) => {
+    await post(`/api/characters/${encodeURIComponent(id)}/activate`);
+    if (blankId && blankId !== id) {
+      // the blank one from "Create your own", still unnamed: gone again
+      const list = await get("/api/characters").catch(() => null);
+      const c = list?.characters.find((x) => x.id === blankId);
+      if (c && !String(c.name || "").trim()) await api(`/api/characters/${encodeURIComponent(blankId)}`, { method: "DELETE" }).catch(() => {});
+      blankId = null;
+    }
+    const fresh = await get("/api/state");
+    applyLook(fresh.settings);
+    const title = document.querySelector(".modal.setup h2");
+    if (title) title.textContent = fresh.settings.name ? `Set up ${fresh.settings.name}` : "Make your AI";
+    nameForm(el, fresh);
+  };
   get("/api/characters").then((list) => {
-    q(el, ".ch-pick").innerHTML = list.characters.map((c) => `<button class="chip-btn${c.active ? " on" : ""}" data-id="${esc(c.id)}">${esc(c.name || c.id)}</button>`).join("");
-    qa(el, ".ch-pick button").forEach((b) => b.addEventListener("click", async () => {
+    const swatch = (c) => {
+      const p = palettes.resolve({ palette: c.palette, custom_palettes: s.custom_palettes || {} });
+      return `<span class="ch-sw" style="--a:${p.accent};--b:${p.accent2};--w:${p.warm};--bg:${p.bg}"></span>`;
+    };
+    const own = list.characters.find((c) => c.active && !c.preset);
+    q(el, ".ch-cards").innerHTML = list.characters.filter((c) => c.preset || c.active).map((c) => `
+      <button type="button" class="ch-card${c.active ? " on" : ""}" data-id="${esc(c.id)}">${swatch(c)}
+        <span class="ch-text"><b>${esc(c.name || "Your own")}</b><span>${esc(c.preset ? c.tagline || "" : "made by you")}</span></span></button>`).join("")
+      + (own ? "" : `<button type="button" class="ch-card ch-own" data-own="1"><span class="ch-sw ch-plus">+</span>
+        <span class="ch-text"><b>Create your own</b><span>a name, pronouns and personality of your choosing</span></span></button>`);
+    qa(el, ".ch-card").forEach((b) => b.addEventListener("click", async () => {
       if (b.classList.contains("on")) return;
-      await post(`/api/characters/${encodeURIComponent(b.dataset.id)}/activate`);
-      const fresh = await get("/api/state");
-      applyLook(fresh.settings);
-      nameForm(el, fresh);
+      try {
+        if (b.dataset.own) {
+          const r = await post("/api/characters", { preset: "", name: "" });
+          blankId = r.id;
+          await pick(r.id);
+          q(el, ".big-name")?.focus();
+        } else await pick(b.dataset.id);
+      } catch (e) { toast(e.message, 8000); }
     }));
   }).catch(() => {});
   const aiP = wirePronouns(q(el, ".ai-p"));

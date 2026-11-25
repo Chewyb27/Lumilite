@@ -6,9 +6,11 @@ export const PRESETS = {
   ember:   { name: "Ember",   bg: "#0d0907", panel: "#17110d", text: "#f3e9e2", accent: "#ff8a3d", accent2: "#ffc46b", warm: "#ffd166", ok: "#9bd65f", danger: "#ff5d5d" },
   orchid:  { name: "Orchid",  bg: "#0b0810", panel: "#141020", text: "#ece6f5", accent: "#c08bff", accent2: "#ff8fd0", warm: "#ffd27a", ok: "#7be0a8", danger: "#ff6b8b" },
   moss:    { name: "Moss",    bg: "#070c09", panel: "#0e1611", text: "#e3efe6", accent: "#5fe39a", accent2: "#c6f06b", warm: "#f5d36a", ok: "#7fe3c0", danger: "#ff7468" },
-  // the three characters' own looks (characters.rs presets)
+  // the preset characters' own looks (characters.rs presets)
   reina:   { name: "Reina",   bg: "#0a0708", panel: "#130d0e", text: "#f2eaeb", accent: "#e8263f", accent2: "#f4f1f1", warm: "#ff5a6e", ok: "#4fd67a", danger: "#ff8a5c" },
   neri:    { name: "Neri",    bg: "#060c10", panel: "#0c161d", text: "#e6f6fb", accent: "#3cc8f5", accent2: "#7cf08a", warm: "#4fe3d6", ok: "#7ce39a", danger: "#ff6b8b" },
+  evan:    { name: "Evan",    bg: "#070a10", panel: "#0d121c", text: "#e6ecf7", accent: "#3f68c1", accent2: "#8fb0f0", warm: "#5fd0ff", ok: "#6fd69a", danger: "#ff6b6b" },
+  vire:    { name: "Vire",    bg: "#0a0907", panel: "#14120e", text: "#f3efe5", accent: "#e3cc8a", accent2: "#f5efdf", warm: "#c9a55a", ok: "#9fd08a", danger: "#ff6b5d" },
   mika:    { name: "Mika",    bg: "#0d0a08", panel: "#17120e", text: "#f6efe9", accent: "#ff7a1f", accent2: "#f4eee8", warm: "#c0814f", ok: "#9bd65f", danger: "#ff5d5d" },
   aurora:  { name: "Aurora",  bg: "#060a12", panel: "#0d1422", text: "#e4ecff", accent: "#7aa2ff", accent2: "#5ff0d0", warm: "#ffb86b", ok: "#6fe8b0", danger: "#ff6b8b" },
 };

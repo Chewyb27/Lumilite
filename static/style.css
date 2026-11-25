@@ -387,4 +387,10 @@ body.sessions-closed .sessions { margin-left: -236px; opacity: 0; pointer-events
 .ch-sw { flex: none; width: 26px; height: 26px; border-radius: 50%; border: 2px solid var(--bg);
   background: conic-gradient(var(--a) 0 50%, var(--b) 50% 75%, var(--w) 75% 100%); box-shadow: 0 0 0 1px var(--line); }
 .ch-row.on { border-color: var(--accent); }
+/* setup: which character to start with */
+.ch-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; margin: 4px 0 14px; }
+.ch-card { display: flex; align-items: center; gap: 10px; text-align: left; padding: 10px 12px; border-radius: 10px; }
+.ch-card.on { background: var(--accent-soft); border-color: var(--accent); }
+.ch-card .ch-text span { white-space: normal; }
+.ch-plus { display: grid; place-items: center; background: var(--panel-2); color: var(--muted); font-size: 16px; }
 .ch-row { align-items: center; }

@@ -15,6 +15,7 @@ const TABS = [
   }],
   ["characters", "Characters", charactersForm],
   ["approvals", "Approvals", f.approvalsForm],
+  ["work", "Work rules", f.workForm],
   ["git", "Git", f.gitForm],
   ["look", "Look", f.lookForm],
   ["avatar", "Avatar", f.avatarForm],

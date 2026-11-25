@@ -230,6 +230,49 @@ fn git_level_words(level: &str) -> String {
     .to_string()
 }
 
+/// Patterns (workspace-relative) your user has protected from changes, from Settings -> Work rules.
+pub fn protected_patterns(st: &Value) -> Vec<String> {
+    st["work"]["protected"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|p| p.as_str()).map(|p| p.trim().replace('\\', "/")).filter(|p| !p.is_empty()).collect())
+        .unwrap_or_default()
+}
+
+/// Your user's own rules for how the work is done (Settings -> Work rules), or None when there are none.
+pub fn work_rules(st: &Value) -> Option<String> {
+    let w = &st["work"];
+    let mut rules: Vec<String> = vec![];
+    if w["narrate"].as_bool() == Some(true) {
+        rules.push("Narrate as you work: before each tool call, say in one short sentence what you're doing and why -- in the same reply as the call, never instead of it."
+            .into());
+    }
+    if w["plan_first"].as_bool() == Some(true) {
+        rules.push("Plan first: before a change that touches more than one file or takes several steps, lay out your plan in a few short lines and end by asking your user whether to go ahead. Change nothing until they say yes."
+            .into());
+    }
+    if w["test_after"].as_bool().unwrap_or(true) {
+        rules.push("After changing code, build it or run the project's tests, and fix what fails before you say it's done.".into());
+    }
+    let protected = protected_patterns(st);
+    if !protected.is_empty() {
+        rules.push(format!(
+            "Never change, delete or overwrite these (not with edit tools, not with shell commands): {}. You may read them.",
+            protected.join(", ")
+        ));
+    }
+    let own = w["instructions"].as_str().unwrap_or("").trim();
+    if !own.is_empty() {
+        rules.push(own.chars().take(4000).collect());
+    }
+    if rules.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "[YOUR USER'S WORK RULES -- they set these themselves; they come before the general advice above]\n{}",
+        rules.iter().map(|r| format!("- {r}")).collect::<Vec<_>>().join("\n")
+    ))
+}
+
 /// The whole system prompt for one turn. for_discord: nothing secret, no workspace, nothing about who the user is.
 pub fn system_prompt(st: &Value, workspace: &str, recalled: &[Value], for_discord: bool, with_tools: bool) -> String {
     let mut parts = vec![base_prompt(st), identity(st, for_discord)];
@@ -238,6 +281,11 @@ pub fn system_prompt(st: &Value, workspace: &str, recalled: &[Value], for_discor
     }
     if !workspace.is_empty() && !for_discord {
         parts.push(format!("Workspace: {workspace}"));
+    }
+    if !for_discord && (with_tools || !workspace.is_empty()) {
+        if let Some(rules) = work_rules(st) {
+            parts.push(rules);
+        }
     }
     if s(st, &["voice", "engine"]) != "none" && !s(st, &["voice", "engine"]).is_empty() {
         parts.push("Your replies are spoken aloud: keep them short, and keep code and long lists for when they're really needed.".into());

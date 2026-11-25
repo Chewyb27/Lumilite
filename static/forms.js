@@ -756,6 +756,47 @@ export function gitForm(el, st) {
   return {};
 }
 
+// ---------------------------------------------------------------- work rules
+const RULE_EXAMPLES = [
+  ["Short updates", "Keep progress updates to one line. Save the detail for the summary at the end."],
+  ["Ask before installing", "Ask me before installing packages or adding dependencies."],
+  ["Small commits", "Commit after each working step with a clear message, not one big commit at the end."],
+  ["Explain changes", "In the summary, explain why you changed things, not only what."],
+];
+export function workForm(el, st) {
+  const w = st.settings.work || {};
+  el.innerHTML = `
+    <h3>Work rules</h3>
+    <p class="lead">How ${nm()} works on your tasks. These go to ${nm()} with every message that has a workspace, and
+      come before ${nm()}'s general way of working.</p>
+    <label class="row"><input type="checkbox" class="w-narrate" ${w.narrate ? "checked" : ""}> Narrate each step: say what
+      ${nm()} is doing before each tool call (spoken too, if voice is on)</label>
+    <label class="row"><input type="checkbox" class="w-plan" ${w.plan_first ? "checked" : ""}> Plan first: lay out a plan
+      for bigger changes and wait for your go-ahead before touching files</label>
+    <label class="row"><input type="checkbox" class="w-test" ${w.test_after !== false ? "checked" : ""}> Test after
+      changes: build or run the tests and fix what fails before calling it done</label>
+    <label class="field"><span>Don't touch these files (one per line; a name, a path from the workspace root, a
+      folder like <code>assets/</code>, or a pattern like <code>*.lock</code>)</span>
+      <textarea class="w-protected" rows="4" placeholder=".env&#10;assets/&#10;*.lock">${esc((w.protected || []).join("\n"))}</textarea></label>
+    <p class="hint">Edits, overwrites and deletes of these are refused outright. ${nm()} is also told not to change them
+      through shell commands, but a command can't be checked the same way -- keep <b>run a shell command</b> on "Ask" in
+      Approvals if that matters.</p>
+    <label class="field"><span>Your own instructions</span>
+      <textarea class="w-own" rows="7" maxlength="4000" placeholder="e.g. Use tabs, not spaces. Never edit the generated files in src/gen. Write tests with pytest.">${esc(w.instructions || "")}</textarea></label>
+    <div class="row">${RULE_EXAMPLES.map(([t, v]) => `<button class="w-ex" data-v="${esc(v)}">+ ${esc(t)}</button>`).join("")}</div>`;
+  qa(el, ".w-ex").forEach((b) => b.addEventListener("click", () => {
+    const t = q(el, ".w-own");
+    if (!t.value.includes(b.dataset.v)) t.value = (t.value.trim() ? `${t.value.trim()}\n` : "") + b.dataset.v;
+  }));
+  return {
+    async save() {
+      const protectedList = q(el, ".w-protected").value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+      await saveSettings({ work: { narrate: q(el, ".w-narrate").checked, plan_first: q(el, ".w-plan").checked,
+        test_after: q(el, ".w-test").checked, protected: protectedList, instructions: q(el, ".w-own").value.trim() } });
+    },
+  };
+}
+
 const TOOL_INFO = {
   read_file: "read a file", list_dir: "list a folder", glob: "find files", search: "search file contents",
   write_file: "create / overwrite a file", edit_file: "edit a file", delete_file: "delete a file",
@@ -994,8 +1035,11 @@ export async function storageForm(el, st, { setup = false } = {}) {
 }
 
 // ---------------------------------------------------------------- how the avatar moves, the camera, smoothness
+const lightSlider = (k, label, min, max, step, value, unit = "") =>
+  `<label class="field"><span>${label} <b class="l-val" data-k="${k}" data-unit="${unit}"></b></span>
+    <input type="range" class="l-${k}" min="${min}" max="${max}" step="${step}" value="${value}"></label>`;
 export function motionForm(el, st) {
-  const s = st.settings, m = s.motion || {}, c = s.camera || {}, p = s.performance || {};
+  const s = st.settings, m = s.motion || {}, c = s.camera || {}, p = s.performance || {}, lt = s.lighting || {};
   el.innerHTML = `
     <h4>Movement</h4>
     <p class="hint">${nm()} plays premade animations at the right moments (idle, thinking, a wave hello, a shrug, a
@@ -1013,6 +1057,29 @@ export function motionForm(el, st) {
     <p class="hint">Drag in the room to look around ${nm()}, scroll to zoom, right-drag (or Shift-drag) to move the view, double-click to put it back.</p>
     <label class="row"><input type="checkbox" class="c-orbit" ${c.orbit !== false ? "checked" : ""}> Let me move the camera</label>
     <label class="row"><input type="checkbox" class="c-return" ${c.auto_return !== false ? "checked" : ""}> Drift back to the front after a while</label>
+    <h4>Lighting</h4>
+    <p class="hint"><b>Room light</b> is Lumi's main view: one light you aim and tune here, the model's own shading.
+      <b>Portrait</b> is Lumi's home screen: a warm key, a cool rim and deeper shading, fixed. Eye / outfit glow only
+      change models whose VRM has glowing eyes or lit trim (made with Lumi's tools/vrm_glow).</p>
+    <div class="grid2">
+      <label class="field"><span>Style</span><select class="l-style">
+        <option value="room" ${lt.style !== "portrait" ? "selected" : ""}>Room light (Lumi's main view)</option>
+        <option value="portrait" ${lt.style === "portrait" ? "selected" : ""}>Portrait (Lumi's home screen)</option></select></label>
+      <label class="row"><input type="checkbox" class="l-shadows" ${lt.shadows !== false ? "checked" : ""}> Shadows</label>
+    </div>
+    <div class="grid2 l-room">
+      ${lightSlider("intensity", "Intensity", 0, 5, 0.05, lt.intensity ?? 1.5)}
+      <label class="field"><span>Colour</span><input type="color" class="l-color" value="${esc(lt.color || "#ffffff")}"></label>
+      ${lightSlider("azimuth", "Direction", -180, 180, 1, lt.azimuth ?? 45, "°")}
+      ${lightSlider("elevation", "Height", -10, 90, 1, lt.elevation ?? 35, "°")}
+      ${lightSlider("ambient", "Ambient light", 0, 2, 0.05, lt.ambient ?? 0)}
+    </div>
+    <div class="grid2">
+      ${lightSlider("eye_glow", "Eye glow", 0, 2, 0.05, lt.eye_glow ?? 1)}
+      ${lightSlider("outfit_glow", "Outfit glow", 0, 2, 0.05, lt.outfit_glow ?? 1)}
+    </div>
+    <p class="hint l-glow-hint"></p>
+    <div class="row"><button class="l-reset">Back to the defaults</button></div>
     <h4>Smoothness</h4>
     <div class="grid2">
       <label class="field"><span>Frame rate while nothing is happening</span><select class="p-fps">
@@ -1038,14 +1105,41 @@ export function motionForm(el, st) {
     try { const r = await post("/api/animations/import", { from }); showAnims(r.list); toast(`Added ${r.copied} animation${r.copied === 1 ? "" : "s"}. Reopen Lumi-Nite to use them.`); }
     catch (e) { toast(e.message); }
   });
+  // lighting: sliders preview live, and save when let go
+  const readLight = () => {
+    const v = (k) => +q(el, `.l-${k}`).value;
+    return { style: q(el, ".l-style").value, shadows: q(el, ".l-shadows").checked, color: q(el, ".l-color").value,
+      intensity: v("intensity"), azimuth: v("azimuth"), elevation: v("elevation"), ambient: v("ambient"),
+      eye_glow: v("eye_glow"), outfit_glow: v("outfit_glow") };
+  };
+  const showLight = () => {
+    const l = readLight();
+    q(el, ".l-room").style.opacity = l.style === "portrait" ? 0.45 : 1;
+    qa(el, ".l-val").forEach((s) => { s.textContent = `${q(el, `.l-${s.dataset.k}`).value}${s.dataset.unit || ""}`; });
+    app.room?.setLighting(l);
+    const g = app.room?.glowFound?.() || {};
+    q(el, ".l-glow-hint").textContent = !st.settings.avatar?.file ? "" : (g.eye || g.outfit) ? ""
+      : "This avatar has no glowing eyes or lit trim, so the glow sliders do nothing for it.";
+  };
+  qa(el, ".l-room input, .l-eye_glow, .l-outfit_glow, .l-style, .l-shadows").forEach((i) => i.addEventListener("input", showLight));
+  q(el, ".l-reset").addEventListener("click", () => {
+    const d = { style: "room", shadows: true, color: "#ffffff", intensity: 1.5, azimuth: 45, elevation: 35, ambient: 0, eye_glow: 1, outfit_glow: 1 };
+    q(el, ".l-style").value = d.style; q(el, ".l-shadows").checked = d.shadows; q(el, ".l-color").value = d.color;
+    for (const k of ["intensity", "azimuth", "elevation", "ambient", "eye_glow", "outfit_glow"]) q(el, `.l-${k}`).value = d[k];
+    showLight();
+    save().catch((e) => toast(e.message));
+  });
+  showLight();
   const save = async () => {
     await saveSettings({
       motion: { energy: +q(el, ".m-energy").value, gestures: q(el, ".m-gestures").checked, idle_life: q(el, ".m-idle").checked },
       camera: { orbit: q(el, ".c-orbit").checked, auto_return: q(el, ".c-return").checked },
       performance: { fps_idle: +q(el, ".p-fps").value, pixel_ratio: +q(el, ".p-ratio").value },
+      lighting: readLight(),
     });
     const fresh = await get("/api/state");
     app.room?.configure({ camera: fresh.settings.camera, motion: fresh.settings.motion, performance: fresh.settings.performance });
+    app.room?.setLighting(fresh.settings.lighting);
   };
   qa(el, "input, select").forEach((i) => i.addEventListener("change", () => save().catch((e) => toast(e.message))));
   return {};

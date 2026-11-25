@@ -3,9 +3,11 @@
 //   grid    dull idle colour; a slow sine wave rolls outward while thinking; a ripple flashes out from the
 //           centre when something happens (a tool runs); a green ripple when a reply has finished
 //   ring    48 bars, height from what's actually playing (the voice through the analyser); gentle sway when quiet
-//   light   Lumi's portrait light (its home screen): a warm key from above and to one side of the front, a faint
-//           fill from the other side, a cool rim from behind, a gentle ambient; real shadows (the avatar shades
-//           itself and casts onto the floor); a backdrop that glows a little at the horizon
+//   light   two styles (Settings -> Avatar -> Lighting). "room" is Lumi's main view: one key whose strength,
+//           colour and direction are settings, an ambient, and a sky/ground fill -- no tone mapping, the model's own
+//           toon shading. "portrait" is Lumi's home screen: a warm key, a faint fill, a cool rim, deepened toon
+//           shade and neutral tone mapping. Shadows optional; eye / outfit glow for VRMs patched with
+//           tools/vrm_glow (as in Lumi). A backdrop that glows a little at the horizon
 //   avatar  framed to fit the panel (from the knees up when the panel is short); how the avatar moves is
 //           avatar_anim.js (premade clips with a few procedural touches on top)
 //   camera  an orbit camera: drag to go round, scroll (or pinch) to zoom, right-drag or Shift-drag to move the view,
@@ -42,22 +44,21 @@ export function createRoom(canvas, { colors, getAnalyser }) {
     accent: C(c.accent || c.thinking), accent2: C(c.accent2 || c.thinking) });
   let col = read(colors);
 
-  // ---- light: Lumi's home-screen portrait light (app.js applyHomeLighting / updateHomeLights), with its numbers. A
-  // classic portrait setup: the key above and about 35 degrees to one side of the front, a faint fill from the other
-  // side, a cool rim from behind so the outline separates from the dark room, and a gentle ambient and sky fill. The
-  // directions are fixed to the avatar's front (they face the camera's home), so orbiting shows the light's direction.
-  const key = new THREE.DirectionalLight(0xfff3e6, 2.4);
-  const fill = new THREE.DirectionalLight(0xcfe2ff, 0.25);
-  const rim = new THREE.DirectionalLight(0x9fd4ff, 0.8);
-  const ambient = new THREE.AmbientLight(0xdde6ff, 0.3);
-  const sky = new THREE.HemisphereLight(0xd6e4ff, 0x15181f, 0.3);
+  // ---- light. Directions are fixed to the avatar's front (they face the camera's home), so orbiting shows them.
+  const key = new THREE.DirectionalLight(0xffffff, 1.5);
+  const fill = new THREE.DirectionalLight(0xcfe2ff, 0);
+  const rim = new THREE.DirectionalLight(0x9fd4ff, 0);
+  const ambient = new THREE.AmbientLight(0xffffff, 0);
+  const sky = new THREE.HemisphereLight(0xffffff, 0x222222, 0.5);
+  // Lumi's home screen portrait light (app.js applyHomeLighting), with its numbers
+  const PORTRAIT = { key: 2.4, keyColor: 0xfff3e6, fill: 0.25, rim: 0.8, ambient: 0.3, ambientColor: 0xdde6ff, sky: 0.3, skyColor: 0xd6e4ff, ground: 0x15181f };
   const KEY_DIR = new THREE.Vector3(-0.55, 0.62, 0.78).normalize();
   const FILL_DIR = new THREE.Vector3(0.8, 0.1, 0.6).normalize();
   const RIM_DIR = new THREE.Vector3(0.6, 0.75, -0.9).normalize();
   const lightAt = new THREE.Vector3(0, 0.9, 0);
+  const place = (l, dir, dist) => { l.target.position.copy(lightAt); l.position.copy(lightAt).addScaledVector(dir, dist); };
   for (const [l, dir, dist] of [[key, KEY_DIR, 4], [fill, FILL_DIR, 1], [rim, RIM_DIR, 1]]) {
-    l.target.position.copy(lightAt);
-    l.position.copy(lightAt).addScaledVector(dir, dist);
+    place(l, dir, dist);
     scene.add(l, l.target);
   }
   // the key's shadow: its camera tightened to the avatar's footprint so the map's pixels aren't spent on empty room
@@ -69,6 +70,38 @@ export function createRoom(canvas, { colors, getAnalyser }) {
   key.shadow.normalBias = 0.02;
   key.shadow.radius = 2;
   scene.add(ambient, sky);
+  // the defaults are the values Lumi's user tuned in Lumi's Settings -> Lighting (custom light on)
+  const LIGHT_DEFAULTS = { style: "room", intensity: 1.5, color: "#ffffff", azimuth: 45, elevation: 35, ambient: 0, shadows: true, eye_glow: 1, outfit_glow: 1 };
+  let lighting = { ...LIGHT_DEFAULTS };
+  const keyDir = new THREE.Vector3();
+  function applyLighting() {
+    const L = lighting;
+    if (L.style === "portrait") {
+      key.intensity = PORTRAIT.key; key.color.set(PORTRAIT.keyColor); place(key, KEY_DIR, 4);
+      fill.intensity = PORTRAIT.fill; rim.intensity = PORTRAIT.rim;
+      ambient.intensity = PORTRAIT.ambient; ambient.color.set(PORTRAIT.ambientColor);
+      sky.intensity = PORTRAIT.sky; sky.color.set(PORTRAIT.skyColor); sky.groundColor.set(PORTRAIT.ground);
+      renderer.toneMapping = THREE.NeutralToneMapping;   // as Lumi's home: light outfits keep their shading
+    } else {
+      // Lumi's main view with custom light (applyLightingSettings / setLightDirection): azimuth from the right, round
+      // towards the front; height above the horizon
+      const az = THREE.MathUtils.degToRad(+L.azimuth || 0), el = THREE.MathUtils.degToRad(+L.elevation || 0);
+      keyDir.set(Math.cos(el) * Math.cos(az), Math.sin(el), Math.cos(el) * Math.sin(az));
+      key.intensity = +L.intensity; key.color.set(L.color || "#ffffff"); place(key, keyDir, 4);
+      fill.intensity = 0; rim.intensity = 0;
+      ambient.intensity = +L.ambient; ambient.color.set("#ffffff");
+      sky.intensity = 0.5; sky.color.copy(key.color); sky.groundColor.set("#222222");
+      renderer.toneMapping = THREE.NoToneMapping;
+    }
+    const shadows = L.shadows !== false;
+    if (renderer.shadowMap.enabled !== shadows) {
+      renderer.shadowMap.enabled = shadows;
+      scene.traverse((o) => { for (const m of [].concat(o.material || [])) m.needsUpdate = true; });   // recompile with/without shadows
+    }
+    shadow.visible = shadows && !!vrm;
+    if (vrm) { applyShading(vrm); applyGlow(vrm); }
+    renderer.shadowMap.needsUpdate = true;
+  }
 
   // ---- backdrop: the palette's background, lifted a little towards the accent at the horizon
   const backdrop = document.createElement("canvas");
@@ -164,6 +197,7 @@ export function createRoom(canvas, { colors, getAnalyser }) {
   let vrm = null, motion = null, bodyHeight = 1.5, motionCfg = null, disposeVRM = null;
   async function loadAvatar(blobUrl) {
     removeAvatar();
+    shadeOrig.clear();
     if (!blobUrl) return;
     const [{ GLTFLoader }, { VRMLoaderPlugin, VRMUtils }] = await Promise.all([
       import("three/addons/loaders/GLTFLoader.js"), import("@pixiv/three-vrm")]);
@@ -179,7 +213,7 @@ export function createRoom(canvas, { colors, getAnalyser }) {
     vrm.scene.traverse((o) => {
       if (o.isMesh) { o.frustumCulled = false; o.castShadow = true; o.receiveShadow = true; }
     });
-    deepenShading(vrm);
+    addEyeGlow(vrm);
     scene.add(vrm.scene);
     vrm.scene.updateMatrixWorld(true);
     const headBone = vrm.humanoid.getNormalizedBoneNode("head");
@@ -188,21 +222,101 @@ export function createRoom(canvas, { colors, getAnalyser }) {
     motion = createAvatarAnimator({ THREE, vrm, camera, api });
     motion.setState(state);
     if (motionCfg) motion.configure(motionCfg);
-    shadow.visible = true;
+    applyLighting();
     frameCamera();
   }
-  // Lumi's home screen deepens the toon shade of hair and clothes a little: most VRMs are made with very soft shading
-  // (the shaded side only 10-15% darker), which reads as no shading at all. Skin, face and eyes keep the model's own.
+  // The portrait style (Lumi's home screen) deepens the toon shade of hair and clothes a little: most VRMs are made
+  // with very soft shading (the shaded side only 10-15% darker). Skin, face and eyes keep the model's own. The room
+  // style keeps every material as the model made it.
   const SHADE_DEPTH = 0.82, SHADE_KEEP = /skin|face|eye|mouth|brow|lash|teeth|tongue/i;
-  function deepenShading(v) {
-    const done = new Set();
+  const shadeOrig = new Map();
+  function applyShading(v) {
+    const k = lighting.style === "portrait" ? SHADE_DEPTH : 1;
     v.scene.traverse((o) => {
       for (const m of [].concat(o.material || [])) {
         const shade = m.shadeColorFactor ?? m.uniforms?.shadeColorFactor?.value;
-        if (!shade?.isColor || done.has(m) || SHADE_KEEP.test(m.name || "")) continue;
-        done.add(m);
-        shade.multiplyScalar(SHADE_DEPTH);
+        if (!shade?.isColor || SHADE_KEEP.test(m.name || "")) continue;
+        if (!shadeOrig.has(m)) shadeOrig.set(m, shade.clone());
+        shade.copy(shadeOrig.get(m)).multiplyScalar(k);
       }
+    });
+  }
+  // Eye / outfit glow (Lumi's Settings -> Lighting). Only VRMs patched with tools/vrm_glow have it: an emissive iris
+  // (scaled, plus a soft halo sprite on each eye) and clothing materials (_CLOTH) with an emissive map.
+  const EYE_GLOW_SIZE = 0.075, EYE_GLOW_OPACITY = 0.7, EYE_GLOW_FORWARD = 0.02, EYE_EMISSION_GAIN = 3, OUTFIT_EMISSION_GAIN = 2;
+  let glowFound = { eye: false, outfit: false };
+  function applyGlow(v) {
+    const found = { eye: false, outfit: false };
+    const eye = Math.max(0, +lighting.eye_glow || 0), outfit = Math.max(0, +lighting.outfit_glow || 0);
+    v.scene.traverse((o) => {
+      if (o.isSprite && o.name === "eyeGlowHalo") { o.visible = eye > 0; o.material.opacity = Math.min(1, EYE_GLOW_OPACITY * eye); return; }
+      if (!o.isMesh) return;
+      for (const m of [].concat(o.material || [])) {
+        if (!m || m.emissiveIntensity === undefined) continue;
+        if (m.name?.includes("EyeIris") && m.emissiveMap) { m.emissiveIntensity = eye * EYE_EMISSION_GAIN; found.eye = true; }
+        else if (m.name?.includes("_CLOTH") && m.emissiveMap) { m.emissiveIntensity = outfit * OUTFIT_EMISSION_GAIN; found.outfit = true; }
+      }
+    });
+    glowFound = found;
+  }
+  function irisGlowColor(mat) {
+    try {
+      const img = mat.map?.image; if (!img) return null;
+      const c = document.createElement("canvas"); c.width = c.height = 32;
+      const g = c.getContext("2d", { willReadFrequently: true }); g.drawImage(img, 0, 0, 32, 32);
+      const px = g.getImageData(0, 0, 32, 32).data; let r = 0, gr = 0, b = 0, n = 0;
+      for (let i = 0; i < px.length; i += 4) {
+        if (px[i + 3] < 128) continue;
+        if (Math.max(px[i], px[i + 1], px[i + 2]) < 60) continue;   // skip the pupil and the dark ring
+        r += px[i]; gr += px[i + 1]; b += px[i + 2]; n++;
+      }
+      if (!n) return null;
+      const col = new THREE.Color(r / n / 255, gr / n / 255, b / n / 255), hsl = {};
+      col.getHSL(hsl); col.setHSL(hsl.h, Math.min(1, hsl.s * 1.2 + 0.1), Math.max(0.5, hsl.l));
+      return col;
+    } catch { return null; }
+  }
+  // Lumi's addEyeGlow: a halo sprite on each eye bone, at the middle of that eye's iris vertices
+  function addEyeGlow(v) {
+    let irisMesh = null, iris = null;
+    v.scene.traverse((o) => {
+      if (!o.isMesh) return;
+      for (const m of [].concat(o.material)) {
+        if (m?.name?.includes("EyeIris") && m.emissive && (m.emissive.r + m.emissive.g + m.emissive.b) > 0) { irisMesh = o; iris = m; }
+      }
+    });
+    if (!iris) return;
+    const bones = ["leftEye", "rightEye"].map((n) => v.humanoid?.getNormalizedBoneNode(n)).filter(Boolean);
+    if (bones.length < 2) return;
+    v.scene.updateMatrixWorld(true);
+    irisMesh.skeleton?.update();
+    const bw = bones.map((b) => b.getWorldPosition(new THREE.Vector3()));
+    const sums = bones.map(() => new THREE.Vector3()), counts = bones.map(() => 0), p = new THREE.Vector3();
+    const geo = irisMesh.geometry, index = geo.index, mats = [].concat(irisMesh.material), used = new Set();
+    for (const grp of geo.groups) {
+      if (mats[grp.materialIndex] !== iris) continue;
+      for (let i = grp.start; i < grp.start + grp.count; i++) used.add(index ? index.getX(i) : i);
+    }
+    for (const i of used) {
+      if (irisMesh.isSkinnedMesh) irisMesh.getVertexPosition(i, p); else p.fromBufferAttribute(geo.attributes.position, i);
+      p.applyMatrix4(irisMesh.matrixWorld);
+      const k = p.distanceToSquared(bw[0]) <= p.distanceToSquared(bw[1]) ? 0 : 1;
+      sums[k].add(p); counts[k]++;
+    }
+    const color = irisGlowColor(iris) || new THREE.Color(0.3, 0.7, 1);
+    const cv = document.createElement("canvas"); cv.width = cv.height = 128;
+    const g = cv.getContext("2d"), grad = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+    grad.addColorStop(0, "rgba(255,255,255,0.9)"); grad.addColorStop(0.25, "rgba(255,255,255,0.45)");
+    grad.addColorStop(0.6, "rgba(255,255,255,0.12)"); grad.addColorStop(1, "rgba(255,255,255,0)");
+    g.fillStyle = grad; g.fillRect(0, 0, 128, 128);
+    const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace;
+    bones.forEach((bone, k) => {
+      if (!counts[k]) return;
+      const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, color, transparent: true, opacity: EYE_GLOW_OPACITY,
+        blending: THREE.NormalBlending, depthWrite: false, depthTest: true }));   // normal blend: additive just whitens pale skin
+      sp.name = "eyeGlowHalo"; sp.scale.setScalar(EYE_GLOW_SIZE); sp.renderOrder = 10;
+      sp.position.copy(bone.worldToLocal(sums[k].divideScalar(counts[k]))); sp.position.z += EYE_GLOW_FORWARD;
+      bone.add(sp);
     });
   }
   // Everything the model put on the GPU goes with it: geometry, materials and textures. (Only the geometry used to be
@@ -453,6 +567,10 @@ export function createRoom(canvas, { colors, getAnalyser }) {
       motion?.configure(motionCfg);
       if (!opts.orbit) resetOrbit(true);
     },
+    // Settings -> Avatar -> Lighting (also a live preview while a slider moves)
+    setLighting(l = {}) { lighting = { ...LIGHT_DEFAULTS, ...l }; applyLighting(); },
+    // does this avatar have glowing eyes / lit trim for the glow sliders to change?
+    glowFound: () => ({ ...glowFound }),
     ripple(kind = "ripple") { rippleColor = (col[kind] || col.ripple).clone(); rippleStart = clock.elapsedTime; },
     // a one-off reaction from the avatar: "done" (a nod and a smile), "error" (a wince), "notice"
     react(kind) { motion?.react(kind); },

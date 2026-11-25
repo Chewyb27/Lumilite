@@ -433,6 +433,24 @@ fn unified(old: &str, new: &str, path: &str, ctx_lines: usize) -> String {
     similar::TextDiff::from_lines(old, new).unified_diff().context_radius(ctx_lines).header(path, path).to_string()
 }
 
+/// The protected pattern (Settings -> Work rules) a workspace path falls under, if any. A pattern matches the
+/// path from the workspace root or the file's name; a folder ("assets" or "assets/") covers everything in it.
+pub fn protected_by(st: &Value, ws: &str, p: &Path) -> Option<String> {
+    let rel = rel_of(ws, p);
+    let base = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    crate::persona::protected_patterns(st).into_iter().find(|pat| {
+        let pat_t = pat.trim_start_matches("./").trim_end_matches('/');
+        fnmatch(&rel, pat_t) || fnmatch(&base, pat_t) || fnmatch(&rel, &format!("{pat_t}/*"))
+    })
+}
+
+fn refuse_protected(ctx: &Ctx, p: &Path, rel: &str) -> Result<(), Fail> {
+    match protected_by(&ctx.settings, &ctx.workspace, p) {
+        Some(pat) => Err(Fail::Refused(format!("{rel} is protected by your user (matches \"{pat}\" in Settings -> Work rules). Don't change it; tell them what you'd have done."))),
+        None => Ok(()),
+    }
+}
+
 fn gate(name: &str, a: &Value, ctx: &Ctx) -> Result<(String, String, String, bool, String), Fail> {
     let ws = &ctx.workspace;
     let level = ctx.settings["git_level"].as_str().unwrap_or("none");
@@ -447,18 +465,23 @@ fn gate(name: &str, a: &Value, ctx: &Ctx) -> Result<(String, String, String, boo
     match name {
         "read_file" | "list_dir" | "glob" | "search" | "delete_file" => {
             let verb = if name == "delete_file" { "delete" } else { "read" };
-            resolve(ws, a_str(a, "path"), verb != "read")?;
+            let p = resolve(ws, a_str(a, "path"), verb != "read")?;
+            if verb == "delete" {
+                refuse_protected(ctx, &p, a_str(a, "path"))?;
+            }
             Ok((format!("{verb} {}", a_str(a, "path")), String::new(), a_str(a, "path").to_string(), false, String::new()))
         }
         "write_file" => {
             let rel = need_str(a, "path")?;
             let p = resolve(ws, rel, true)?;
+            refuse_protected(ctx, &p, rel)?;
             let old = std::fs::read_to_string(&p).unwrap_or_default();
             Ok((format!("write {rel}"), unified(&old, a_str(a, "content"), rel, 2), rel.to_string(), false, String::new()))
         }
         "edit_file" => {
             let rel = need_str(a, "path")?;
-            resolve(ws, rel, true)?;
+            let p = resolve(ws, rel, true)?;
+            refuse_protected(ctx, &p, rel)?;
             Ok((format!("edit {rel}"), unified(a_str(a, "old_text"), a_str(a, "new_text"), rel, 1), rel.to_string(), false, String::new()))
         }
         "run_command" => {
@@ -585,6 +608,26 @@ mod tests {
         assert!(fnmatch("src/a/b.py", "**/*.py"));
         assert!(!fnmatch("main.rs", "*.py"));
         assert!(fnmatch("a1.txt", "a[0-9].txt"));
+    }
+
+    #[test]
+    fn protected_files_are_refused() {
+        let dir = std::env::temp_dir().join(format!("ln-ws-{}", sys::hex_id(6)));
+        std::fs::create_dir_all(dir.join("assets")).unwrap();
+        std::fs::write(dir.join("keep.txt"), "x").unwrap();
+        let ws = dir.to_string_lossy().to_string();
+        let st = json!({"work": {"protected": [".env", "assets/", "*.lock"]}});
+        let mut ctx = Ctx { workspace: ws.clone(), settings: st.clone(), images: vec![] };
+        assert!(protected_by(&st, &ws, &dir.join("assets/a/b.png")).is_some());
+        assert!(protected_by(&st, &ws, &dir.join("sub/Cargo.lock")).is_some());
+        assert!(protected_by(&st, &ws, &dir.join(".env")).is_some());
+        assert!(protected_by(&st, &ws, &dir.join("src/main.rs")).is_none());
+        let (ok, msg) = call("write_file", &json!({"path": "assets/x.txt", "content": "no"}), &mut ctx);
+        assert!(!ok && msg.contains("protected"), "{msg}");
+        assert!(!dir.join("assets/x.txt").exists());
+        let (ok, _) = call("read_file", &json!({"path": "keep.txt"}), &mut ctx);
+        assert!(ok, "reading is still fine");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

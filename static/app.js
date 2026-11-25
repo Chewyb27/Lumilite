@@ -152,6 +152,7 @@ export function applyLook(settings) {
   if (app.room) app.room.setColors(palettes.roomColors(p));
   else app.room = createRoom($(".room-canvas"), { colors: palettes.roomColors(p), getAnalyser: liveAnalyser });
   app.room.configure({ camera: settings.camera, motion: settings.motion, performance: settings.performance });
+  app.room.setLighting(settings.lighting);
   const key = JSON.stringify(palettes.mindPalette(p));
   if (app.mapKey !== key) {
     app.map?.destroy();

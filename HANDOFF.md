@@ -16,8 +16,7 @@ model via model_fetch, start/stop in a kill-on-close job object, real-hardware c
 model-then-voice), provider kind `local`, `local.*` settings, voice device from the setup, `static/local_config.js`
 in Settings ("This PC") and as setup stage 6. Docs: docs/local_models.md (top), docs/architecture.md.
 
-Verified (separate copy, `LUMINITE_HOME=D:\Bonsai
-ite-home`, its own components folder, `LUMINITE_FAKE_HW` for an
+Verified (separate copy, `LUMINITE_HOME=D:\Bonsai\nite-home`, its own components folder, `LUMINITE_FAKE_HW` for an
 idle 8 GB / 32 GB PC): bars and legends; Bonsai GPU picked -> voice auto moves to the processor; context slider
 stops at 16K with struck-out sizes; GPU voice disabled with "needs 3.2 GB more"; Qwen3.6 split offload refuses
 below 29 of 40; per-option reasons; the server build download (GitHub, checksum, unpack, cleanup) in the app;

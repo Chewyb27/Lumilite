@@ -28,9 +28,10 @@ Press **Test the connection**. Then choose the folder your AI works in from the 
 
 - **Small and quick.** One Rust process (8 MB exe) and the WebView2 that is already part of Windows. The backend
   idles at about 17 MB of memory (the Python version it replaces used about 61 MB) and the window opens at once.
-- **Characters.** Reina (red, white and black), Neri (light blue, teal and green), Mika (white, brown and orange),
-  Evan (blue) and Vire (pale gold) come with it, each with their own personality, colours and voice; setup asks which
-  to start with, or lets you create your own. Each keeps their own memories, conversations, avatar and voice. Switch
+- **Characters.** Reina (red, white and black), Neri (light blue, teal and green), Ember (white, brown and orange),
+  Evan (blue) and Vire (pale gold) come with it, each with their own personality, colours and voice (Reina, Neri and
+  Ember with their 3D avatars too); setup asks which to start with, or lets you create your own. Each keeps their own
+  memories, conversations, avatar, voice, model and workspace folder. Switch
   from the name in the top bar.
 - **Updates from inside the app.** Settings → About → Check for updates (and a pill in the top bar when one is
   waiting): every push to main is built and published; installing keeps your data and reopens the app.

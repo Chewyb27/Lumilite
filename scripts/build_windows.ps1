@@ -70,6 +70,8 @@ Copy-Item -Recurse static "$app\static"
 Copy-Item -Recurse engines "$app\engines"
 New-Item -ItemType Directory -Force "$app\assets\voices" | Out-Null
 Copy-Item assets\voices\*.wav "$app\assets\voices"
+New-Item -ItemType Directory -Force "$app\assets\avatars" | Out-Null
+Copy-Item assets\avatars\*.vrm "$app\assets\avatars"
 Copy-Item $uvExe "$app\bin\uv.exe"
 Copy-Item LICENSE, THIRD_PARTY.md, THIRD_PARTY_LICENSES.txt $app
 Get-ChildItem -Recurse "$app\engines" -Filter "__pycache__" | Remove-Item -Recurse -Force

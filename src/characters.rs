@@ -1,14 +1,17 @@
 //! Characters (profiles): more than one companion, switched from the top bar. Each has her own folder,
 //! <data>\characters\<id>\, with her own memories, personality sheet, journal and conversations (mind\), avatar,
 //! voice, and character.json: name, pronouns, personality seed, palette, voice description and reference, avatar.
-//! Her model (provider, model, thinking level, backups) is hers too, once chosen while she's active; until then she
-//! uses the shared one. Everything else is shared (keys, approvals, git level, workspace, camera, animations, Discord).
+//! Her model (provider, model, thinking level, backups) and her workspace folder (with its recent list) are hers too,
+//! once chosen while she's active; until then she uses the shared ones. Everything else is shared (keys, approvals,
+//! git level, camera, animations, Discord).
 //!
-//! Five come with the app: Reina (red, white and black), Neri (light blue, teal and green), Mika (white, brown and
+//! Five come with the app: Reina (red, white and black), Neri (light blue, teal and green), Ember (white, brown and
 //! orange), Evan (blue) and Vire (pale gold), each with a personality to start from and a voice description in the
-//! same family. The voice itself is assets\voices\<id>.wav, designed from that description with the voice designer;
-//! a preset without one yet (Evan, Vire) starts with only the description. Setup's Name stage picks which one is
-//! active (or makes a character of your own); the others stay in the top bar's menu.
+//! same family. The voice itself is assets\voices\<id>.wav, designed from that description with the voice designer,
+//! and Reina, Neri and Ember come with their avatars too (assets\avatars\<id>.vrm), worn from the start. A preset
+//! without them (Evan, Vire) starts with only the description. Setup's Name stage picks which one is active (or makes
+//! a character of your own); the others stay in the top bar's menu. Ember was called Mika until 2026-11-28; an install
+//! that has her is moved over once (ensure()).
 //!
 //! An install from before characters is moved in once: its mind\, avatars\ and voices\ become the folder of a
 //! character named after it, and her own settings move out of settings.json into her character.json.
@@ -19,9 +22,10 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 /// The settings that belong to a character (the rest of settings.json is shared).
-pub const CHAR_KEYS: &[&str] = &["name", "pronouns", "personality_seed", "palette", "avatar", "tagline", "preset", "provider"];
-/// Kept in settings.json too, as the default for a character who hasn't chosen her own (the model).
-pub const SHARED_DEFAULTS: &[&str] = &["provider"];
+pub const CHAR_KEYS: &[&str] =
+    &["name", "pronouns", "personality_seed", "palette", "avatar", "tagline", "preset", "provider", "workspace", "recent_workspaces"];
+/// Kept in settings.json too, as the default for a character who hasn't chosen her own (the model, the workspace).
+pub const SHARED_DEFAULTS: &[&str] = &["provider", "workspace", "recent_workspaces"];
 /// ...and these parts of "voice" (the engine and autoplay are shared).
 pub const CHAR_VOICE: &[&str] = &["reference", "design_prompt", "fish_reference_id"];
 
@@ -59,10 +63,10 @@ stays calm when things break, and points out risks gently instead of lecturing. 
         voice: "a 20 year old girl, a bright, warm and friendly voice, a little lighter and more playful, with a very subtle british accent",
     },
     Preset {
-        id: "mika",
-        name: "Mika",
+        id: "ember",
+        name: "Ember",
         tagline: "Just another day... I guess.",
-        palette: "mika",
+        palette: "ember",
         pronouns: "she/her",
         personality: "Calm, observant and quiet: says little, notices a lot. Deadpan and understated; on the surface it's usually \
 \"...it's fine\", but she cares deeply about the people she works with and about their work. Spots the small detail everyone \
@@ -132,6 +136,70 @@ fn preset_voice(id: &str) -> Option<PathBuf> {
     p.is_file().then_some(p)
 }
 
+fn preset_avatar(id: &str) -> Option<PathBuf> {
+    let p = paths::app_root().join("assets").join("avatars").join(format!("{id}.vrm"));
+    p.is_file().then_some(p)
+}
+
+/// Give a preset character the voice and avatar that come with her, where she has none of her own yet (a new
+/// character, or one made before they were bundled). Never replaces what the user chose. True when c changed.
+fn add_preset_files(id: &str, preset: &str, c: &mut Value) -> bool {
+    let dir = paths::characters_dir().join(id);
+    let mut changed = false;
+    let has = |sub: &str, f: &Value| f.as_str().is_some_and(|f| !f.is_empty() && dir.join(sub).join(f).is_file());
+    if !has("voices", &c["voice"]["reference"]) {
+        if let Some(wav) = preset_voice(preset) {
+            let _ = std::fs::create_dir_all(dir.join("voices"));
+            if std::fs::copy(wav, dir.join("voices").join("reference.wav")).is_ok() {
+                c["voice"]["reference"] = json!("reference.wav");
+                changed = true;
+            }
+        }
+    }
+    if !has("avatars", &c["avatar"]["file"]) {
+        if let Some(vrm) = preset_avatar(preset) {
+            let name = "avatar.vrm".to_string(); // the one file GET /api/avatar serves
+            let _ = std::fs::create_dir_all(dir.join("avatars"));
+            if std::fs::copy(vrm, dir.join("avatars").join(&name)).is_ok() {
+                c["avatar"] = json!({"file": name, "enabled": true});
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+/// Mika is called Ember now: move an existing Mika (her folder, preset, palette, and her name if it is still the
+/// preset's) over once, keeping her memories and conversations. A Mika the user renamed keeps her name.
+fn migrate_mika(root: &std::path::Path, made: &mut [String]) -> bool {
+    let mut changed = false;
+    for m in made.iter_mut() {
+        if m == "mika" {
+            *m = "ember".into();
+            changed = true;
+        }
+    }
+    let old = root.join("mika");
+    if old.join("character.json").is_file() && !root.join("ember").exists() {
+        let mut c = read("mika");
+        if c["preset"] == "mika" && std::fs::rename(&old, root.join("ember")).is_ok() {
+            c["preset"] = json!("ember");
+            if c["palette"] == "mika" {
+                c["palette"] = json!("ember");
+            }
+            if c["name"] == "Mika" {
+                c["name"] = json!("Ember");
+            }
+            let _ = write("ember", &c);
+            if paths::active_character() == "mika" {
+                paths::set_active_character("ember");
+            }
+            changed = true;
+        }
+    }
+    changed
+}
+
 /// A new character from a preset (or a blank one). Returns her id.
 pub fn create_from(preset: Option<&Preset>, name: &str) -> Result<String, String> {
     let id = unique_id(preset.map(|p| p.id).filter(|_| name.is_empty()).unwrap_or(if name.is_empty() { "companion" } else { name }));
@@ -146,15 +214,13 @@ pub fn create_from(preset: Option<&Preset>, name: &str) -> Result<String, String
         c["palette"] = json!(p.palette);
         c["personality_seed"] = json!(p.personality);
         c["voice"]["design_prompt"] = json!(p.voice);
-        if let Some(wav) = preset_voice(p.id) {
-            let to = dir.join("voices");
-            let _ = std::fs::create_dir_all(&to);
-            if std::fs::copy(wav, to.join("reference.wav")).is_ok() {
-                c["voice"]["reference"] = json!("reference.wav");
-            }
-        }
     }
     write(&id, &c)?;
+    if let Some(p) = preset {
+        if add_preset_files(&id, p.id, &mut c) {
+            write(&id, &c)?;
+        }
+    }
     Ok(id)
 }
 
@@ -209,6 +275,21 @@ pub fn ensure() {
         paths::set_active_character(&id);
         changed = true;
     }
+    // once, on the update that renamed Mika: the general "Ember" palette became "Cinder" (Ember is her palette now),
+    // so whoever chose it keeps the same colours
+    if made.iter().any(|m| m == "mika") {
+        if global["palette"] == "ember" {
+            global["palette"] = json!("cinder");
+        }
+        for id in list_ids() {
+            let mut c = read(&id);
+            if c["palette"] == "ember" {
+                c["palette"] = json!("cinder");
+                let _ = write(&id, &c);
+            }
+        }
+    }
+    changed |= migrate_mika(&root, &mut made);
     for p in PRESETS {
         if made.iter().any(|m| m == p.id) {
             continue;
@@ -218,6 +299,15 @@ pub fn ensure() {
         }
         made.push(p.id.to_string());
         changed = true;
+    }
+    // preset characters made before their avatars and voices were bundled get them now (only where they have none)
+    for id in list_ids() {
+        let mut c = read(&id);
+        if let Some(p) = c["preset"].as_str().map(String::from) {
+            if add_preset_files(&id, &p, &mut c) {
+                let _ = write(&id, &c);
+            }
+        }
     }
     if paths::active_character().is_empty() || !root.join(paths::active_character()).exists() {
         let first = list_ids().into_iter().next().unwrap_or_else(|| "reina".into());

@@ -2,7 +2,29 @@
 
 Written for a model that has never seen the original conversation. Keep it current after every milestone.
 
-## Latest: 2026-11-27, Settings -> This PC: run a model locally, with memory and speed bars
+## Latest: 2026-11-28, preset avatars, Ember, and a workspace per character
+
+The user asked for Reina, Neri and Mika to come with their avatars (their builds Reina_cb, Neri_cb2, Mika_cb) and
+voices, selected by default; Mika renamed Ember; and each character's workspace folder to be her own like her model.
+
+- `assets/avatars/{reina,neri,ember}.vrm` (34 / 30 / 64 MB) made from the user's builds with `scripts/pack_avatar.py`:
+  4K normal maps to 2K, thumbnail 512, PNGs recompressed (197 -> 128 MB); meta name set, redistribution and
+  modification allowed with credit (the builds had VRoid's "no redistribution" defaults), sexual/violent/political
+  use still not allowed; material/image names lose the builder's "Lumi_" prefix. Checked before bundling: metadata,
+  material, mesh and image names hold only VRoid (N00_) and builder (CB_) parts, no file paths or unrelated terms.
+  Installer: 97.6 MB (updater cap raised to 512 MB).
+- Presets get `avatars/avatar.vrm` (the one file GET /api/avatar serves) and `voices/reference.wav` when created,
+  and existing preset characters without their own get them at startup; one the user chose is never replaced.
+- Mika -> Ember (`id`, name, palette, `assets/voices/ember.wav`); `migrate_mika` renames an existing folder once,
+  keeps memories, conversations and a renamed name. The general "Ember" palette became "Cinder" in the same pass.
+- `workspace` and `recent_workspaces` are character keys with a shared default (same as `provider`).
+
+Verified: fresh install in an empty folder (three presets with avatar + voice, all three rendered in the room);
+upgrade on a copy of the user's real data (Mika -> Ember with her memory file, voice, and the new avatar; Reina,
+Neri and Vire kept their own avatars; characters_made updated); workspaces per character across switches;
+cargo test 40 pass; full build + installer. Not verified: the Cinder move on a real install that used it.
+
+## Earlier: 2026-11-27, Settings -> This PC: run a model locally, with memory and speed bars
 
 Why: testing Bonsai 2.5 27B for Lumi-Nite on the user's RTX 3060 Ti showed Bonsai (6.3 GB) and Chatterbox on CUDA
 (~3.5 GB) don't share 8 GB, and that Windows silently spills instead of failing (100 -> 8.5 tokens/s once the avatar

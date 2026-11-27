@@ -29,7 +29,7 @@ pub const COMMIT: &str = match option_env!("LUMINITE_COMMIT") {
     None => "",
 };
 const DEFAULT_REPO: &str = "Chewyb27/Lumi-Nite";
-const MAX_INSTALLER: u64 = 200 << 20;
+const MAX_INSTALLER: u64 = 512 << 20; // the preset avatars made the installer ~150 MB
 
 static CACHE: Mutex<Option<(Instant, Value)>> = Mutex::new(None);
 static PROGRESS: Mutex<Value> = Mutex::new(Value::Null);

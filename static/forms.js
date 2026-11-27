@@ -463,6 +463,7 @@ export function personalityForm(el, st) {
 // Where the thinking happens. The local servers come first: they are free, private and need no key, and for Ollama
 // the app can start the server and download a model itself (luminite/local_models.py).
 const KINDS = {
+  local: ["The model Lumi-Nite runs", "Chosen, downloaded and started in Settings → This PC, which shows what fits this PC.", "local"],
   ollama: ["Ollama", "Easiest way to run a model on this PC. Lumi-Nite can start it and download a model for you.", "local"],
   lmstudio: ["LM Studio", "A desktop app with its own model browser. Load a model there and switch its server on.", "local"],
   llamacpp: ["llama.cpp server", "For people who already run llama-server with their own .gguf file.", "local"],
@@ -471,9 +472,9 @@ const KINDS = {
 };
 const DEFAULT_URLS = {
   nim: "https://integrate.api.nvidia.com/v1", openai: "https://api.openai.com/v1",
-  ollama: "http://127.0.0.1:11434/v1", llamacpp: "http://127.0.0.1:8080/v1", lmstudio: "http://127.0.0.1:1234/v1",
+  local: "", ollama: "http://127.0.0.1:11434/v1", llamacpp: "http://127.0.0.1:8080/v1", lmstudio: "http://127.0.0.1:1234/v1",
 };
-const DEFAULT_MODELS = { nim: "z-ai/glm-5.3-flash", ollama: "", llamacpp: "local", lmstudio: "", openai: "" };
+const DEFAULT_MODELS = { nim: "z-ai/glm-5.3-flash", local: "", ollama: "", llamacpp: "local", lmstudio: "", openai: "" };
 const GUIDE = "https://github.com/Chewyb27/Lumi-Nite/blob/main/docs/local_models.md";
 const link = (href, text) => `<a href="${href}" target="_blank" rel="noopener">${text}</a>`;
 
@@ -535,8 +536,19 @@ export function keysForm(el, st) {
   // ---- the local panel: what is running on this PC, what is missing, and the next step
   function renderLocal() {
     box.hidden = !isLocal();
+    qa(el, ".url, .model").forEach((x) => { x.closest(".field").hidden = kind === "local"; });
     if (!isLocal()) return;
-    if (!scan) { box.innerHTML = `<p class="hint">Looking for model servers on this PC…</p>`; return; }
+    if (kind === "local") {
+      // the model Lumi-Nite runs itself: everything about it lives in Settings -> This PC
+      const run = scan?.local?.server || {}, chosen = st.settings.local?.chat?.model;
+      box.innerHTML = `<div class="status">${run.state === "ready" ? `<i class="dot on"></i><b>${esc(run.name)} is running on this PC</b>`
+          : run.state === "starting" ? `<i class="dot on"></i><b>${esc(run.name)} is loading…</b>`
+          : `<i class="dot off"></i><b>${chosen ? "The chosen model isn't running" : "No model chosen yet"}</b>`}</div>
+        <p class="hint">Choose the model, how much context it gets and where the voice runs in <b>Settings → This PC</b>
+          ${document.querySelector(".modal.setup")?.hidden === false ? "(the stage before this one)" : ""}. It shows what fits this PC.</p>`;
+      return;
+    }
+    if (!scan?.servers) { box.innerHTML = `<p class="hint">Looking for model servers on this PC…</p>`; return; }
     const srv = scan.servers.find((x) => x.kind === kind) || { models: [] };
     const hw = scan.hardware, sug = scan.suggestion, pull = scan.pull || {};
     const chosen = q(el, ".model").value.trim();
@@ -617,6 +629,11 @@ export function keysForm(el, st) {
   }
   async function rescan(say = false) {
     if (!isLocal()) return;
+    if (kind === "local") {
+      try { scan = { ...(scan || {}), local: await get("/api/local/status") }; } catch { return; }
+      if (el.isConnected) renderLocal();
+      return;
+    }
     try { scan = await get("/api/local/scan"); } catch (e) { box.innerHTML = `<p class="bad-text">${esc(e.message)}</p>`; return; }
     if (!el.isConnected) return;
     const keep = q(box, ".l-other")?.value || "";

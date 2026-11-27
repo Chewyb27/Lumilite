@@ -22,6 +22,8 @@ mod hermes;
 mod keystore;
 mod llm;
 mod local_models;
+mod local_plan;
+mod local_server;
 mod mind_store;
 mod mindviz;
 mod model_fetch;
@@ -75,9 +77,9 @@ fn main() {
     if settings::b(&st, &["discord", "autostart"], false) {
         let _ = discord::start();
     }
-    if settings::s(&st, &["voice", "engine"]) == "chatterbox" {
-        voice::warm_up(); // the speech engine loads in the background, so the first reply isn't kept waiting
-    }
+    // the model on this PC first (if one is set up and there's room for it), then the speech engine, both in the
+    // background, so the first reply isn't kept waiting and speech never takes the card the model needs
+    local_server::autostart();
 
     if serve {
         attach_console();
@@ -99,6 +101,7 @@ fn main() {
     }
     discord::stop();
     voice::shutdown();
+    local_server::shutdown();
 }
 
 mod window {

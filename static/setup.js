@@ -1,9 +1,10 @@
-// First run (or "Run setup again"): storage -> name -> avatar -> voice -> personality -> keys, in stages you can move
+// First run (or "Run setup again"): storage -> name -> avatar -> voice -> personality -> this PC -> keys, in stages you can move
 // back and forth through freely. Only the name and keys are needed to finish; the rest can be skipped and done later.
 
 import { get, post, toast, esc } from "./api.js";
 import { afterSettingsChange, ui } from "./app.js";
 import { storageForm, nameForm, avatarForm, voiceForm, personalityForm, keysForm } from "./forms.js";
+import { localConfigForm } from "./local_config.js";
 
 const STAGES = [
   ["storage", "Storage", (el, st) => storageForm(el, st, { setup: true })],
@@ -11,6 +12,7 @@ const STAGES = [
   ["avatar", "Avatar", avatarForm],
   ["voice", "Voice", voiceForm],
   ["personality", "Personality", personalityForm],
+  ["local", "This PC", (el, st) => localConfigForm(el, st, { setup: true })],
   ["keys", "Brain", keysForm],
 ];
 
@@ -29,7 +31,7 @@ export async function openSetup(startAt = 0) {
         <div class="pane"></div>
         <footer>
           <button class="back" ${i === 0 ? "disabled" : ""}>Back</button>
-          <span class="hint">${i === 2 || i === 3 ? "Optional -- skip it if you like." : ""}</span>
+          <span class="hint">${i === 2 || i === 3 || i === 5 ? "Optional -- skip it if you like." : ""}</span>
           <div class="spacer"></div>
           ${st.setup_complete ? '<button class="close">Close</button>' : ""}
           <button class="primary next">${i === STAGES.length - 1 ? "Finish" : "Next"}</button>

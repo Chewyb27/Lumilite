@@ -133,6 +133,10 @@ pub struct Gpu {
     pub name: String,
     pub total_mb: u64,
     pub free_mb: u64,
+    /// In use by every program, as the driver counts it (0 when not reported).
+    pub used_mb: u64,
+    /// The driver's version, e.g. "610.88" (empty when not reported).
+    pub driver: String,
 }
 
 pub fn parse_gpus(text: &str) -> Vec<Gpu> {
@@ -142,7 +146,13 @@ pub fn parse_gpus(text: &str) -> Vec<Gpu> {
             if p.len() < 3 {
                 return None;
             }
-            Some(Gpu { name: p[0].to_string(), total_mb: p[1].parse::<f64>().ok()? as u64, free_mb: p[2].parse::<f64>().ok()? as u64 })
+            Some(Gpu {
+                name: p[0].to_string(),
+                total_mb: p[1].parse::<f64>().ok()? as u64,
+                free_mb: p[2].parse::<f64>().ok()? as u64,
+                used_mb: p.get(3).and_then(|x| x.parse::<f64>().ok()).unwrap_or(0.0) as u64,
+                driver: p.get(4).map(|x| x.to_string()).unwrap_or_default(),
+            })
         })
         .collect()
 }
@@ -156,7 +166,7 @@ pub fn gpus() -> Vec<Gpu> {
     });
     let Some(exe) = exe else { return vec![] };
     let mut c = command(exe);
-    c.args(["--query-gpu=name,memory.total,memory.free", "--format=csv,noheader,nounits"]);
+    c.args(["--query-gpu=name,memory.total,memory.free,memory.used,driver_version", "--format=csv,noheader,nounits"]);
     match run_capture(c, Duration::from_secs(15)) {
         Ok(o) if o.code == Some(0) => parse_gpus(&o.stdout),
         _ => vec![],
@@ -174,6 +184,78 @@ pub fn ram_gb() -> f64 {
         }
     }
     0.0
+}
+
+/// Memory free for new programs right now, in GiB (0 when unknown).
+pub fn ram_free_gb() -> f64 {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        let mut ms: MEMORYSTATUSEX = std::mem::zeroed();
+        ms.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+        if GlobalMemoryStatusEx(&mut ms) != 0 {
+            return ms.ullAvailPhys as f64 / (1u64 << 30) as f64;
+        }
+    }
+    0.0
+}
+
+/// Processor threads (logical cores).
+pub fn cpu_threads() -> usize {
+    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4)
+}
+
+/// (memory speed in MT/s, number of sticks), read once from Windows; (0, 0) when unknown. Only used to compare how
+/// fast models that spill into memory will be, so a rough figure is enough.
+pub fn ram_speed() -> (u32, u32) {
+    static CACHE: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
+    *CACHE.get_or_init(|| {
+        let mut c = command("powershell");
+        c.args(["-NoProfile", "-NonInteractive", "-Command",
+                "Get-CimInstance Win32_PhysicalMemory | ForEach-Object { \"$($_.ConfiguredClockSpeed) $($_.Speed)\" }"]);
+        match run_capture(c, Duration::from_secs(20)) {
+            Ok(o) if o.code == Some(0) => parse_ram_speed(&o.stdout),
+            _ => (0, 0),
+        }
+    })
+}
+
+pub fn parse_ram_speed(text: &str) -> (u32, u32) {
+    let mut sticks = 0;
+    let mut speed = 0;
+    for line in text.lines() {
+        let nums: Vec<u32> = line.split_whitespace().filter_map(|w| w.parse().ok()).filter(|n| *n > 0).collect();
+        if let Some(n) = nums.first() {
+            sticks += 1;
+            speed = if speed == 0 { *n } else { speed.min(*n) };
+        }
+    }
+    (speed, sticks)
+}
+
+/// Make `child` end when this app ends, however it ends (a crash included): it joins a job object that Windows
+/// closes, killing everything in it, when the app's last handle goes. For servers with no parent watch of their own.
+pub fn end_with_app(child: &Child) {
+    #[cfg(windows)]
+    unsafe {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::*;
+        static JOB: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        let job = *JOB.get_or_init(|| {
+            let h = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if h.is_null() {
+                return 0;
+            }
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            SetInformationJobObject(h, JobObjectExtendedLimitInformation, &info as *const _ as *const _,
+                                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32);
+            h as usize
+        });
+        if job != 0 {
+            AssignProcessToJobObject(job as _, child.as_raw_handle() as _);
+        }
+    }
 }
 
 pub fn disk_free(p: &Path) -> u64 {

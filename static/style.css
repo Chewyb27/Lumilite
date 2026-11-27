@@ -394,3 +394,43 @@ body.sessions-closed .sessions { margin-left: -236px; opacity: 0; pointer-events
 .ch-card .ch-text span { white-space: normal; }
 .ch-plus { display: grid; place-items: center; background: var(--panel-2); color: var(--muted); font-size: 16px; }
 .ch-row { align-items: center; }
+
+/* Settings -> This PC (local_config.js): bars for graphics memory, memory and speed, then the choices */
+.lc-bars { position: sticky; top: -18px; z-index: 2; background: var(--panel); margin: 0 -22px 6px; padding: 10px 22px 8px;
+  border-bottom: 1px solid var(--line); display: grid; gap: 8px; }
+.lc-bar-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; font-size: 13px; }
+.lc-bar-head .hint { font-weight: normal; }
+.lc-track { position: relative; height: 12px; border-radius: 6px; background: var(--panel-2); display: flex; overflow: visible; margin-top: 4px; }
+.lc-track .seg { display: block; height: 100%; transition: width .35s; }
+.lc-track .seg:first-child { border-radius: 6px 0 0 6px; }
+.lc-track.speed .seg { background: linear-gradient(90deg, var(--warm), var(--accent-2)); border-radius: 6px; }
+.lc-bar.over .lc-track { box-shadow: 0 0 0 1px var(--danger); }
+.lc-bar.over .seg[data-part="chat"], .lc-bar.over .seg[data-part="speech"] { background: var(--danger) !important; }
+.lc-limit { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--text); opacity: .7; border-radius: 1px; }
+.lc-legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 11px; color: var(--muted); margin-top: 3px; }
+.lc-legend i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+.lc-speeds { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.lc-note { margin: 0; }
+.lc-warning { margin: 8px 0; }
+.lc-model { cursor: default; }
+.lc-model[data-id=""] { cursor: pointer; }
+.lc-model.off { opacity: .6; }
+.lc-model .row b { display: inline; }
+.lc-tag { font-size: 11px; padding: 1px 8px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); }
+.lc-tag.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, var(--line)); }
+.lc-why { margin: 6px 0 0; font-size: 12px; }
+.lc-modes { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 6px; margin-top: 8px; }
+.lc-mode, .lc-sp { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; text-align: left; padding: 7px 10px; }
+.lc-mode.on, .lc-sp.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-ink); }
+.lc-mode:disabled, .lc-sp:disabled { opacity: .45; cursor: not-allowed; }
+.lc-mini { display: block; width: 100%; height: 4px; border-radius: 2px; background: var(--panel-2); overflow: hidden; }
+.lc-mini i { display: block; height: 100%; background: linear-gradient(90deg, var(--warm), var(--accent-2)); }
+.lc-tunebox { border: 1px solid var(--line); border-radius: 10px; padding: 4px 12px; margin: 8px 0 4px; }
+.lc-val { float: right; color: var(--accent-ink); font-weight: 600; }
+.lc-ticks { display: flex; justify-content: space-between; font-size: 10px; color: var(--muted); padding: 0 2px; }
+.lc-ticks i { font-style: normal; }
+.lc-ticks i.no { opacity: .35; text-decoration: line-through; }
+.lc-speech-opts { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.lc-actions { margin-top: 14px; }
+.lc-state { min-height: 1em; margin: 6px 0 0; }
+.lc-small { font-size: 11px; }

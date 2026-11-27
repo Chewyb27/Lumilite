@@ -2,7 +2,33 @@
 
 Written for a model that has never seen the original conversation. Keep it current after every milestone.
 
-## Latest: 2026-11-26, the avatar's hands stay out of the hips
+## Latest: 2026-11-27, Settings -> This PC: run a model locally, with memory and speed bars
+
+Why: testing Bonsai 2.5 27B for Lumi-Nite on the user's RTX 3060 Ti showed Bonsai (6.3 GB) and Chatterbox on CUDA
+(~3.5 GB) don't share 8 GB, and that Windows silently spills instead of failing (100 -> 8.5 tokens/s once the avatar
+took the last 110 MB). The user asked for a configurator in Settings and setup: bars for graphics memory, memory and
+comparative speed, choices that don't fit disabled, CPU as its own option, sliders for context and MoE offload, and
+Lumi-Nite downloading and running the model itself from a curated list.
+
+Done (branch `claude/local-configurator`, not pushed): `local_plan.rs` (catalog + estimate, fitted to
+`llama-fit-params` dry runs within 10%; 11 tests), `local_server.rs` (Prism llama.cpp build pinned + SHA-checked,
+model via model_fetch, start/stop in a kill-on-close job object, real-hardware check before every start, autostart
+model-then-voice), provider kind `local`, `local.*` settings, voice device from the setup, `static/local_config.js`
+in Settings ("This PC") and as setup stage 6. Docs: docs/local_models.md (top), docs/architecture.md.
+
+Verified (separate copy, `LUMINITE_HOME=D:\Bonsai
+ite-home`, its own components folder, `LUMINITE_FAKE_HW` for an
+idle 8 GB / 32 GB PC): bars and legends; Bonsai GPU picked -> voice auto moves to the processor; context slider
+stops at 16K with struck-out sizes; GPU voice disabled with "needs 3.2 GB more"; Qwen3.6 split offload refuses
+below 29 of 40; per-option reasons; the server build download (GitHub, checksum, unpack, cleanup) in the app;
+Start and autostart both refused on the real, busy GPU with a plain message; setup stage 6 renders; cargo test 40 pass.
+
+Not verified: a model actually started and answering through provider `local` (the real GPU and RAM were in use the
+whole time, and the refusal is the point); Chatterbox CPU/GPU switching via the setup; model download through the
+app (the Bonsai file was copied in); CUDA 12.4 and CPU builds; the Brain page's "The model Lumi-Nite runs" entry by eye.
+Speech figures (3.5 GB card / 3.2 GB memory, 2x vs 0.5x real time) were measured on this PC only.
+
+## Earlier: 2026-11-26, the avatar's hands stay out of the hips
 
 The user reported the hands clipping through the outfit into the hips when the arms hang at the sides (the Mixamo
 clips assume other proportions than a VRM's narrow shoulders). `avatar_anim.js` now measures the model's outline

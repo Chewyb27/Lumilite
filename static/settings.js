@@ -5,6 +5,7 @@ import { afterSettingsChange, ui } from "./app.js";
 import * as f from "./forms.js";
 import { openSetup } from "./setup.js";
 import { charactersForm } from "./characters.js";
+import { localConfigForm } from "./local_config.js";
 
 const TABS = [
   ["brain", "Brain & engine", async (el, st) => {
@@ -13,6 +14,7 @@ const TABS = [
     const forms = [f.keysForm(a, st), f.engineForm(b, st), f.otherKeysForm(c, st)];
     return { save: async () => { for (const x of forms) await x.save?.(); } };
   }],
+  ["local", "This PC", (el, st) => localConfigForm(el, st)],
   ["characters", "Characters", charactersForm],
   ["approvals", "Approvals", f.approvalsForm],
   ["work", "Work rules", f.workForm],

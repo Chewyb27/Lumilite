@@ -10,7 +10,7 @@
 
 use crate::settings::s;
 use crate::{
-    agent, animations, approvals, characters, conversations, discord, events, git_ui, gitdrv, hermes, keystore, llm, local_models, mind_store, mindviz, paths, persona, settings, shots, storage, sys,
+    agent, animations, approvals, characters, conversations, discord, events, git_ui, gitdrv, hermes, keystore, llm, local_models, local_plan, local_server, mind_store, mindviz, paths, persona, settings, shots, storage, sys,
     tts, update, uploads, voice,
 };
 use base64::Engine;
@@ -358,6 +358,63 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
             }
         }
         (Get, ["local", "ollama", "pull"]) => ok(local_models::pull_status()),
+        // Settings -> This PC: the estimate for a setup (saved one, with any field overridden by the query), saving
+        // it, downloading, starting and stopping the model Lumi-Nite runs itself (local_plan.rs, local_server.rs)
+        (Get, ["local", "plan"]) => {
+            let mut cfg = local_plan::Config::from_settings(&settings::load());
+            if let Some(v) = q.get("model") { cfg.model = v.clone(); }
+            if let Some(v) = q.get("device").filter(|v| ["gpu", "split", "cpu"].contains(&v.as_str())) { cfg.device = v.clone(); }
+            if let Some(v) = q.get("ctx").and_then(|v| v.parse::<u32>().ok()) { cfg.ctx = v.clamp(2048, 262_144); }
+            if let Some(v) = q.get("cache").filter(|v| ["f16", "q8_0", "q4_0"].contains(&v.as_str())) { cfg.cache = v.clone(); }
+            if let Some(v) = q.get("offload").and_then(|v| v.parse::<u32>().ok()) { cfg.offload = v.min(128); }
+            if let Some(v) = q.get("speech").filter(|v| ["auto", "gpu", "cpu", "off"].contains(&v.as_str())) { cfg.speech = v.clone(); }
+            ok(local_server::plan(&cfg))
+        }
+        (Post, ["local", "config"]) => {
+            let b = read_json(req)?;
+            ok(json!({"settings": settings::update(&json!({"local": b})).map_err(bad)?}))
+        }
+        (Post, ["local", "install"]) => {
+            let b = read_json(req)?;
+            if b["cancel"].as_bool().unwrap_or(false) {
+                local_server::cancel_install();
+            } else {
+                local_server::install(b["model"].as_str().unwrap_or("")).map_err(bad)?;
+            }
+            ok(local_server::install_status())
+        }
+        (Get, ["local", "status"]) => ok(json!({"server": local_server::status(), "install": local_server::install_status(), "speech": voice::service_status()})),
+        (Post, ["local", "start"]) => {
+            let b = read_json(req)?;
+            let st = settings::load();
+            let cfg = local_plan::Config::from_settings(&st);
+            // what this setup would be with Lumi-Nite's own engines stopped: they are about to be restarted
+            let p = local_server::plan(&cfg);
+            if p["fits"] != true {
+                return Err(bad("That setup doesn't fit in this PC's memory right now. Lower the context, move speech to the processor, or offload more."));
+            }
+            voice::stop_service();
+            if cfg.model.is_empty() {
+                local_server::stop();
+            } else {
+                local_server::start(&cfg).map_err(bad)?;
+                if b["use_for_chat"].as_bool().unwrap_or(false) {
+                    settings::update(&json!({"provider": {"kind": "local"}})).map_err(bad)?;
+                }
+            }
+            // speech after the model, on the device the setup says
+            if s(&st, &["voice", "engine"]) == "chatterbox" && s(&st, &["local", "speech", "device"]) != "off" {
+                std::thread::spawn(|| {
+                    local_server::wait_ready(std::time::Duration::from_secs(300));
+                    let _ = voice::start_service();
+                });
+            }
+            ok(json!({"server": local_server::status()}))
+        }
+        (Post, ["local", "stop"]) => {
+            local_server::stop();
+            ok(json!({"server": local_server::status()}))
+        }
         // ------------------------------------------------ workspace & git
         (Post, ["workspace"]) => {
             let b = read_json(req)?;
@@ -717,11 +774,11 @@ fn provider_test() -> Value {
     if !local_models::is_local(&kind) {
         return out;
     }
-    let model = s(&st, &["provider", "model"]).to_string();
+    let model = if kind == "local" { client.model.clone() } else { s(&st, &["provider", "model"]).to_string() };
     if model.is_empty() {
         return json!({"ok": false, "error": "Connected, but no model is chosen yet. Pick one above."});
     }
-    if kind != "llamacpp" && !models.is_empty() && !models.contains(&model) && !models.contains(&format!("{model}:latest")) {
+    if kind != "llamacpp" && kind != "local" && !models.is_empty() && !models.contains(&model) && !models.contains(&format!("{model}:latest")) {
         let hint = if kind == "ollama" { "Download it above, or pick one that is." } else { "Load it in LM Studio, or pick one that is." };
         return json!({"ok": false, "error": format!("Connected, but {model} isn't there. {hint}")});
     }

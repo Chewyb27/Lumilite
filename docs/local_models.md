@@ -3,7 +3,35 @@
 Lumi-Nite can think with a model that runs on your own PC. It is free, private (nothing leaves the machine) and
 works offline. No key is needed.
 
-Three local servers are supported. Pick one:
+## The easiest way: Settings → This PC
+
+Lumi-Nite can run a model itself. Open **Settings → This PC** (it is also a stage of first-run setup), pick a model and
+where it runs, and press **Download**, then **Start**. Bars at the top show what the setup takes from this PC right
+now, with other programs counted:
+
+- **Graphics memory** and **Memory**: each part's share (other programs, the chat model, the voice) against the limit.
+  The limit keeps about 400 MB of the card free, because on Windows a model that doesn't fit doesn't fail: the
+  driver quietly moves part of it into system memory and it runs five to ten times slower.
+- **Chat speed** and **Voice**: estimates in words (Slow, Usable, Fast, Very fast; keeps up with talking or not),
+  worked out from how fast the card and memory are. They are for comparing setups on the same PC, not promises.
+
+Anything that wouldn't fit is greyed out with the reason, and the sliders stop where things stop fitting:
+
+| Setting | What it changes |
+| --- | --- |
+| **Model** | Bonsai 2.5 27B (best on an 8 GB card), Qwen3.6 35B-A3B (a mixture of experts that can live in system memory), Qwen3.5 9B and 4B (smaller cards, or the processor). |
+| **Graphics card / Card + memory / Processor** | Where the model runs. Card + memory keeps part of it in system memory: for Qwen3.6 that is its experts, which costs much less speed than it sounds. |
+| **Context** | How much of the conversation and files the model keeps in mind. 16K is a good start; your AI sends 4-6K with every message. |
+| **Context memory precision** | 4-bit lets the context grow furthest on the same card, at a slight cost in accuracy. |
+| **Voice** | Automatic puts the voice on the card when there is room left and on the processor otherwise. On the processor it is about four times slower, so there are short pauses between sentences. |
+
+The model starts with Lumi-Nite, before the voice, when there is room for both. If another program (a game, Blender)
+has taken the room, it isn't started into a spill: Settings → This PC says why. Files go to the voice and models
+folder (Settings → Storage), under `llama`.
+
+## Running your own server
+
+Three servers you run yourself are supported too. Pick one:
 
 | Server | Best for | Address Lumi-Nite uses |
 | --- | --- | --- |

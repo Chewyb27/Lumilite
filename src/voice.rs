@@ -631,7 +631,14 @@ pub fn start_service() -> Result<(), String> {
         return Err("Voice isn't set up yet. Open Settings -> Voice and press \"Set up voice\".".into());
     }
     let backend = load_state()["backend"].as_str().unwrap_or("cpu").to_string();
-    let device = if backend != "cpu" && free_vram_mb() >= SPEECH_FREE_MB { "cuda" } else { "cpu" };
+    // Settings -> This PC can say where speech runs, so it never lands on a card a local model already fills
+    let device = match crate::settings::s(&crate::settings::load(), &["local", "speech", "device"]) {
+        "off" => return Err("Speech is switched off in Settings -> This PC.".into()),
+        "cpu" => "cpu",
+        "gpu" if backend != "cpu" => "cuda",
+        _ if backend != "cpu" && free_vram_mb() >= SPEECH_FREE_MB => "cuda",
+        _ => "cpu",
+    };
     let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map(|a| a.port()).map_err(|e| e.to_string())?;
     SVC_PORT.store(port, Ordering::Relaxed);
     let logf = std::fs::OpenOptions::new().create(true).append(true).open(root().join("chatterbox.log")).map_err(|e| e.to_string())?;
@@ -818,7 +825,7 @@ mod tests {
     use super::*;
     #[test]
     fn plans() {
-        let big = sys::Gpu { name: "RTX".into(), total_mb: 8192, free_mb: 6000 };
+        let big = sys::Gpu { name: "RTX".into(), total_mb: 8192, free_mb: 6000, used_mb: 2192, driver: String::new() };
         let p = plan(&[big], 32.0, 100.0);
         assert_eq!(p["mode"], "gpu");
         assert_eq!(p["ok"], true);

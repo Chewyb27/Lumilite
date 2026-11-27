@@ -1,6 +1,6 @@
 //! The companion's settings: one JSON file, merged over defaults on every read.
 //!
-//! The staged setup (storage -> name -> avatar -> voice -> personality -> keys) is a record of which stages the user
+//! The staged setup (storage -> name -> avatar -> voice -> personality -> this PC -> keys) is a record of which stages the user
 //! has been through; every stage can be revisited, and everything a stage sets can also be changed in settings later.
 //! Secrets are never stored here (keystore.rs); a key accidentally sent to update() is refused.
 
@@ -8,11 +8,12 @@ use crate::paths;
 use serde_json::{Map, Value, json};
 use std::sync::{LazyLock, Mutex};
 
-pub const STAGES: &[&str] = &["storage", "name", "avatar", "voice", "personality", "keys"];
+pub const STAGES: &[&str] = &["storage", "name", "avatar", "voice", "personality", "local", "keys"];
 pub const GIT_LEVELS: &[&str] = &["none", "commit", "branch", "full"];
 pub const ENGINES: &[&str] = &["builtin", "hermes"];
-pub const PROVIDERS: &[&str] = &["nim", "openai", "ollama", "llamacpp", "lmstudio"];
-pub const LOCAL_PROVIDERS: &[&str] = &["ollama", "llamacpp", "lmstudio"];
+pub const PROVIDERS: &[&str] = &["nim", "openai", "local", "ollama", "llamacpp", "lmstudio"];
+/// "local" is the model Lumi-Nite runs itself (Settings -> This PC, local_server.rs); the others are servers the user runs.
+pub const LOCAL_PROVIDERS: &[&str] = &["local", "ollama", "llamacpp", "lmstudio"];
 pub const VOICE_ENGINES: &[&str] = &["none", "chatterbox", "fish"];
 pub const FALLBACK_NAME: &str = "your AI";
 
@@ -49,7 +50,10 @@ pub fn defaults() -> Value {
         "thoughts": true,
         "evolve": {"enabled": true, "every_turns": 8},
         "work": {"instructions": "", "narrate": false, "plan_first": false, "test_after": true, "protected": []},
-        "discord": {"channel_ids": [], "talk_to_bots": true, "max_bot_turns": 4, "autostart": false}
+        "discord": {"channel_ids": [], "talk_to_bots": true, "max_bot_turns": 4, "autostart": false},
+        // Settings -> This PC: the model Lumi-Nite runs itself and where speech runs (local_plan.rs explains the fields)
+        "local": {"chat": {"model": "", "device": "gpu", "ctx": 16384, "cache": "q4_0", "offload": 0},
+                  "speech": {"device": "auto"}, "margin_mb": 400}
     })
 }
 
@@ -175,6 +179,21 @@ fn validate(st: &Value) -> Result<(), String> {
         Some(m) if m.len() <= 6 && m.iter().all(|x| x.as_str().is_some_and(|s| !s.is_empty())) => {}
         _ => return Err("vision.models must be a list of up to 6 model names".into()),
     }
+    let l = &st["local"];
+    let model = s(st, &["local", "chat", "model"]);
+    if !model.is_empty() && crate::local_plan::model(model).is_none() {
+        return Err(format!("local.chat.model {model} isn't one Lumi-Nite knows"));
+    }
+    one_of(s(st, &["local", "chat", "device"]), &["gpu", "split", "cpu"], "local.chat.device")?;
+    one_of(s(st, &["local", "chat", "cache"]), &["f16", "q8_0", "q4_0"], "local.chat.cache")?;
+    one_of(s(st, &["local", "speech", "device"]), &["auto", "gpu", "cpu", "off"], "local.speech.device")?;
+    match l["chat"]["ctx"].as_u64() {
+        Some(c) if (2048..=262144).contains(&c) => {}
+        _ => return Err("local.chat.ctx must be between 2048 and 262144".into()),
+    }
+    if !l["chat"]["offload"].as_u64().is_some_and(|o| o <= 128) || !l["margin_mb"].as_f64().is_some_and(|m| (0.0..=4096.0).contains(&m)) {
+        return Err("local.chat.offload must be 0-128 and local.margin_mb 0-4096".into());
+    }
     if s(st, &["name"]).trim().chars().count() > 40 {
         return Err("the name must be at most 40 characters".into());
     }
@@ -259,6 +278,14 @@ mod tests {
         let mut d = defaults();
         assert!(validate(&d).is_ok());
         d["git_level"] = json!("everything");
+        assert!(validate(&d).is_err());
+        let mut d = defaults();
+        d["local"]["chat"]["model"] = json!("bonsai25-27b");
+        assert!(validate(&d).is_ok());
+        d["local"]["chat"]["model"] = json!("some-model");
+        assert!(validate(&d).is_err());
+        let mut d = defaults();
+        d["local"]["chat"]["ctx"] = json!(10_000_000);
         assert!(validate(&d).is_err());
     }
 

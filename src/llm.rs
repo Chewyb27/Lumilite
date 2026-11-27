@@ -222,7 +222,7 @@ impl Client {
         // Off (the default on a home PC, where reasoning made replies many times slower: 82 s -> 3 s): switched off.
         match (self.effort_for(messages).filter(|_| effort), self.kind.as_str()) {
             (Some(e), _) => body["reasoning_effort"] = json!(e),
-            (None, "nim" | "llamacpp") => body["chat_template_kwargs"] = json!({"thinking": false, "enable_thinking": false}),
+            (None, "nim" | "llamacpp" | "local") => body["chat_template_kwargs"] = json!({"thinking": false, "enable_thinking": false}),
             (None, "ollama") => body["reasoning_effort"] = json!("none"),
             _ => {}
         }
@@ -767,8 +767,14 @@ pub fn bench(st: &Value) {
 
 pub fn from_settings(st: &Value) -> Client {
     let kind = s(st, &["provider", "kind"]);
-    let base = s(st, &["provider", "base_url"]);
-    let mut c = Client::new(kind, base, s(st, &["provider", "model"]), &key_for(kind, base));
+    let mut c = if kind == "local" {
+        // the model Lumi-Nite runs itself: its address is chosen at start, its name comes from the catalog
+        let (base, model) = crate::local_server::endpoint().unwrap_or_else(|| ("http://127.0.0.1:9/v1".into(), String::new()));
+        Client::new(kind, &base, &model, "")
+    } else {
+        let base = s(st, &["provider", "base_url"]);
+        Client::new(kind, base, s(st, &["provider", "model"]), &key_for(kind, base))
+    };
     let r = s(st, &["provider", "reasoning"]);
     if matches!(r, "off" | "low" | "medium" | "high") {
         c.reasoning = r.into();

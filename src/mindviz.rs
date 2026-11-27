@@ -433,6 +433,7 @@ fn services() -> Vec<Value> {
         "openai" => "OpenAI-compatible",
         "ollama" => "Ollama",
         "llamacpp" => "llama.cpp",
+        "local" => "this PC",
         "lmstudio" => "LM Studio",
         k => k,
     };

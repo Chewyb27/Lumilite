@@ -15,6 +15,8 @@ Lumi-Nite.exe
   src/server.rs (tiny_http)
     agent.rs ---- llm.rs (ureq) ----------> NIM | OpenAI-compatible | Ollama | LM Studio | llama.cpp
       |           \-- local_models.rs     find local servers, start Ollama, download a model
+      |           \-- local_plan.rs       catalog + memory/speed estimate for Settings -> This PC (pure, tested)
+      |           \-- local_server.rs     download, start and stop Lumi-Nite's own llama-server
       |   \------ hermes.rs (tungstenite) -> Hermes dashboard (TUI gateway WebSocket)
       |-- persona.rs   prompt, thoughts, personality sheet, reflection
       |-- tools.rs --- approvals.rs         every tool call is approved first
@@ -153,6 +155,21 @@ stressed syllables, a smile when a reply is done. Without clips the arms rest at
 graphics card for a model suggestion, can start Ollama and download a model through Ollama's own API (progress is
 polled by the UI), and turns the common local failures into plain words for `llm.rs`. For Ollama and llama.cpp the
 model's hidden reasoning is switched off in the request. The guide for users is `docs/local_models.md`.
+
+### The model Lumi-Nite runs itself (Settings -> This PC)
+
+`local_plan.rs` holds the catalog (Bonsai 2.5 27B, Qwen3.6 35B-A3B, Qwen3.5 9B/4B) with figures fitted to
+`llama-fit-params` dry runs: weights on the card and in memory, KiB of cache per token at f16 (x0.531 for q8_0,
+x0.281 for q4_0), a fixed recurrent state, compute buffers, and for offloading the MiB moved per expert layer or layer.
+`plan()` adds what other programs use now (nvidia-smi's used figure, Windows' available memory) minus Lumi-Nite's own
+engines, against limits of card - margin (400 MB) and memory - 3 GB, and returns the bars, per-option fit with the
+reason, and slider limits. Speed is bytes read per token / bandwidth (card table by name; RAM from speed x channels),
+with efficiencies fitted to measured runs, shown only as words and bars. `local_server.rs` downloads Prism ML's
+llama.cpp build (pinned tag + SHA-256; CUDA 13 for drivers 580+, 12.4 for 552+, else CPU) and the model through
+`model_fetch`, starts llama-server on a random loopback port in a kill-on-close job object, and re-checks the real
+hardware before every start (`LUMINITE_FAKE_HW` only changes what Settings shows, for testing). Provider kind
+`local` resolves to that server in `llm::from_settings`. At launch `autostart()` starts the model, then the voice on
+the device the setup says (`voice::start_service` reads `local.speech.device`).
 
 ## The mind map
 

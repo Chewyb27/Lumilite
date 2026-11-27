@@ -236,12 +236,16 @@ pub fn is_local(kind: &str) -> bool {
 }
 
 pub fn server_name(kind: &str) -> String {
+    if kind == "local" {
+        return "model on this PC".into();
+    }
     SERVERS.iter().find(|s| s.kind == kind).map(|s| s.name.to_string()).unwrap_or_else(|| kind.to_string())
 }
 
 pub fn unreachable(kind: &str, base_url: &str) -> String {
     match kind {
         "ollama" => format!("Ollama isn't answering at {base_url}. Start it (Settings -> Brain -> Start Ollama, or open the Ollama app), then try again."),
+        "local" => crate::local_server::not_running(),
         "lmstudio" => format!("LM Studio's server isn't answering at {base_url}. In LM Studio open the Developer tab, load a model and switch the server on."),
         _ => format!("The {} isn't answering at {base_url}. Start llama-server (see docs/local_models.md) or check the address in Settings -> Brain.", server_name(kind)),
     }

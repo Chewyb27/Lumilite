@@ -8,7 +8,9 @@ Lumi-Nite must be legally distributable in at least New Zealand, the United Stat
    bundled.
 2. Model weights follow the same rule. Anything non-commercial or restrictive is never bundled or downloaded by
    default, and the UI states the restriction where the user chooses it.
-3. Every dependency in actual use is listed here.
+3. Every dependency in actual use is listed here, and the full licence and notice texts of everything compiled into
+   or shipped with the app are in `THIRD_PARTY_LICENSES.txt`, which is installed next to `Lumi-Nite.exe`
+   (regenerate with `python scripts/third_party_licenses.py`; the build fails if it is out of date).
 4. Original code in this repository is MIT licensed (`LICENSE`).
 
 ## Bundled with the app
@@ -31,6 +33,7 @@ Lumi-Nite must be legally distributable in at least New Zealand, the United Stat
 | DOMPurify (`static/vendor/dompurify`) | Apache-2.0 OR MPL-2.0 (used under Apache-2.0) | Sanitising rendered Markdown -- LICENSE kept alongside |
 
 | uv (Astral, `bin/uv.exe`) | MIT OR Apache-2.0 | Sets up the optional voice engines with a private Python, so the user's PC needs none |
+| Preset voice samples (`assets/voices/mika.wav`, `neri.wav`, `reina.wav`) | Ours, MIT like the code | Synthetic: made from each preset's written description (`src/characters.rs`) with the Qwen3-TTS VoiceDesign model (Apache-2.0, whose outputs carry no restriction). No recording of any real person. |
 
 Build-time only: the Rust toolchain, Inno Setup (its own permissive licence; makes the installer) and winresource
 (MIT; puts the icon in the exe). A few MPL-2.0 crates appear in `Cargo.lock` (cssparser, selectors, option-ext) but
@@ -43,13 +46,21 @@ are only for Linux builds of wry and are not compiled into the Windows app.
 | chatterbox-tts (Resemble AI) | MIT (code **and** weights) | Default local voice; runs in its own venv with PyTorch (BSD-3-Clause) |
 | qwen-tts + Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign (Alibaba Qwen) | Apache-2.0 (code **and** weights) | Voice design: turns the user's written description into the one sample Chatterbox clones; its own venv |
 
+## Downloaded only when the user asks (Settings -> This PC), into the folder they chose
+
+| Component | License | Note |
+| --- | --- | --- |
+| llama.cpp server, Prism ML build `prism-b12232-f702476` (github.com/PrismML-Eng/llama.cpp) | MIT | Runs the chosen model. Pinned release, checked against its SHA-256 before use. Its CUDA builds include NVIDIA's CUDA runtime libraries (cudart, cuBLAS), which NVIDIA's CUDA EULA allows to be redistributed with applications; Lumi-Nite fetches Prism's release as published and doesn't ship them itself. |
+| Ternary Bonsai 2.5 27B (prism-ml, from Qwen3.8-27B) | Apache-2.0 | Model weights, from Hugging Face, checksum-checked |
+| Qwen3.6 35B-A3B, Qwen3.5 9B, Qwen3.5 4B (Alibaba Qwen; GGUF files by Unsloth) | Apache-2.0 | Model weights, from Hugging Face, checksum-checked |
+
 ## Used only if the user opts in, never bundled
 
 | Component | License | Note |
 | --- | --- | --- |
 | Fish Audio (cloud API) | Fish Audio terms; fish-speech weights CC-BY-NC-SA 4.0 | **Non-commercial.** Needs the user's own key and an explicit "non-commercial" acknowledgement in Settings -> Voice. |
 | Hermes Agent (NousResearch) | MIT | Optional agent engine the user installs themselves; Lumi-Nite talks to it, never redistributes it. |
-| Model providers (NVIDIA NIM, OpenAI-compatible services, Ollama, LM Studio, llama.cpp) | Their own terms | Reached with the user's own keys/servers; no model is bundled. |
+| Model providers (NVIDIA NIM, OpenAI-compatible services, Ollama, LM Studio, a llama.cpp server the user runs) | Their own terms | Reached with the user's own keys/servers; no model is bundled. |
 
 ## Provenance: what comes from Lumi, and the Riko check
 
@@ -77,5 +88,6 @@ registration from its own docs, Fish Audio's public API URL). Riko's prompts, pi
 - Anything from the riko_project lineage.
 - Copyleft libraries, even at build time where avoidable (the designed voice sample is written with Python's own
   `wave` module rather than soundfile, whose bundled libsndfile is LGPL).
-- Bundled model weights, voices or avatars of any kind: the user brings their own (and the UI asks them to use only
-  voices and models they have the rights to).
+- Bundled model weights or avatars of any kind, and any voice taken from a real person: the only bundled voices are
+  the three synthetic preset samples above. Users bring their own avatars and voices (the UI asks them to use only
+  ones they have the rights to), and models are downloaded from their publishers when asked.

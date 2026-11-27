@@ -28,6 +28,17 @@ if (-not $SkipTests) {
     if ($LASTEXITCODE -ne 0) { throw "tests failed" }
 }
 
+Write-Host "==> Third-party licence texts are current (THIRD_PARTY_LICENSES.txt ships with the app)"
+$py = Get-Command python -ErrorAction SilentlyContinue
+if ($py) {
+    & $py.Source scripts/third_party_licenses.py --check
+    if ($LASTEXITCODE -ne 0) { throw "THIRD_PARTY_LICENSES.txt is out of date: run python scripts/third_party_licenses.py" }
+} else {
+    Write-Host "    (no Python here, so not checked; the GitHub build checks it)"
+}
+
+# the exe keeps source paths for crash messages: show the home folder as ~ so no Windows user name is in it
+$env:RUSTFLAGS = "--remap-path-prefix=$($env:USERPROFILE)=~ --remap-path-prefix=$((Get-Location).Path)=."
 Write-Host "==> Building (release)"
 & $cargo build --release
 if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
@@ -60,7 +71,7 @@ Copy-Item -Recurse engines "$app\engines"
 New-Item -ItemType Directory -Force "$app\assets\voices" | Out-Null
 Copy-Item assets\voices\*.wav "$app\assets\voices"
 Copy-Item $uvExe "$app\bin\uv.exe"
-Copy-Item LICENSE, THIRD_PARTY.md $app
+Copy-Item LICENSE, THIRD_PARTY.md, THIRD_PARTY_LICENSES.txt $app
 Get-ChildItem -Recurse "$app\engines" -Filter "__pycache__" | Remove-Item -Recurse -Force
 $mb = [math]::Round(((Get-ChildItem -Recurse $app | Measure-Object Length -Sum).Sum / 1MB), 1)
 $exeMb = [math]::Round((Get-Item "$app\Lumi-Nite.exe").Length / 1MB, 1)

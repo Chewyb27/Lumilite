@@ -59,7 +59,8 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
     const limitAt = (100 * m.limit / total).toFixed(2);
     const legend = m.parts.filter((p) => p.mib > 0).map((p) => `<span><i style="background:${colors[p.id]}"></i>${esc(partName(p.id))} ${gb(p.mib)}</span>`).join("");
     return `<div class="lc-bar${m.over ? " over" : ""}">
-        <div class="lc-bar-head"><b>${label}</b><span class="${m.over ? "bad-text" : "hint"}">${gb(m.used)} of ${gb(m.limit)} GB usable${m.over ? " · over the limit" : ""}</span></div>
+        <div class="lc-bar-head"><b>${label}</b><span class="${m.over ? "bad-text" : "hint"}">${m.over ? `${gb(m.used - m.limit)} GB over the limit · would use ${gb(m.used)} of ${gb(m.limit)} GB`
+          : `${gb(m.limit - m.used)} GB free · would use ${gb(m.used)} of ${gb(m.limit)} GB`}</span></div>
         <div class="lc-track">${segs}<b class="lc-limit" style="left:${limitAt}%" title="The limit: the rest is kept free so nothing spills"></b></div>
         <div class="lc-legend">${legend}</div></div>`;
   }
@@ -72,7 +73,7 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
   function renderBars() {
     const colors = { other: "color-mix(in srgb, var(--muted) 55%, var(--panel-2))", chat: "var(--accent)", speech: "var(--accent-2)" };
     const hw = plan.hw;
-    const speechNote = plan.speech.device === "off" || !voiceOn ? (voiceOn ? "off" : "voice isn't set up") : (plan.speech.device === "gpu" ? "on the card" : "on the processor");
+    const speechNote = !voiceOn ? "voice isn't set up" : plan.speech.device === "off" ? "" : (plan.speech.device === "gpu" ? "on the card" : "on the processor");
     q(el, ".lc-bars").innerHTML = `
       ${hw.vram_gb ? stack(plan.vram, `Graphics memory <span class="hint">${esc(hw.gpu.replace(/^NVIDIA (GeForce )?/, ""))}, ${hw.vram_gb} GB</span>`, colors) : `<p class="hint">No NVIDIA graphics card found: everything runs on the processor.</p>`}
       ${stack(plan.ram, `Memory <span class="hint">${hw.ram_gb} GB</span>`, colors)}

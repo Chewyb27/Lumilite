@@ -29,7 +29,7 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
     cache: saved.chat?.cache || "q4_0", offload: saved.chat?.offload ?? 0, speech: saved.speech?.device || "auto",
   };
   const voiceOn = st.settings.voice?.engine === "chatterbox";
-  let plan = null, alt = {}, seq = 0, timer = null, poll = null, dirty = false;
+  let plan = null, alt = {}, seq = 0, timer = null, poll = null, dirty = false, fitOffload = false;
 
   el.innerHTML = `
     <h3>What runs on this PC</h3>
@@ -114,7 +114,8 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
       if (cfg.model !== o.id) cfg.ctx = Math.min(cfg.ctx, o.max_ctx) || o.default_ctx;
       cfg.model = o.id;
       cfg.device = b.dataset.device;
-      if (cfg.device === "split" && !cfg.offload) cfg.offload = o.units;
+      // card + memory starts with as much on the card as fits: everything in memory first, then the fewest that fit
+      if (cfg.device === "split") { cfg.offload = o.units; fitOffload = true; }
       changed(true);
     }));
   }
@@ -250,6 +251,10 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
       if (my !== seq || !el.isConnected) return;
       plan = p;
       alt = { gpu: g || p };
+      if (fitOffload && cfg.device === "split" && plan.limits?.min_offload != null) {
+        fitOffload = false;
+        if (plan.limits.min_offload !== cfg.offload) { cfg.offload = plan.limits.min_offload; return refresh(); }
+      }
       // keep the choice inside what fits: shrink the context, or keep more in memory, rather than show a setup that spills
       if (!plan.fits && plan.limits && cfg.model) {
         let moved = false;

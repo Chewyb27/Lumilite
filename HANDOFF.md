@@ -22,9 +22,17 @@ stops at 16K with struck-out sizes; GPU voice disabled with "needs 3.2 GB more";
 below 29 of 40; per-option reasons; the server build download (GitHub, checksum, unpack, cleanup) in the app;
 Start and autostart both refused on the real, busy GPU with a plain message; setup stage 6 renders; cargo test 40 pass.
 
-Not verified: a model actually started and answering through provider `local` (the real GPU and RAM were in use the
-whole time, and the refusal is the point); Chatterbox CPU/GPU switching via the setup; model download through the
-app (the Bonsai file was copied in); CUDA 12.4 and CPU builds; the Brain page's "The model Lumi-Nite runs" entry by eye.
+Then verified on real hardware (user's Lumi-Nite closed, another Chatterbox still on the card): Qwen3.5 4B downloaded
+through the app (2.6 GB, two dropped connections resumed, checksum passed; single connection, ~12 min), started as
+card + memory (6 of 32 layers on the card, 8K context, chosen by the page to fit), and Neri answered fib(10) = 55 via
+read_file through provider `local` in 14 s (prompt 834 tokens/s, 9-10 tokens/s). Estimate vs real: card ~1.1 GB vs
+1.1-1.4 GB. Speed for layers in memory was underestimated (6 vs 9.5): dense layers now use their own efficiency.
+Force-killing the app ended llama-server and freed its memory (job object). Picking card + memory now starts at
+the fewest layers in memory that fit (it started at all of them). Start refused twice when other programs' card use
+rose between the page's estimate and the press: correct, but at the edge the page can show a fit that Start refuses.
+
+Not verified: Chatterbox CPU/GPU switching via the setup; CUDA 12.4 and CPU-only builds; the Brain page's "The model
+Lumi-Nite runs" entry by eye; Bonsai or Qwen3.6 started through the app (no room on the card during the test).
 Speech figures (3.5 GB card / 3.2 GB memory, 2x vs 0.5x real time) were measured on this PC only.
 
 ## Earlier: 2026-11-26, the avatar's hands stay out of the hips

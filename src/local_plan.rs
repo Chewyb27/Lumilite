@@ -171,6 +171,9 @@ const SPEECH_RT_CPU_PER_THREAD: f64 = 0.5 / 32.0;
 /// 3060 Ti; Qwen3.6 ~24 tokens/s with 36-40 expert layers in dual-channel DDR4-3000).
 const GPU_EFF: f64 = 0.62;
 const RAM_EFF: f64 = 0.27;
+/// Whole layers in memory read it far better than scattered experts (Qwen3.5 4B with 26 of 32 layers in memory:
+/// ~9.5 tokens/s, about 46% of the bandwidth).
+const RAM_EFF_DENSE: f64 = 0.46;
 /// Cache types and their size against f16.
 pub const CACHES: &[(&str, f64)] = &[("f16", 1.0), ("q8_0", 0.531), ("q4_0", 0.281)];
 /// The CUDA runtime's share (inside the dry-run figures already), and what Windows needs to keep in memory.
@@ -247,6 +250,7 @@ impl Config {
 pub struct Cost {
     pub vram: f64,
     pub ram: f64,
+    pub moe: bool,
     /// Per token: MiB read from the card and from memory.
     pub read_gpu: f64,
     pub read_ram: f64,
@@ -261,7 +265,7 @@ pub fn chat_cost(m: &Model, device: &str, ctx: u32, cache: &str, offload: u32) -
     if device == "cpu" {
         let weights = m.gpu_mib + m.host_mib;
         let read = if m.moe { m.gpu_mib - m.units as f64 * m.unit_mib * (1.0 - m.active) } else { m.gpu_mib };
-        return Cost { vram: 0.0, ram: weights + context + m.compute_mib + host_compute, read_gpu: 0.0, read_ram: read };
+        return Cost { vram: 0.0, ram: weights + context + m.compute_mib + host_compute, moe: m.moe, read_gpu: 0.0, read_ram: read };
     }
     let n = if device == "split" { offload.min(m.units) } else { 0 } as f64;
     let moved = n * m.unit_mib;
@@ -270,13 +274,14 @@ pub fn chat_cost(m: &Model, device: &str, ctx: u32, cache: &str, offload: u32) -
     let ram = m.host_mib + moved + host_compute;
     let read_ram = moved * m.active;
     let read_gpu = if m.moe { (m.gpu_mib - m.units as f64 * m.unit_mib * (1.0 - m.active)) - read_ram } else { m.gpu_mib - moved };
-    Cost { vram, ram, read_gpu, read_ram }
+    Cost { vram, ram, moe: m.moe, read_gpu, read_ram }
 }
 
 /// Estimated tokens a second (internal only: shown as words and comparisons, never as a number).
 pub fn tokens_per_s(c: &Cost, hw: &Hw) -> f64 {
     let gpu = if c.read_gpu > 0.0 && hw.gpu_gbs > 0.0 { c.read_gpu * 1.048_576 / (hw.gpu_gbs * 1000.0 * GPU_EFF) } else { 0.0 };
-    let ram = if c.read_ram > 0.0 { c.read_ram * 1.048_576 / (hw.ram_gbs.max(10.0) * 1000.0 * RAM_EFF) } else { 0.0 };
+    let eff = if c.moe { RAM_EFF } else { RAM_EFF_DENSE };
+    let ram = if c.read_ram > 0.0 { c.read_ram * 1.048_576 / (hw.ram_gbs.max(10.0) * 1000.0 * eff) } else { 0.0 };
     let t = gpu + ram;
     if t > 0.0 { 1.0 / t } else { 0.0 }
 }
@@ -469,6 +474,8 @@ mod tests {
         // measured: ~49 and ~24 tokens/s
         assert!((bonsai - 49.0).abs() < 12.0, "bonsai {bonsai}");
         assert!((qwen - 24.0).abs() < 8.0, "qwen {qwen}");
+        let small = tokens_per_s(&chat_cost(model("qwen35-4b").unwrap(), "split", 8192, "q4_0", 26), &hw);
+        assert!((small - 9.5).abs() < 3.0, "qwen3.5 4b split {small}"); // measured 8.8-10 through the app
         assert_eq!(speed_word(bonsai), "Very fast");
     }
 

@@ -4,3 +4,7 @@
 vendor/bin/
 __pycache__/
 *.pyc
+
+# working notes, kept on this PC only
+HANDOFF.md
+docs/remake_plan.md

@@ -434,3 +434,5 @@ body.sessions-closed .sessions { margin-left: -236px; opacity: 0; pointer-events
 .lc-actions { margin-top: 14px; }
 .lc-state { min-height: 1em; margin: 6px 0 0; }
 .lc-small { font-size: 11px; }
+.msg.error .retry-row { margin-top: 8px; }
+.msg.error .retry { border-color: var(--danger); color: var(--text); }

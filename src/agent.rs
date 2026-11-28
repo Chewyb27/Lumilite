@@ -130,7 +130,12 @@ pub fn run_turn(text: &str, emit: Emit, attachments: &[String]) -> Result<String
     if !files.is_empty() {
         entry["attachments"] = json!(files);
     }
-    conversations::append(&conv, entry);
+    // a retry (the Retry button, or the same message sent again after an error): the last attempt got no reply, so
+    // its message is still the last thing in the conversation; reuse it rather than saving it twice
+    let unanswered = conversations::messages(&conv).last().is_some_and(|m| m["role"] == "user" && m["content"].as_str() == Some(text.as_str()));
+    if !unanswered {
+        conversations::append(&conv, entry);
+    }
     let images: Vec<Value> = files.iter().filter(|f| f["kind"] == "image").cloned().collect();
 
     let result = if s(&st, &["engine"]) == "hermes" {

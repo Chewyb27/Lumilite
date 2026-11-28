@@ -235,9 +235,20 @@ export function voiceForm(el, st) {
         <span class="hint design-msg">${v.reference ? "A designed voice is in use." : "No voice designed yet."}</span></div>
       <pre class="log-box design-log" hidden></pre>
       <div class="row" style="margin-top:10px"><button class="try">Hear ${nm()}</button><span class="hint try-msg"></span></div>
+      <div class="row" style="margin-top:10px"><button class="fish-clip" ${v.reference ? "" : "disabled"}>Save a clip for Fish Audio</button>
+        <span class="hint fish-clip-msg">${v.reference ? `About 40 seconds of ${nm()} reading in this voice, as a WAV file: upload it on Fish Audio's website to make a Fish Audio voice from it.` : "Design a voice and keep it first."}</span></div>
      </div>
     </div>
     <div class="fish" ${v.engine === "fish" ? "" : "hidden"}>
+      <div class="howto"><b>Much better quality, with one extra step.</b> Fish Audio's voices sound significantly more
+        natural than the voice on this PC, but Fish Audio needs a voice reference made on its own website first:
+        <ol>
+          <li>Get a clip of the voice (10 seconds or more of clear speech). No clip? Choose <b>A voice on this PC</b>
+            above, design a voice, and press <b>Save a clip for Fish Audio</b>: it saves one in that voice.</li>
+          <li>On <a href="https://fish.audio" target="_blank" rel="noopener">fish.audio</a>, sign in, create a new voice
+            and upload the clip.</li>
+          <li>Copy the new voice's ID into <b>Fish Audio voice</b> below, and add your Fish Audio key under Keys.</li>
+        </ol></div>
       <label class="row"><input type="checkbox" class="nc" ${v.fish_nc_ack ? "checked" : ""}> I understand Fish Audio's
         voices are for non-commercial use only.</label>
       <label class="field"><span>Fish Audio voice (reference id)</span><input type="text" class="fish-id" value="${esc(v.fish_reference_id)}"></label>
@@ -376,7 +387,19 @@ export function voiceForm(el, st) {
     await post("/api/voice/keep");
     q(el, ".keep").hidden = q(el, ".listen").hidden = true;
     msg(`This is ${nm()}'s voice now. Replies will be spoken in it.`);
+    q(el, ".fish-clip").disabled = false;
+    q(el, ".fish-clip-msg").textContent = `About 40 seconds of ${app.state?.settings?.name || "your AI"} reading in this voice, as a WAV file: upload it on Fish Audio's website to make a Fish Audio voice from it.`;
     await afterSettingsChange();
+  });
+  q(el, ".fish-clip").addEventListener("click", async (e) => {
+    const b = e.target, note = q(el, ".fish-clip-msg"), was = note.textContent;
+    b.disabled = true;
+    note.textContent = "Recording the clip in this voice… (under a minute on a graphics card, a few minutes on the processor)";
+    try {
+      const r = await post("/api/voice/fish-reference");
+      note.textContent = r.saved ? `Saved (${r.seconds} s): ${r.path}. Upload it on fish.audio as a new voice.` : was;
+    } catch (x) { note.textContent = x.message; }
+    b.disabled = false;
   });
   follow();
 
@@ -505,10 +528,11 @@ export function keysForm(el, st) {
     <div class="grid2 nim-only" ${kind === "nim" ? "" : "hidden"}>
       <label class="field"><span>Backup models when this one is slow or busy (NIM)</span><input type="text" class="fallbacks"
         value="${esc((p.fallback_models ?? ["nvidia/nemotron-3-ultra-550b-a55b", "meta/muse-glimmer-30b", "mistralai/mistral-large-4-1t-a52b"]).join(", "))}"></label>
-      <label class="field"><span>Ask the next one after (seconds without a first word; 0 = wait)</span><input type="number" class="first-token" min="0" max="120" step="1" value="${p.first_token_s ?? 8}"></label>
+      <label class="field"><span>Ask the next one after (seconds without a first word; 0 = wait)</span><input type="number" class="first-token" min="0" max="120" step="1" value="${p.first_token_s ?? 60}"></label>
     </div>
-    <p class="hint nim-only" ${kind === "nim" ? "" : "hidden"}>NIM's free models queue at busy times (GLM 5.3 Flash: ~2 s early in the evening, 8-31 s later). When the
-      first word is late, the next model answers instead, and the slow one is asked last for two minutes.</p>
+    <p class="hint nim-only" ${kind === "nim" ? "" : "hidden"}>NIM's free models queue at busy times (GLM 5.3 Flash: ~2 s early in the evening, 8-31 s later, sometimes
+      longer). When the first word is later than this (60 s unless you change it), the next model is asked too and the
+      first to start answers; the slow one is asked last for two minutes.</p>
     <div class="key-nim howto" ${st.keys.nim ? "hidden" : ""}>
       <b>Getting your free key takes about two minutes:</b>
       <ol>

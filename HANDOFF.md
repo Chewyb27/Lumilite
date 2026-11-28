@@ -2,7 +2,27 @@
 
 Written for a model that has never seen the original conversation. Keep it current after every milestone.
 
-## Latest: 2026-11-28, preset avatars, Ember, and a workspace per character
+## Latest: 2026-11-28 (later), new Neri/Ember avatars, 60 s backup wait, Retry, Fish Audio clip
+
+- New `assets/avatars/neri.vrm` (30 MB) and `ember.vrm` (66 MB) from the user's updated Neri_cb2 / Mika_cb (same
+  checks and `pack_avatar.py`). A character still wearing an earlier bundled avatar (size matches `preset_bytes` or
+  `EARLIER_AVATARS`) gets the new one at startup; an avatar the user chose is never replaced.
+- `llm::FIRST_TOKEN_S` 8 -> 60; Settings -> Brain shows 60. Once (`migrated.first_token_60`), a saved 8 in the shared
+  or a character's provider becomes 60; other values (Reina's 120) stay.
+- Chat errors get a Retry button (`addError` in app.js). `agent::run_turn` doesn't save the message again when the
+  conversation's last entry is the same unanswered user message. For provider `local`, "No model is set" now says
+  the model on this PC isn't running.
+- Settings -> Voice: Fish Audio explains it's much better quality but needs a voice made on fish.audio from a clip,
+  and where to get one. The voice designer has "Save a clip for Fish Audio": `tts::fish_reference_clip` reads
+  FISH_LINES in the designed voice and joins them (~40 s, 24 kHz WAV), `POST /api/voice/fish-reference` saves it
+  through a Save dialog (`LUMINITE_TEST_SAVE_DIR` skips the dialog in tests).
+
+Verified (copy of the user's data, `LUMINITE_HOME=D:\Bonsai\migrate-home`): Ember's old bundled avatar replaced, Neri's
+own kept; 8 -> 60, 120 kept; error -> Retry -> one saved copy, one bubble; real Chatterbox clip 39.3 s with speech in
+every second; screenshots of both voice sections; cargo test 42; full build, installer 99.8 MB. Not verified: the
+Save dialog by hand; uploading the clip to fish.audio.
+
+## Earlier: 2026-11-28, preset avatars, Ember, and a workspace per character
 
 The user asked for Reina, Neri and Mika to come with their avatars (their builds Reina_cb, Neri_cb2, Mika_cb) and
 voices, selected by default; Mika renamed Ember; and each character's workspace folder to be her own like her model.

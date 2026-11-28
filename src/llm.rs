@@ -80,7 +80,7 @@ enum Msg {
 /// working tool calls; Muse Glimmer is a separate pool of capacity (4-9 s); Mistral Large 4 last (1-35 s).
 pub const NIM_FALLBACKS: &[&str] = &["nvidia/nemotron-3-ultra-550b-a55b", "meta/muse-glimmer-30b", "mistralai/mistral-large-4-1t-a52b"];
 /// How long a reply may take to start before the next model is asked (Lumi's measured default).
-pub const FIRST_TOKEN_S: f64 = 8.0;
+pub const FIRST_TOKEN_S: f64 = 60.0; // was 8 until 2026-11-28: too eager, it raced busy models into each other
 /// A model that was slow or busy is asked last for this long.
 const COOL_FOR: std::time::Duration = std::time::Duration::from_secs(120);
 static COOLING: std::sync::Mutex<Vec<(String, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
@@ -252,6 +252,10 @@ impl Client {
     /// (429) or failing hands over at once. Slow or busy models are passed over for a while.
     pub fn stream_max(&self, messages: &[Value], tools: Option<&[Value]>, on: &mut dyn FnMut(Delta), cancel: &AtomicBool, max_tokens: u32) -> Result<StreamOut, LlmError> {
         if self.model.is_empty() {
+            // the model Lumi-Nite runs itself has its name only while it runs (from_settings)
+            if self.kind == "local" {
+                return Err(LlmError::new(&crate::local_server::not_running()));
+            }
             return Err(LlmError::new("No model is set -- pick one in Settings -> Brain."));
         }
         let chain = self.model_chain(tools.is_some_and(|t| !t.is_empty()) || has_images(messages));

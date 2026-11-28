@@ -716,6 +716,25 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
             std::fs::rename(candidate(), paths::char_sub("voices").join("reference.wav")).map_err(|e| err(500, e.to_string()))?;
             ok(json!({"settings": settings::update(&json!({"voice": {"reference": "reference.wav"}})).map_err(bad)?}))
         }
+        // a longer clip in the designed voice to upload to Fish Audio as a voice reference: made, then saved where the
+        // user picks (the window can't download files itself)
+        (Post, ["voice", "fish-reference"]) => {
+            let st = settings::load();
+            let mut probe = st.clone();
+            probe["voice"]["engine"] = json!("chatterbox"); // made with the voice on this PC, whatever is chosen now
+            let wav = tts::fish_reference_clip(&probe).map_err(bad)?;
+            let name = format!("{} - voice reference for Fish Audio.wav", settings::display_name(&st));
+            // LUMINITE_TEST_SAVE_DIR: tests save there instead of asking (a dialog nobody can answer would hang them)
+            let picked = match std::env::var_os("LUMINITE_TEST_SAVE_DIR") {
+                Some(d) => Some(PathBuf::from(d).join(&name)),
+                None => rfd::FileDialog::new().set_title("Save the voice clip for Fish Audio").set_file_name(&name).add_filter("WAV audio", &["wav"]).save_file(),
+            };
+            let Some(path) = picked else {
+                return Ok(ok(json!({"saved": false})));
+            };
+            std::fs::write(&path, &wav).map_err(|e| err(500, e.to_string()))?;
+            ok(json!({"saved": true, "path": path, "seconds": ((wav.len() as f64 - 44.0) / 48000.0 * 10.0).round() / 10.0}))
+        }
         (Post, ["tts"]) => {
             let b = read_json(req)?;
             match tts::synthesize(b["text"].as_str().unwrap_or(""), &settings::load()) {

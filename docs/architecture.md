@@ -114,7 +114,7 @@ streams to the chat as a thinking block (`reasoning` events) and is saved with t
 their own template (GLM, DeepSeek, Qwen3, Kimi...) don't get the prompted `<think>` thought, which breaks them.
 GLM's text-form tool calls (`<tool_call>name<arg_key>...`) are parsed as real calls and never shown or spoken.
 
-On NIM a reply that hasn't started within `first_token_s` (8 s) is handed to the next of `fallback_models`
+On NIM a reply that hasn't started within `first_token_s` (60 s; 8 s before 2026-11-28) is handed to the next of `fallback_models`
 (Lumi's: Nemotron Ultra, Muse Glimmer, Mistral Large 4), and the slow or rate-limited model is asked last for two
 minutes. The request runs on a helper thread so the deadline also covers a provider sitting on the request. Measured
 2026-11-24: GLM's first byte took 29-60 s (Python requests saw the same: NIM's queue); with the fallback the first

@@ -476,12 +476,33 @@ function addApproval(req) {
 }
 
 let busy = false, controller = null;
-async function send(text, files = []) {
+// An error in the chat gets a Retry button: it sends the same message again (the server sees it is the unanswered
+// last message and doesn't save it twice; agent.rs run_turn).
+function addError(message, text, files) {
+  const el = addMsg("error", message);
+  const row = document.createElement("div");
+  row.className = "retry-row";
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "retry";
+  b.textContent = "Retry";
+  b.title = "Send the same message again";
+  b.addEventListener("click", () => {
+    if (busy) return;
+    el.remove();
+    send(text, files, { retry: true });
+  });
+  row.appendChild(b);
+  el.appendChild(row);
+  return el;
+}
+
+async function send(text, files = [], { retry = false } = {}) {
   if (busy || (!text.trim() && !files.length)) return;
   busy = true;
   $(".send").disabled = true;
   $(".stop").hidden = false;
-  addMsg("user", text, null, files);
+  if (!retry) addMsg("user", text, null, files);
   log.querySelector(".empty")?.remove();
   setAgentState("thinking");
   setTimeout(refreshSessions, 400);      // the conversation's title and its "replying" dot
@@ -564,7 +585,7 @@ async function send(text, files = []) {
         case "error":
           thinking.end();
           tasks.end(false);
-          addMsg("error", ev.message);
+          addError(ev.message, text, files);
           failed = true;
           app.room.react("error");
           break;
@@ -572,7 +593,7 @@ async function send(text, files = []) {
     }, controller.signal);
   } catch (e) {
     tasks.end(false);
-    if (e.name !== "AbortError") { addMsg("error", e.message || String(e)); failed = true; app.room.react("error"); }
+    if (e.name !== "AbortError") { addError(e.message || String(e), text, files); failed = true; app.room.react("error"); }
   } finally {
     busy = false;
     $(".send").disabled = false;

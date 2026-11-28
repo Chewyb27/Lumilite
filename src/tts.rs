@@ -73,6 +73,84 @@ fn chatterbox(text: &str, reference: Option<PathBuf>) -> Result<(Vec<u8>, &'stat
     ))
 }
 
+/// What the voice reads for a Fish Audio reference: plain, varied sentences (a question, an exclamation, a list,
+/// numbers), about 40 seconds in all. Fish Audio clones a voice from 10+ seconds of clean speech; more is better.
+const FISH_LINES: &[&str] = &[
+    "Hi there. This is a short recording of my voice, so it can be used as a reference.",
+    "I like quiet mornings, a warm drink, and working through a tricky problem one step at a time.",
+    "Did you see that? It actually worked on the first try, which almost never happens!",
+    "Here's the plan: first we read the code, then we change one thing, and then we test it properly.",
+    "Some days are busy and some are slow, but there is usually something small worth smiling about.",
+    "The meeting moved to half past three on Thursday, so we still have two whole days to get ready.",
+    "Thanks for listening. That's all for now, and I'll talk to you again soon.",
+];
+
+/// A longer clip in the designed voice, for uploading to Fish Audio as a voice reference: the speech engine reads
+/// FISH_LINES with the designed sample, and the parts are joined with short pauses into one 16-bit WAV.
+pub fn fish_reference_clip(st: &Value) -> Result<Vec<u8>, String> {
+    let reference = reference_path(st).ok_or("Design a voice first and keep it (\"Use this voice\"), then save the clip.")?;
+    let mut pcm: Vec<u8> = vec![];
+    let mut format: Option<(u16, u32, u16)> = None; // channels, rate, bits
+    for line in FISH_LINES {
+        let (wav, _) = chatterbox(line, Some(reference.clone()))?;
+        let (fmt, data) = wav_pcm(&wav).ok_or("The speech engine sent audio this couldn't read.")?;
+        if format.is_some_and(|f| f != fmt) {
+            return Err("The speech engine changed its audio format mid-way; try again.".into());
+        }
+        format = Some(fmt);
+        let (ch, rate, bits) = fmt;
+        if !pcm.is_empty() {
+            let pause = (rate as usize * 45 / 100) * ch as usize * (bits as usize / 8); // 0.45 s between sentences
+            pcm.extend(std::iter::repeat_n(0u8, pause));
+        }
+        pcm.extend_from_slice(data);
+    }
+    let (ch, rate, bits) = format.ok_or("nothing was spoken")?;
+    Ok(wav_bytes(ch, rate, bits, &pcm))
+}
+
+/// (channels, sample rate, bits per sample) and the PCM data of a plain WAV file.
+fn wav_pcm(b: &[u8]) -> Option<((u16, u32, u16), &[u8])> {
+    if b.len() < 12 || &b[0..4] != b"RIFF" || &b[8..12] != b"WAVE" {
+        return None;
+    }
+    let (mut i, mut fmt) = (12, None);
+    while i + 8 <= b.len() {
+        let id = &b[i..i + 4];
+        let len = u32::from_le_bytes(b[i + 4..i + 8].try_into().ok()?) as usize;
+        let body = b.get(i + 8..(i + 8 + len).min(b.len()))?;
+        if id == b"fmt " && body.len() >= 16 {
+            if u16::from_le_bytes([body[0], body[1]]) != 1 {
+                return None; // only plain PCM
+            }
+            fmt = Some((u16::from_le_bytes([body[2], body[3]]), u32::from_le_bytes(body[4..8].try_into().ok()?), u16::from_le_bytes([body[14], body[15]])));
+        } else if id == b"data" {
+            return Some((fmt?, body));
+        }
+        i += 8 + len + (len & 1);
+    }
+    None
+}
+
+fn wav_bytes(ch: u16, rate: u32, bits: u16, pcm: &[u8]) -> Vec<u8> {
+    let align = ch * (bits / 8);
+    let mut out = Vec::with_capacity(44 + pcm.len());
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + pcm.len() as u32).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&ch.to_le_bytes());
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.extend_from_slice(&(rate * align as u32).to_le_bytes());
+    out.extend_from_slice(&align.to_le_bytes());
+    out.extend_from_slice(&bits.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&(pcm.len() as u32).to_le_bytes());
+    out.extend_from_slice(pcm);
+    out
+}
+
 fn fish(text: &str, st: &Value) -> Result<(Vec<u8>, &'static str), String> {
     let key = keystore::get_secret("fish");
     if key.is_empty() {
@@ -91,4 +169,33 @@ fn fish(text: &str, st: &Value) -> Result<(Vec<u8>, &'static str), String> {
         return Err(format!("Fish Audio answered HTTP {}.", net::status(&r)));
     }
     net::bytes(&mut r, 64 << 20).map(|b| (b, "audio/mpeg")).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wav_round_trip_and_join() {
+        let pcm: Vec<u8> = (0..4800u32).flat_map(|i| ((i % 200) as i16 * 50).to_le_bytes()).collect();
+        let wav = wav_bytes(1, 24000, 16, &pcm);
+        let ((ch, rate, bits), data) = wav_pcm(&wav).unwrap();
+        assert_eq!((ch, rate, bits), (1, 24000, 16));
+        assert_eq!(data, &pcm[..]);
+        // a LIST chunk before the data (as some writers add) is skipped
+        let mut odd = wav[..36].to_vec();
+        odd.extend_from_slice(b"LIST");
+        odd.extend_from_slice(&4u32.to_le_bytes());
+        odd.extend_from_slice(b"INFO");
+        odd.extend_from_slice(&wav[36..]);
+        assert_eq!(wav_pcm(&odd).unwrap().1, &pcm[..]);
+        assert!(wav_pcm(b"not a wav").is_none());
+    }
+
+    #[test]
+    fn the_fish_script_is_long_enough() {
+        // Fish Audio wants 10+ seconds; at ~2.6 words a second this is well over 30
+        let words: usize = FISH_LINES.iter().map(|l| l.split_whitespace().count()).sum();
+        assert!(words > 100, "{words} words");
+    }
 }

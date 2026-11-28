@@ -156,17 +156,33 @@ fn add_preset_files(id: &str, preset: &str, c: &mut Value) -> bool {
             }
         }
     }
-    if !has("avatars", &c["avatar"]["file"]) {
-        if let Some(vrm) = preset_avatar(preset) {
-            let name = "avatar.vrm".to_string(); // the one file GET /api/avatar serves
+    if let Some(vrm) = preset_avatar(preset) {
+        let name = "avatar.vrm"; // the one file GET /api/avatar serves
+        let worn = dir.join("avatars").join(name);
+        let bundled = vrm.metadata().map(|m| m.len()).unwrap_or(0);
+        // still wearing an earlier bundled version (never one the user chose): the new one replaces it
+        let stale = has("avatars", &c["avatar"]["file"])
+            && c["avatar"]["file"] == name
+            && worn.metadata().map(|m| m.len()).is_ok_and(|n| n != bundled && is_earlier_bundled(preset, n, &c["avatar"]));
+        if !has("avatars", &c["avatar"]["file"]) || stale {
             let _ = std::fs::create_dir_all(dir.join("avatars"));
-            if std::fs::copy(vrm, dir.join("avatars").join(&name)).is_ok() {
-                c["avatar"] = json!({"file": name, "enabled": true});
+            if std::fs::copy(&vrm, &worn).is_ok() {
+                let enabled = if stale { c["avatar"]["enabled"].as_bool().unwrap_or(true) } else { true };
+                c["avatar"] = json!({"file": name, "enabled": enabled, "preset_bytes": bundled,
+                                     "rev": chrono::Utc::now().timestamp_millis()});
                 changed = true;
             }
         }
     }
     changed
+}
+
+/// Sizes of the preset avatars as earlier builds shipped them (before `preset_bytes` was recorded), so a character
+/// still wearing one gets the newer version. Anything else in her avatars folder is hers and is left alone.
+const EARLIER_AVATARS: &[(&str, u64)] = &[("reina", 35_794_256), ("neri", 31_593_832), ("ember", 67_127_184)];
+
+fn is_earlier_bundled(preset: &str, size: u64, avatar: &Value) -> bool {
+    avatar["preset_bytes"].as_u64() == Some(size) || EARLIER_AVATARS.iter().any(|(p, n)| *p == preset && *n == size)
 }
 
 /// Mika is called Ember now: move an existing Mika (her folder, preset, palette, and her name if it is still the
@@ -312,6 +328,22 @@ pub fn ensure() {
     if paths::active_character().is_empty() || !root.join(paths::active_character()).exists() {
         let first = list_ids().into_iter().next().unwrap_or_else(|| "reina".into());
         paths::set_active_character(&first);
+    }
+    // once: the backup-model wait's default went from 8 to 60 seconds, and Settings -> Brain saved the old default
+    // into the settings, so a saved 8 becomes 60 (any other number was someone's choice and stays)
+    if global["migrated"]["first_token_60"] != true {
+        if global["provider"]["first_token_s"] == 8 {
+            global["provider"]["first_token_s"] = json!(60);
+        }
+        for id in list_ids() {
+            let mut c = read(&id);
+            if c["provider"]["first_token_s"] == 8 {
+                c["provider"]["first_token_s"] = json!(60);
+                let _ = write(&id, &c);
+            }
+        }
+        global["migrated"]["first_token_60"] = json!(true);
+        changed = true;
     }
     if changed {
         global["characters_made"] = json!(made);

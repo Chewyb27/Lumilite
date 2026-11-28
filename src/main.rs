@@ -1,10 +1,10 @@
-//! Lumi-Nite: a small, distributable coding companion with a personality of its own.
+//! Lumilite: a small, distributable coding companion with a personality of its own.
 //!
 //! One native process: the local API (a few threads, no runtime) and a WebView2 window showing the UI.
 //!
-//!     Lumi-Nite.exe            the app
-//!     Lumi-Nite.exe --serve    API + UI only, URL printed (development in a normal browser)
-//!     Lumi-Nite.exe --debug    allow the window's developer tools
+//!     Lumilite.exe            the app
+//!     Lumilite.exe --serve    API + UI only, URL printed (development in a normal browser)
+//!     Lumilite.exe --debug    allow the window's developer tools
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
@@ -68,7 +68,7 @@ fn main() {
     let port = match server::start() {
         Ok(p) => p,
         Err(e) => {
-            sys::message_box(&format!("Lumi-Nite couldn't start its local server ({e})."));
+            sys::message_box(&format!("Lumilite couldn't start its local server ({e})."));
             return;
         }
     };
@@ -83,7 +83,7 @@ fn main() {
 
     if serve {
         attach_console();
-        let line = format!("Lumi-Nite is at {url}  (this link carries the window's token -- keep it to yourself)");
+        let line = format!("Lumilite is at {url}  (this link carries the window's token -- keep it to yourself)");
         println!("{line}");
         sys::log(&line);
         loop {
@@ -95,7 +95,7 @@ fn main() {
     if let Err(e) = window::run(&url, debug) {
         sys::log(&format!("the window could not open: {e}"));
         sys::message_box(&format!(
-            "Lumi-Nite could not open its window.\n\nThis usually means Microsoft Edge WebView2 is missing. Install it from\nhttps://go.microsoft.com/fwlink/p/?LinkId=2124703\nand start Lumi-Nite again.\n\n({})",
+            "Lumilite could not open its window.\n\nThis usually means Microsoft Edge WebView2 is missing. Install it from\nhttps://go.microsoft.com/fwlink/p/?LinkId=2124703\nand start Lumilite again.\n\n({})",
             e.chars().take(200).collect::<String>()
         ));
     }
@@ -117,7 +117,7 @@ mod window {
         let proxy = event_loop.create_proxy();
         #[allow(unused_mut)]
         let mut wb = WindowBuilder::new()
-            .with_title("Lumi-Nite")
+            .with_title("Lumilite")
             .with_inner_size(LogicalSize::new(1440.0, 900.0))
             .with_min_inner_size(LogicalSize::new(900.0, 600.0));
         #[cfg(windows)]

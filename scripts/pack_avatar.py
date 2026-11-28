@@ -1,4 +1,4 @@
-"""Prepare a VRM 1.0 avatar to ship as a Lumi-Nite preset.
+"""Prepare a VRM 1.0 avatar to ship as a Lumilite preset.
 
     python scripts/pack_avatar.py <in.vrm> <out.vrm> --name Ember
 
@@ -6,7 +6,7 @@
   thumbnail to 512, and every PNG is re-compressed. Geometry and everything else are copied byte for byte.
 - Meta: the given name; redistribution and modification allowed (they ship with an MIT app), credit to the author;
   VRM's sexual / violent / political / antisocial usage flags stay off.
-- Material and image names lose the "Lumi" prefix the character builder gave them (Lumi-Nite's characters are their
+- Material and image names lose the "Lumi" prefix the character builder gave them (Lumilite's characters are their
   own; that name belongs to the author's other project).
 """
 

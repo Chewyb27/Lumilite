@@ -367,7 +367,7 @@ pub fn capture(ws_root: &str, target: &str, opts: &ShotOpts) -> Result<Shot, Str
     let is_page = url.starts_with("http") || url.to_lowercase().ends_with(".html") || url.to_lowercase().ends_with(".htm");
     sweep();
     let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map(|a| a.port()).map_err(|e| e.to_string())?;
-    let profile = std::env::temp_dir().join(format!("luminite-shot-{}", sys::hex_id(8)));
+    let profile = std::env::temp_dir().join(format!("lumilite-shot-{}", sys::hex_id(8)));
     let mut child = sys::command(&exe)
         .args([
             "--headless=new".to_string(),

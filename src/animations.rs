@@ -1,6 +1,6 @@
 //! The avatar's premade animations: Mixamo-style FBX clips ("Without Skin"), named after what they're for --
 //! idle, thinking, wave, shrug, stretch, yawn (`<name>.fbx`, plus `<name>_<anything>.fbx` for variants). They live in
-//! <data>\animations. If that folder is empty and Lumi is on this PC, the clips Lumi-Nite uses are copied from Lumi's
+//! <data>\animations. If that folder is empty and Lumi is on this PC, the clips Lumilite uses are copied from Lumi's
 //! own folder once (a local copy; nothing is downloaded).
 //!
 //! The window turns each FBX into a clip for the avatar's humanoid bones once and hands the result back here
@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 
 /// Lumi's animations folder, if Lumi is installed where it usually is.
 const LUMI_DIRS: &[&str] = &[r"C:\Lumi\avatar\animations"];
-/// What Lumi-Nite plays, by file name (case-insensitive) when copying from Lumi.
+/// What Lumilite plays, by file name (case-insensitive) when copying from Lumi.
 const WANTED: &[&str] = &["idle_2", "locomotionidle", "thinking", "wave", "shrug", "stretch", "yawn"];
 /// The largest clip accepted (a Mixamo clip without skin is 0.3-5 MB).
 const MAX_FBX: u64 = 30 << 20;

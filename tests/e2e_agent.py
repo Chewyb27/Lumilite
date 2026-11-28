@@ -2,7 +2,7 @@
 the screenshot tool's page steps.
 
     python tests/fake_llm.py --port 8099
-    set LUMINITE_HOME=<empty temp dir>  &  Lumi-Nite.exe --serve > <log>
+    set LUMINITE_HOME=<empty temp dir>  &  Lumilite.exe --serve > <log>
     python tests/e2e_agent.py <log> <workspace dir>
 """
 import json, os, re, sys, time, urllib.request

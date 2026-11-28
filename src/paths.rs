@@ -1,4 +1,4 @@
-//! Where Lumi-Nite keeps things.
+//! Where Lumilite keeps things.
 //!
 //! Two folders, both chosen by the user at first-run setup (Settings -> Storage changes them later):
 //!
@@ -6,9 +6,10 @@
 //!               animations/, uploads/, shots/   (small)
 //!   components  the voice engines, their private Python, the download cache and the models  (large, ~16 GB)
 //!
-//! Defaults: %APPDATA%\LumiNite for data and %LOCALAPPDATA%\LumiNite\components for components. The choice itself is
-//! kept in a fixed place, %APPDATA%\LumiNite\locations.json, so the app can always find it. Secrets never live in
-//! either folder (keystore.rs). LUMINITE_HOME overrides the data folder (tests point it at a temp dir).
+//! Defaults: %APPDATA%\LumiNite for data and %LOCALAPPDATA%\LumiNite\components for components (the folder
+//! names are from before the app was renamed Lumilite, and stay so nothing moves and nothing is confused with other
+//! apps' folders). The choice itself is kept in a fixed place, %APPDATA%\LumiNite\locations.json, so the app can
+//! always find it. Secrets never live in either folder (keystore.rs). LUMINITE_HOME overrides the data folder (tests point it at a temp dir).
 
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};

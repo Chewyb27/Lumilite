@@ -1,4 +1,4 @@
-# Lumi-Nite roadmap
+# Lumilite roadmap
 
 ## Built
 
@@ -48,7 +48,7 @@
 - Chatterbox and the voice designer: install, model downloads, a designed voice end to end (the design job and
   endpoints are tested with the model faked). Fish Audio with a real key.
 - A VRM avatar on a real GPU; the packaged exe on a clean Windows machine.
-- Discord against a real server, and two Lumi-Nites talking.
+- Discord against a real server, and two Lumilites talking.
 
 ## Next
 

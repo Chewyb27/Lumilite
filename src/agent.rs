@@ -270,10 +270,10 @@ pub enum Stall {
 impl Stall {
     fn nudge(self) -> &'static str {
         match self {
-            Stall::Empty => "[Lumi-Nite: your reply was empty. Carry on with the task using your tools, or answer your user.]",
-            Stall::CutOff => "[Lumi-Nite: your reply was cut off by the output limit. Carry on exactly where it stopped, without repeating what you already said. Write big files in parts (write_file the first part, then edit_file to add the rest).]",
-            Stall::Announced => "[Lumi-Nite: your reply ended without a tool call, so nothing was done, and your turn ends here unless you act. If you meant to do what you just said, call the tool now (don't say it again). If you are finished, or need your user to answer or decide something, reply with only the word DONE.]",
-            Stall::Claimed => "[Lumi-Nite: you said you changed something, but no tool that changes files or runs commands has succeeded in this turn, so nothing changed. Make the change now with your tools. If you were talking about earlier work, reply with only the word DONE.]",
+            Stall::Empty => "[Lumilite: your reply was empty. Carry on with the task using your tools, or answer your user.]",
+            Stall::CutOff => "[Lumilite: your reply was cut off by the output limit. Carry on exactly where it stopped, without repeating what you already said. Write big files in parts (write_file the first part, then edit_file to add the rest).]",
+            Stall::Announced => "[Lumilite: your reply ended without a tool call, so nothing was done, and your turn ends here unless you act. If you meant to do what you just said, call the tool now (don't say it again). If you are finished, or need your user to answer or decide something, reply with only the word DONE.]",
+            Stall::Claimed => "[Lumilite: you said you changed something, but no tool that changes files or runs commands has succeeded in this turn, so nothing changed. Make the change now with your tools. If you were talking about earlier work, reply with only the word DONE.]",
         }
     }
 }
@@ -717,7 +717,7 @@ Write big files in parts: write_file the first part, then add the rest with edit
             let sig = format!("{}\u{0}{}", c.name, c.arguments);
             last_call = if last_call.0 == sig { (sig, last_call.1 + 1) } else { (sig, 1) };
             if last_call.1 >= 3 {
-                result.push_str(&format!("\n\n[Lumi-Nite: that is the same call, with the same arguments, {} times in a row. Doing it again won't change anything: try a different approach, or tell your user what's in the way.]", last_call.1));
+                result.push_str(&format!("\n\n[Lumilite: that is the same call, with the same arguments, {} times in a row. Doing it again won't change anything: try a different approach, or tell your user what's in the way.]", last_call.1));
             }
             // the code panel: what was just read or changed
             if let Some(path) = args.as_ref().and_then(|a| a["path"].as_str()) {
@@ -759,7 +759,7 @@ Write big files in parts: write_file the first part, then add the rest with edit
     }
     if hit_limit {
         // out of steps: one last reply without tools, so the user hears where things stand instead of silence
-        messages.push(json!({"role": "user", "content": format!("[Lumi-Nite: that was the last tool step allowed for one message ({max_rounds}). Don't call any more tools. \
+        messages.push(json!({"role": "user", "content": format!("[Lumilite: that was the last tool step allowed for one message ({max_rounds}). Don't call any more tools. \
 In a few short sentences, tell your user what you did, what you checked, and what is left to do.]")}));
         emit(json!({"type": "phase", "phase": "reading", "why": "continue", "model": client.model, "context_tokens": approx_tokens(&messages)}));
         let mut ts = persona::ThoughtStream::default();

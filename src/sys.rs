@@ -280,7 +280,7 @@ pub fn message_box(text: &str) {
     unsafe {
         use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW};
         let t: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
-        let c: Vec<u16> = "Lumi-Nite".encode_utf16().chain(Some(0)).collect();
+        let c: Vec<u16> = "Lumilite".encode_utf16().chain(Some(0)).collect();
         MessageBoxW(std::ptr::null_mut(), t.as_ptr(), c.as_ptr(), MB_ICONERROR);
     }
     #[cfg(not(windows))]
@@ -308,7 +308,7 @@ pub fn reveal(path: &Path) {
 
 pub fn log(line: &str) {
     use std::io::Write;
-    let p = crate::paths::data_dir().join("luminite.log");
+    let p = crate::paths::data_dir().join("lumilite.log");
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
         let _ = writeln!(f, "{} {}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"), line);
     }

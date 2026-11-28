@@ -27,7 +27,7 @@ fn agent_for(connect: f64, per_read: f64, global: Option<f64>) -> Agent {
         .timeout_connect(Some(Duration::from_secs_f64(connect)))
         .timeout_per_read(Some(Duration::from_secs_f64(per_read)))
         .timeout_global(global.map(Duration::from_secs_f64))
-        .user_agent(format!("Lumi-Nite/{}", env!("CARGO_PKG_VERSION")))
+        .user_agent(format!("Lumilite/{}", env!("CARGO_PKG_VERSION")))
         .build();
     cfg.into()
 }

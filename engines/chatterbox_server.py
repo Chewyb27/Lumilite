@@ -1,5 +1,5 @@
 """A tiny local Chatterbox TTS server. Runs with the Chatterbox venv's python (never inside the app itself, so
-PyTorch never loads in Lumi-Nite's process):
+PyTorch never loads in Lumilite's process):
 
     <venv python> chatterbox_server.py --port 8004 [--device auto|cuda|cpu] [--parent-pid N] [--model-dir DIR]
 

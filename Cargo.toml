@@ -1,5 +1,5 @@
 [package]
-name = "lumi-nite"
+name = "lumilite"
 version = "0.1.0"
 edition = "2024"
 description = "A coding companion with a personality of its own"

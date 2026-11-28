@@ -1,4 +1,4 @@
-// Lumi-Nite's window, left to right: the conversations, the chat, the avatar's room, and the mind map or the code
+// Lumilite's window, left to right: the conversations, the chat, the avatar's room, and the mind map or the code
 // panel (both tall, so side by side). Setup runs first if the companion hasn't been made yet. The UI never needs a
 // pronoun for the companion: it says their name (any gender works).
 
@@ -236,8 +236,8 @@ export async function refresh() {
   const st = await get("/api/state");
   app.state = st;
   const s = st.settings, name = aiName();
-  $(".ai-name").textContent = s.name || "Lumi-Nite";
-  document.title = s.name ? `${s.name} · Lumi-Nite` : "Lumi-Nite";
+  $(".ai-name").textContent = s.name || "Lumilite";
+  document.title = s.name ? `${s.name} · Lumilite` : "Lumilite";
   const ws = st.workspace, wsBtn = $(".ws");
   $(".ws-name").textContent = ws.path ? ws.path.split(/[\\/]/).filter(Boolean).pop() : "Choose a folder";
   wsBtn.classList.toggle("unset", !ws.path);
@@ -704,7 +704,7 @@ export async function afterSettingsChange() {
 
 async function start() {
   if (!hasToken()) {
-    document.body.innerHTML = `<p class="empty" style="margin-top:20vh">Open Lumi-Nite from its own window -- this page only works there.</p>`;
+    document.body.innerHTML = `<p class="empty" style="margin-top:20vh">Open Lumilite from its own window -- this page only works there.</p>`;
     return;
   }
   dragBars();

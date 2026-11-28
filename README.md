@@ -1,4 +1,4 @@
-# Lumi-Nite
+# Lumilite
 
 A coding companion with a personality of its own, as a small native Windows app.
 
@@ -7,17 +7,17 @@ personality (or none: it grows one from what it actually says). Then it works in
 making edits, running commands and using git -- under approvals you control. It can think with a model on your own
 PC or one in the cloud.
 
-<p align="center"><img src="assets/icon/icon-256.png" width="96" alt="Lumi-Nite's icon: a crescent moon holding a spark"></p>
+<p align="center"><img src="assets/icon/icon-256.png" width="96" alt="Lumilite's icon: a crescent moon holding a spark"></p>
 
 ## Get it running
 
-**Install:** run `Lumi-Nite-Setup-<version>.exe` (about 17 MB). No admin rights, nothing else to install. The
+**Install:** run `Lumilite-Setup-<version>.exe` (about 17 MB). No admin rights, nothing else to install. The
 installer asks where the app goes. First-run setup then asks **where your companion's data and the (optional, large)
 voice files should go**, and walks through the rest; only the name and the brain are required.
 
 **Pick a brain** (the last setup stage, or Settings → Brain & engine):
 
-- **On this PC, free and private:** choose **Ollama**. Lumi-Nite starts it, suggests a model that fits your graphics
+- **On this PC, free and private:** choose **Ollama**. Lumilite starts it, suggests a model that fits your graphics
   card and downloads it with a progress bar. LM Studio and llama.cpp's server work too. Step by step:
   **[docs/local_models.md](docs/local_models.md)**.
 - **In the cloud:** NVIDIA NIM with a free key (setup shows where to get one), or any OpenAI-compatible service.
@@ -87,13 +87,13 @@ Inno Setup 6.
 
 ```powershell
 cargo run -- --serve        # development: prints a URL to open in a browser
-build.bat                   # tests, release build, dist\Lumi-Nite\ and dist\Lumi-Nite-Setup-<version>.exe
+build.bat                   # tests, release build, dist\Lumilite\ and dist\Lumilite-Setup-<version>.exe
 ```
 
 ## Publishing a new version
 
 Double-click `publish.bat` (or run it in a terminal). It shows what changed, asks for a one-line message, commits,
-pushes to main, then follows the GitHub build until the release is out (about 10-15 minutes). Lumi-Nite then offers
+pushes to main, then follows the GitHub build until the release is out (about 10-15 minutes). Lumilite then offers
 the update (Settings -> About -> Check for updates, or the Update button in the top bar).
 
 ```powershell

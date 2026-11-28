@@ -6,7 +6,7 @@
 //!
 //!   GET  /api/update            {current, latest?, available, notes, error?}   (asks GitHub; cached for 10 minutes)
 //!   POST /api/update/install    download the installer, check its SHA-256, then run it silently and close; it
-//!                               reopens Lumi-Nite when it's done (installer /RELAUNCH)
+//!                               reopens Lumilite when it's done (installer /RELAUNCH)
 //!   GET  /api/update/progress   {state, done, total, error}
 //!
 //! GitHub is asked without signing in first, which is all a public repository needs. Only when that answers 404 (what
@@ -30,7 +30,7 @@ pub const COMMIT: &str = match option_env!("LUMINITE_COMMIT") {
     Some(c) => c,
     None => "",
 };
-const DEFAULT_REPO: &str = "Chewyb27/Lumi-Nite";
+const DEFAULT_REPO: &str = "Chewyb27/Lumilite";
 const MAX_INSTALLER: u64 = 512 << 20; // the preset avatars made the installer ~150 MB
 
 static CACHE: Mutex<Option<(Instant, Value)>> = Mutex::new(None);
@@ -197,11 +197,11 @@ fn download_and_run(info: &Value) -> Result<(), String> {
     if got != want {
         return Err("The downloaded installer doesn't match the SHA-256 in the release notes; not running it.".into());
     }
-    let path = std::env::temp_dir().join(format!("Lumi-Nite-Setup-build-{}.exe", info["latest"]["build"]));
+    let path = std::env::temp_dir().join(format!("Lumilite-Setup-build-{}.exe", info["latest"]["build"]));
     std::fs::write(&path, &data).map_err(|e| format!("Couldn't save the installer: {e}"))?;
     set_progress(json!({"state": "installing", "done": data.len(), "total": total}));
     sys::log(&format!("update: running {}", path.display()));
-    // same folder as now (the installer remembers it), no questions, and Lumi-Nite opens again afterwards
+    // same folder as now (the installer remembers it), no questions, and Lumilite opens again afterwards
     sys::command(&path)
         .args(["/SILENT", "/SUPPRESSMSGBOXES", "/NOCANCEL", "/CLOSEAPPLICATIONS", "/RELAUNCH"])
         .spawn()

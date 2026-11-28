@@ -1,6 +1,6 @@
-# Builds Lumi-Nite for Windows:
-#   dist\Lumi-Nite\Lumi-Nite.exe          the app folder (portable)
-#   dist\Lumi-Nite-Setup-<version>.exe    the one-file installer people download (needs Inno Setup 6)
+# Builds Lumilite for Windows:
+#   dist\Lumilite\Lumilite.exe          the app folder (portable)
+#   dist\Lumilite-Setup-<version>.exe    the one-file installer people download (needs Inno Setup 6)
 # Needs the Rust toolchain (rustup, MSVC build tools). Run:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build_windows.ps1      (or double-click build.bat)
 # ASCII + CRLF on purpose: Windows PowerShell 5.1 misreads UTF-8 punctuation.
@@ -62,10 +62,10 @@ if ($have -notlike "uv $UvVersion*") {
 }
 
 Write-Host "==> App folder"
-$app = "dist\Lumi-Nite"
+$app = "dist\Lumilite"
 if (Test-Path $app) { Remove-Item -Recurse -Force $app }
 New-Item -ItemType Directory -Force "$app\bin" | Out-Null
-Copy-Item "target\release\lumi-nite.exe" "$app\Lumi-Nite.exe"
+Copy-Item "target\release\lumilite.exe" "$app\Lumilite.exe"
 Copy-Item -Recurse static "$app\static"
 Copy-Item -Recurse engines "$app\engines"
 New-Item -ItemType Directory -Force "$app\assets\voices" | Out-Null
@@ -76,8 +76,8 @@ Copy-Item $uvExe "$app\bin\uv.exe"
 Copy-Item LICENSE, THIRD_PARTY.md, THIRD_PARTY_LICENSES.txt $app
 Get-ChildItem -Recurse "$app\engines" -Filter "__pycache__" | Remove-Item -Recurse -Force
 $mb = [math]::Round(((Get-ChildItem -Recurse $app | Measure-Object Length -Sum).Sum / 1MB), 1)
-$exeMb = [math]::Round((Get-Item "$app\Lumi-Nite.exe").Length / 1MB, 1)
-Write-Host "    $app\Lumi-Nite.exe ($exeMb MB; folder $mb MB, of which uv is most)"
+$exeMb = [math]::Round((Get-Item "$app\Lumilite.exe").Length / 1MB, 1)
+Write-Host "    $app\Lumilite.exe ($exeMb MB; folder $mb MB, of which uv is most)"
 
 if ($SkipInstaller) { exit 0 }
 
@@ -92,7 +92,7 @@ if (-not $iscc) {
 $version = ((Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value)
 # a CI build carries its build number (LUMINITE_BUILD): 0.1.0.42, so each published installer is newer than the last
 if ($env:LUMINITE_BUILD) { $version = "$version.$($env:LUMINITE_BUILD)" }
-& $iscc "/DAppVersion=$version" /Qp installer\Lumi-Nite.iss
+& $iscc "/DAppVersion=$version" /Qp installer\Lumilite.iss
 if ($LASTEXITCODE -ne 0) { throw "installer failed" }
-Write-Host "==> Done: dist\Lumi-Nite-Setup-$version.exe  (this one file is what people download)"
+Write-Host "==> Done: dist\Lumilite-Setup-$version.exe  (this one file is what people download)"
 Write-Host "    Unsigned builds make SmartScreen ask on first run (More info -> Run anyway)."

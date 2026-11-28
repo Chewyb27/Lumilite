@@ -2,14 +2,14 @@
 
 ## Policy
 
-Lumi-Nite must be legally distributable in at least New Zealand, the United States and the European Union.
+Lumilite must be legally distributable in at least New Zealand, the United States and the European Union.
 
 1. Code dependencies are permissive only: MIT, BSD, Apache-2.0 (or equivalent). No GPL/AGPL/LGPL code is linked or
    bundled.
 2. Model weights follow the same rule. Anything non-commercial or restrictive is never bundled or downloaded by
    default, and the UI states the restriction where the user chooses it.
 3. Every dependency in actual use is listed here, and the full licence and notice texts of everything compiled into
-   or shipped with the app are in `THIRD_PARTY_LICENSES.txt`, which is installed next to `Lumi-Nite.exe`
+   or shipped with the app are in `THIRD_PARTY_LICENSES.txt`, which is installed next to `Lumilite.exe`
    (regenerate with `python scripts/third_party_licenses.py`; the build fails if it is out of date).
 4. Original code in this repository is MIT licensed (`LICENSE`).
 
@@ -17,7 +17,7 @@ Lumi-Nite must be legally distributable in at least New Zealand, the United Stat
 
 | Package | License | Role |
 | --- | --- | --- |
-| Rust crates compiled into `Lumi-Nite.exe` (full list: `cargo tree`) | MIT and/or Apache-2.0 for nearly all; also BSD-3-Clause, ISC, Zlib, Unlicense, Unicode-3.0 (ICU data, via `url`), CDLA-Permissive-2.0 (`webpki-roots`: the list of trusted TLS roots) | -- |
+| Rust crates compiled into `Lumilite.exe` (full list: `cargo tree`) | MIT and/or Apache-2.0 for nearly all; also BSD-3-Clause, ISC, Zlib, Unlicense, Unicode-3.0 (ICU data, via `url`), CDLA-Permissive-2.0 (`webpki-roots`: the list of trusted TLS roots) | -- |
 | wry, tao (Tauri) | MIT OR Apache-2.0 | The native window (WebView2 on Windows) |
 | tiny_http | MIT OR Apache-2.0 | Local API server |
 | ureq, rustls, ring | MIT OR Apache-2.0 (ring: Apache-2.0 AND ISC) | HTTP(S) client for model providers, Fish Audio, Hugging Face, Discord |
@@ -51,7 +51,7 @@ are only for Linux builds of wry and are not compiled into the Windows app.
 
 | Component | License | Note |
 | --- | --- | --- |
-| llama.cpp server, Prism ML build `prism-b12232-f702476` (github.com/PrismML-Eng/llama.cpp) | MIT | Runs the chosen model. Pinned release, checked against its SHA-256 before use. Its CUDA builds include NVIDIA's CUDA runtime libraries (cudart, cuBLAS), which NVIDIA's CUDA EULA allows to be redistributed with applications; Lumi-Nite fetches Prism's release as published and doesn't ship them itself. |
+| llama.cpp server, Prism ML build `prism-b12232-f702476` (github.com/PrismML-Eng/llama.cpp) | MIT | Runs the chosen model. Pinned release, checked against its SHA-256 before use. Its CUDA builds include NVIDIA's CUDA runtime libraries (cudart, cuBLAS), which NVIDIA's CUDA EULA allows to be redistributed with applications; Lumilite fetches Prism's release as published and doesn't ship them itself. |
 | Ternary Bonsai 2.5 27B (prism-ml, from Qwen3.8-27B) | Apache-2.0 | Model weights, from Hugging Face, checksum-checked |
 | Qwen3.6 35B-A3B, Qwen3.5 9B, Qwen3.5 4B (Alibaba Qwen; GGUF files by Unsloth) | Apache-2.0 | Model weights, from Hugging Face, checksum-checked |
 
@@ -60,17 +60,17 @@ are only for Linux builds of wry and are not compiled into the Windows app.
 | Component | License | Note |
 | --- | --- | --- |
 | Fish Audio (cloud API) | Fish Audio terms; fish-speech weights CC-BY-NC-SA 4.0 | **Non-commercial.** Needs the user's own key and an explicit "non-commercial" acknowledgement in Settings -> Voice. |
-| Hermes Agent (NousResearch) | MIT | Optional agent engine the user installs themselves; Lumi-Nite talks to it, never redistributes it. |
+| Hermes Agent (NousResearch) | MIT | Optional agent engine the user installs themselves; Lumilite talks to it, never redistributes it. |
 | Model providers (NVIDIA NIM, OpenAI-compatible services, Ollama, LM Studio, a llama.cpp server the user runs) | Their own terms | Reached with the user's own keys/servers; no model is bundled. |
 
 ## Provenance: what comes from Lumi, and the Riko check
 
-Lumi-Nite reuses parts of **Lumi**, the author's own project, written after Lumi diverged
+Lumilite reuses parts of **Lumi**, the author's own project, written after Lumi diverged
 from "Project Riko" (github.com/rayenfeng/riko_project):
 
-| In Lumi-Nite | From Lumi |
+| In Lumilite | From Lumi |
 | --- | --- |
-| `static/mind_map.js` | `server/static/mind_map.js`, vendored with small marked "Lumi-Nite" edits |
+| `static/mind_map.js` | `server/static/mind_map.js`, vendored with small marked "Lumilite" edits |
 | `static/room.js` grid shader + visualizer ring | `server/static/app.js` "Environment: floor grid + circular audio-visualizer wall" |
 | `src/persona.rs` base prompt, thoughts addendum, sheet prompt | `character_config.yaml` persona, `thoughts.py`, `context_store.py` |
 | `src/events.rs`, `src/mindviz.rs` | `server/process/mind_events.py`, `mind_viz.py` (event feed, meaning map), ported to Rust |
@@ -79,7 +79,7 @@ from "Project Riko" (github.com/rayenfeng/riko_project):
 | talking-hand poses and beat timing in `static/avatar_motion.js` | `server/static/motion_layer.js` (TALK_STYLES, beats); the rest of the motion is new |
 | `static/sessions.js` (conversation sidebar) | the layout of Lumi's chat sidebar (`server/static/app.js` loadSidebar); written fresh |
 
-**Nothing comes from Riko.** Checked on 2026-10-30 by comparing every Lumi-Nite source file (vendor libraries
+**Nothing comes from Riko.** Checked on 2026-10-30 by comparing every Lumilite source file (vendor libraries
 excluded) with the Riko repository: no shared line of 30+ characters and no shared 6-word run beyond generic library
 idioms (`renderer.render(scene, camera)`, `self.send_header("Content-Length", ...)`, the three-vrm loader
 registration from its own docs, Fish Audio's public API URL). Riko's prompts, pipeline and files are not used.

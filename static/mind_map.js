@@ -1,14 +1,14 @@
 // A mind as constellations around its core -- vendored from Lumi (server/static/mind_map.js), Chewyb27's
-// own renderer, so Lumi-Nite's mind map works the same as Lumi's. Lumi-Nite changes, kept small and marked "Lumi-Nite":
-//   * procsFor names Lumi-Nite's modules instead of Lumi's
+// own renderer, so Lumilite's mind map works the same as Lumi's. Lumilite changes, kept small and marked "Lumilite":
+//   * procsFor names Lumilite's modules instead of Lumi's
 //   * opts.palette is merged over PALETTE (and opts.palette.bg over BG), so the user's palette colours the map
-//   * the legend lists only the kinds of star Lumi-Nite has
+//   * the legend lists only the kinds of star Lumilite has
 //   * destroy() stops the frame loop and frees the renderer (the palette can change live)
 //   * coreSphere copes with fewer than two points (a brand-new companion)
 //   * neutral wording throughout (the companion can be any gender); the self-knowledge constellation is "Self"
 //
 // Everything on it means something:
-//   the core      the present moment: colour = the palette's own (Lumi-Nite: no mood), brightness steady,
+//   the core      the present moment: colour = the palette's own (Lumilite: no mood), brightness steady,
 //                 breathing = how busy the companion is right now
 //   position      what a memory is about: alike memories sit together, so each
 //                 constellation is a real topic (named by what it's about: mind_viz._named_groups)
@@ -131,7 +131,7 @@ const SELF_FROM_R = CORE_SPHERE_R * (1 + SHELL_PULSE + 3 * SHELL_BREATH) + 0.06,
 // serves; every crystal is joined to the constellation's centre, and one line runs from the centre to each process.
 const SVC_R = CORE_SPHERE_R + 0.95;
 const SVC_HALO = [0.09, 0.22, 0.55];   // the glow at a constellation's centre: resting opacity, extra while in use, size
-// Lumi-Nite: the modules (luminite/*.py), as mindviz.PROCESSES names them.
+// Lumilite: the modules (luminite/*.py), as mindviz.PROCESSES names them.
 function procsFor(e) {
   switch (e.kind) {
     case "svc":
@@ -500,7 +500,7 @@ function legendKey(pal) {
 export function createMindMap(host, opts = {}) {
   injectCss();
   const overlayMode = opts.mode === "overlay";
-  // Lumi-Nite: the user's palette over Lumi's own colours
+  // Lumilite: the user's palette over Lumi's own colours
   const pal = { ...PALETTE, ...(opts.palette || {}), store: { ...PALETTE.store, ...((opts.palette || {}).store || {}) },
                 where: { ...PALETTE.where, ...((opts.palette || {}).where || {}) } };
   const bg = pal.bg ?? BG;
@@ -633,7 +633,7 @@ export function createMindMap(host, opts = {}) {
     starMat = starMaterial(T);
     haloMat = haloMaterial(T);
     poolMat = poolMaterial(T);
-    coreCol = new T.Color(pal.self);   // Lumi-Nite: the core takes the palette's colour; there is no mood
+    coreCol = new T.Color(pal.self);   // Lumilite: the core takes the palette's colour; there is no mood
     camDir = new T.Vector3(0, 0, 1);
 
     const sprite = (opacity) => new T.Sprite(new T.SpriteMaterial({ map: glowTex, transparent: true, opacity,
@@ -919,7 +919,7 @@ export function createMindMap(host, opts = {}) {
     const order = [];
     for (let i = 0; i < Math.max(mem.length, tr.length); i++) { if (mem[i]) order.push(mem[i]); if (tr[i]) order.push(tr[i]); }
     const N = order.length;
-    if (N < 2) return [];   // Lumi-Nite: a brand-new companion can have a single trait -- no lattice yet
+    if (N < 2) return [];   // Lumilite: a brand-new companion can have a single trait -- no lattice yet
     order.forEach((n, i) => {
       const y = 1 - (2 * (i + 0.5)) / N, r = Math.sqrt(1 - y * y), th = i * 2.399963;
       n.pos = [Math.cos(th) * r * CORE_SPHERE_R, y * CORE_SPHERE_R, Math.sin(th) * r * CORE_SPHERE_R];
@@ -1317,7 +1317,7 @@ export function createMindMap(host, opts = {}) {
       }
       case "stream": {            // the reply streaming in: a quick spark from the model answering, in to the thinking
         energy += 0.04;
-        const pr = procByKey.get("llm");   // Lumi-Nite: the model client
+        const pr = procByKey.get("llm");   // Lumilite: the model client
         let src = null;
         for (const sv of services.values()) if (sv.crystal && sv.callerProc === pr && sv.open > 0) src = sv;
         const to = pr ? pr.pos : CORE;
@@ -1685,12 +1685,12 @@ export function createMindMap(host, opts = {}) {
     el.style.opacity = "1";
   }
 
-  let destroyed = false;   // Lumi-Nite: destroy()
+  let destroyed = false;   // Lumilite: destroy()
   const MAP_FPS = 30;
   function frame(ms) {
     if (destroyed) return;
     requestAnimationFrame(frame);
-    // Lumi-Nite: at most MAP_FPS frames a second -- it drifts slowly, and the display's full rate (often 120-165 Hz
+    // Lumilite: at most MAP_FPS frames a second -- it drifts slowly, and the display's full rate (often 120-165 Hz
     // here) was the GPU's busiest work in the whole window
     if (lastMs && ms - lastMs < 1000 / MAP_FPS - 1) return;
     const dt = Math.min(0.1, (ms - (lastMs || ms)) / 1000);
@@ -1989,7 +1989,7 @@ export function createMindMap(host, opts = {}) {
     open,
     close,
     resize: () => resize(),
-    // Lumi-Nite: stop drawing and free the GPU resources (the host builds a new map, e.g. for a new palette)
+    // Lumilite: stop drawing and free the GPU resources (the host builds a new map, e.g. for a new palette)
     destroy() {
       destroyed = true;
       io.disconnect();

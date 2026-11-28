@@ -359,7 +359,7 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
         }
         (Get, ["local", "ollama", "pull"]) => ok(local_models::pull_status()),
         // Settings -> This PC: the estimate for a setup (saved one, with any field overridden by the query), saving
-        // it, downloading, starting and stopping the model Lumi-Nite runs itself (local_plan.rs, local_server.rs)
+        // it, downloading, starting and stopping the model Lumilite runs itself (local_plan.rs, local_server.rs)
         (Get, ["local", "plan"]) => {
             let mut cfg = local_plan::Config::from_settings(&settings::load());
             if let Some(v) = q.get("model") { cfg.model = v.clone(); }
@@ -388,7 +388,7 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
             let b = read_json(req)?;
             let st = settings::load();
             let cfg = local_plan::Config::from_settings(&st);
-            // what this setup would be with Lumi-Nite's own engines stopped: they are about to be restarted
+            // what this setup would be with Lumilite's own engines stopped: they are about to be restarted
             let p = local_server::plan(&cfg);
             if p["fits"] != true {
                 return Err(bad("That setup doesn't fit in this PC's memory right now. Lower the context, move speech to the processor, or offload more."));

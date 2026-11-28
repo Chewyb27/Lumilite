@@ -1,4 +1,4 @@
-# HANDOFF — Lumi-Nite remake
+# HANDOFF — Lumilite remake
 
 Written for a model that has never seen the original conversation. Keep it current after every milestone.
 
@@ -46,11 +46,11 @@ cargo test 40 pass; full build + installer. Not verified: the Cinder move on a r
 
 ## Earlier: 2026-11-27, Settings -> This PC: run a model locally, with memory and speed bars
 
-Why: testing Bonsai 2.5 27B for Lumi-Nite on the user's RTX 3060 Ti showed Bonsai (6.3 GB) and Chatterbox on CUDA
+Why: testing Bonsai 2.5 27B for Lumilite on the user's RTX 3060 Ti showed Bonsai (6.3 GB) and Chatterbox on CUDA
 (~3.5 GB) don't share 8 GB, and that Windows silently spills instead of failing (100 -> 8.5 tokens/s once the avatar
 took the last 110 MB). The user asked for a configurator in Settings and setup: bars for graphics memory, memory and
 comparative speed, choices that don't fit disabled, CPU as its own option, sliders for context and MoE offload, and
-Lumi-Nite downloading and running the model itself from a curated list.
+Lumilite downloading and running the model itself from a curated list.
 
 Done (branch `claude/local-configurator`, not pushed): `local_plan.rs` (catalog + estimate, fitted to
 `llama-fit-params` dry runs within 10%; 11 tests), `local_server.rs` (Prism llama.cpp build pinned + SHA-checked,
@@ -64,7 +64,7 @@ stops at 16K with struck-out sizes; GPU voice disabled with "needs 3.2 GB more";
 below 29 of 40; per-option reasons; the server build download (GitHub, checksum, unpack, cleanup) in the app;
 Start and autostart both refused on the real, busy GPU with a plain message; setup stage 6 renders; cargo test 40 pass.
 
-Then verified on real hardware (user's Lumi-Nite closed, another Chatterbox still on the card): Qwen3.5 4B downloaded
+Then verified on real hardware (user's Lumilite closed, another Chatterbox still on the card): Qwen3.5 4B downloaded
 through the app (2.6 GB, two dropped connections resumed, checksum passed; single connection, ~12 min), started as
 card + memory (6 of 32 layers on the card, 8K context, chosen by the page to fit), and Neri answered fib(10) = 55 via
 read_file through provider `local` in 14 s (prompt 834 tokens/s, 9-10 tokens/s). Estimate vs real: card ~1.1 GB vs
@@ -74,7 +74,7 @@ the fewest layers in memory that fit (it started at all of them). Start refused 
 rose between the page's estimate and the press: correct, but at the edge the page can show a fit that Start refuses.
 
 Not verified: Chatterbox CPU/GPU switching via the setup; CUDA 12.4 and CPU-only builds; the Brain page's "The model
-Lumi-Nite runs" entry by eye; Bonsai or Qwen3.6 started through the app (no room on the card during the test).
+Lumilite runs" entry by eye; Bonsai or Qwen3.6 started through the app (no room on the card during the test).
 Speech figures (3.5 GB card / 3.2 GB memory, 2x vs 0.5x real time) were measured on this PC only.
 
 ## Earlier: 2026-11-26, the avatar's hands stay out of the hips
@@ -219,7 +219,7 @@ info, an icon, and (mid-way) Lumi-style conversations in a collapsible sidebar. 
 - Budget ends Tuesday 17 November 2026, 8:59 PM NZ time. It may end sooner. Commit after every working step.
 - Branch: `remake` (from local `main` at `9ca49a4`). Tag `comparison-2026-10-31` marks that commit. **Never push.** The user pushes.
 - `origin/main` was at `953fab8` on 2026-11-15 (no new commits; local main is 1 ahead with `9ca49a4`, keep it).
-- Lumi-Nite leaves out: singing, room life, environments, the motion system, Pi-only features (printer, Minecraft, Pi dashboard).
+- Lumilite leaves out: singing, room life, environments, the motion system, Pi-only features (printer, Minecraft, Pi dashboard).
 - Run the real app for anything visible, screenshot it and look. Add a test with each fix or feature.
 - Sister work: `C:\Lumi\.claude\worktrees\hand-collision` (branch `claude/hand-collision`, base `upstream/main` `67110e0`). It gets its own HANDOFF.md when Part 2 starts.
 
@@ -228,7 +228,7 @@ info, an icon, and (mid-way) Lumi-style conversations in a collapsible sidebar. 
 ### Part 1 (top priority): installs and runs easily
 Someone with a normal Windows PC downloads one thing, runs it, and gets a working companion, with voice if their machine can handle it. Done when a clean install reaches a spoken reply with no terminal use, and text-only works without a GPU.
 
-### Part 2 (Lumi-Nite share)
+### Part 2 (Lumilite share)
 `static/room.js` only sets a relaxed pose and breathing. Make that pose collision-aware for any user VRM: arms and hands rest against the body without passing through. Do not port Lumi's motion system.
 
 ### Part 3 (if budget remains)
@@ -250,7 +250,7 @@ Compare `luminite/agent.py`, `hermes.py`, `tools.py`, `approvals.py` with Lumi's
 ## Done
 
 - `8f3f899` Voice sets itself up inside the app (new `luminite/voice_setup.py`, `luminite/model_fetch.py`; rewritten `chatterbox_server.py`, `voice_design.py`, `tts.py`, `components.py`; Voice form in `static/forms.js`; tests in `tests/test_voice_setup.py`).
-- `2d4f85e` Build makes a one-file installer (`installer/Lumi-Nite.iss`, `scripts/build_windows.ps1` bundles pinned uv 0.13.7); Keys stage has numbered steps.
+- `2d4f85e` Build makes a one-file installer (`installer/Lumilite.iss`, `scripts/build_windows.ps1` bundles pinned uv 0.13.7); Keys stage has numbered steps.
 - (next commit) "Start over" on a failed setup, damaged-files message, empty-chat hint hides.
 
 ### How voice setup works now (read `luminite/voice_setup.py` docstring first)
@@ -264,7 +264,7 @@ Compare `luminite/agent.py`, `hermes.py`, `tools.py`, `approvals.py` with Lumi's
 - `474d932` Own resumable model downloader (`model_fetch.py`: `.part` files + HTTP Range across restarts, SHA-256 check), plain model folders `<data>/components/models/{speech,design}`, engines load with `--model-dir`.
 - `4c51f25` `setuptools<81` added to the speech engine install (Chatterbox's watermarker needs `pkg_resources`).
 
-### Part 1 proof (2026-11-16, installed build, fresh data folder, driven through the real UI in a browser via `Lumi-Nite.exe --serve`)
+### Part 1 proof (2026-11-16, installed build, fresh data folder, driven through the real UI in a browser via `Lumilite.exe --serve`)
 - Installer ran silently, the native window opened on the first-run setup (screenshot looked at).
 - Setup wizard -> llama.cpp brain -> first text reply.
 - Settings -> Voice -> set up -> all six steps done -> designed a voice ("Warm and low...") -> kept it -> `/api/tts` returned audio/wav -> a chat reply was spoken (first sentence's audio 17 s after Send).
@@ -274,7 +274,7 @@ Compare `luminite/agent.py`, `hermes.py`, `tools.py`, `approvals.py` with Lumi's
 - Killing the app also ended the speech engine process.
 - **Honest limits of this proof:** the voice run was not one uninterrupted pass. The packages were installed by the same code from a clean folder, but I then moved that folder (which breaks Python environments) and used Repair; the models were downloaded by the earlier huggingface_hub-based step and moved into the new folder layout, with one file re-downloaded by the new downloader. A single start-to-finish clean voice run on the final build has not been done. I cannot hear audio: I checked the sample is 7.9 s of non-silent sound, not what it sounds like.
 
-- `117a285` Part 2 (Lumi-Nite share): `static/room.js` aims the arms slightly into the body every frame (`ARM_DOWN` 1.43 rad, `ELBOW_BEND` 0.22) and `static/body_collision.js` brings them out to the surface. That file is a **copy** of Lumi's `server/static/body_collision.js` (branch `claude/hand-collision`); keep the two identical. Sizes come from the loaded VRM's meshes (`measureBody`). Checks: `tests/room_pose_test.mjs` (four synthetic builds) via `tests/test_room_pose.py`. Looked at in the running app with LumiMain.vrm: arms hang beside the hips, hands by the thighs (`docs/relaxed_pose_lumimain.png`). Not looked at: any other VRM, a VRM 0.x model.
+- `117a285` Part 2 (Lumilite share): `static/room.js` aims the arms slightly into the body every frame (`ARM_DOWN` 1.43 rad, `ELBOW_BEND` 0.22) and `static/body_collision.js` brings them out to the surface. That file is a **copy** of Lumi's `server/static/body_collision.js` (branch `claude/hand-collision`); keep the two identical. Sizes come from the loaded VRM's meshes (`measureBody`). Checks: `tests/room_pose_test.mjs` (four synthetic builds) via `tests/test_room_pose.py`. Looked at in the running app with LumiMain.vrm: arms hang beside the hips, hands by the thighs (`docs/relaxed_pose_lumimain.png`). Not looked at: any other VRM, a VRM 0.x model.
 
 ## Doing now
 
@@ -315,8 +315,8 @@ Compare `luminite/agent.py`, `hermes.py`, `tools.py`, `approvals.py` with Lumi's
 - Dev in a browser: `$env:LUMINITE_HOME="<fresh folder>"; $env:LUMINITE_FAKE_KEYRING="1"; cargo run -- --serve` (prints the URL with its token). Never test against the real `%APPDATA%\LumiNite` (the user's companion lives there).
 - (The Python-era notes below are kept for history.)
 - Build app + installer: `build.bat` (or `powershell -File scripts\build_windows.ps1 [-SkipTests] [-SkipInstaller]`). Needs Inno Setup 6 (`winget install JRSoftware.InnoSetup`, already installed per-user on this PC).
-- Silent test install: `dist\Lumi-Nite-Setup-0.1.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NOICONS /TASKS="" /DIR="<folder>"`.
-- Installed app in a browser: `$env:LUMINITE_HOME=...; <folder>\Lumi-Nite.exe --serve`, then read the URL from `<data>\luminite.log`.
+- Silent test install: `dist\Lumilite-Setup-0.1.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NOICONS /TASKS="" /DIR="<folder>"`.
+- Installed app in a browser: `$env:LUMINITE_HOME=...; <folder>\Lumilite.exe --serve`, then read the URL from `<data>\lumilite.log`.
 - Backend-only setup driver used for debugging: scratch script that calls `voice_setup.start_setup()` and polls `status()`.
 
 ## Measurements so far (this PC: RTX 3060 Ti 8 GB, 32 GB RAM, Windows 11)

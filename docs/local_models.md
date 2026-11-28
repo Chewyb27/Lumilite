@@ -1,11 +1,11 @@
 # Running your AI on a local model
 
-Lumi-Nite can think with a model that runs on your own PC. It is free, private (nothing leaves the machine) and
+Lumilite can think with a model that runs on your own PC. It is free, private (nothing leaves the machine) and
 works offline. No key is needed.
 
 ## The easiest way: Settings → This PC
 
-Lumi-Nite can run a model itself. Open **Settings → This PC** (it is also a stage of first-run setup), pick a model and
+Lumilite can run a model itself. Open **Settings → This PC** (it is also a stage of first-run setup), pick a model and
 where it runs, and press **Download**, then **Start**. Bars at the top show what the setup takes from this PC right
 now, with other programs counted:
 
@@ -25,7 +25,7 @@ Anything that wouldn't fit is greyed out with the reason, and the sliders stop w
 | **Context memory precision** | 4-bit lets the context grow furthest on the same card, at a slight cost in accuracy. |
 | **Voice** | Automatic puts the voice on the card when there is room left and on the processor otherwise. On the processor it is about four times slower, so there are short pauses between sentences. |
 
-The model starts with Lumi-Nite, before the voice, when there is room for both. If another program (a game, Blender)
+The model starts with Lumilite, before the voice, when there is room for both. If another program (a game, Blender)
 has taken the room, it isn't started into a spill: Settings → This PC says why. Files go to the voice and models
 folder (Settings → Storage), under `llama`.
 
@@ -33,18 +33,18 @@ folder (Settings → Storage), under `llama`.
 
 Three servers you run yourself are supported too. Pick one:
 
-| Server | Best for | Address Lumi-Nite uses |
+| Server | Best for | Address Lumilite uses |
 | --- | --- | --- |
-| **Ollama** | Most people. One installer; Lumi-Nite starts it and downloads a model for you. | `http://127.0.0.1:11434/v1` |
+| **Ollama** | Most people. One installer; Lumilite starts it and downloads a model for you. | `http://127.0.0.1:11434/v1` |
 | **LM Studio** | You want a desktop app with a model browser. | `http://127.0.0.1:1234/v1` |
 | **llama.cpp server** | You already run `llama-server`, or want every setting in your hands. | `http://127.0.0.1:8080/v1` |
 
 ## The short version (Ollama)
 
 1. Install Ollama from <https://ollama.com/download>. It needs no admin rights.
-2. In Lumi-Nite open **Settings → Brain & engine** (or the last stage of first-run setup) and choose **Ollama**.
+2. In Lumilite open **Settings → Brain & engine** (or the last stage of first-run setup) and choose **Ollama**.
 3. If it says *Ollama is installed but not running*, press **Start Ollama**.
-4. Press **Download** next to the suggested model. Lumi-Nite reads your graphics card and suggests one that fits. A
+4. Press **Download** next to the suggested model. Lumilite reads your graphics card and suggests one that fits. A
    progress bar shows the download; you can pause it and carry on later.
 5. Press **Test the connection**. For a local model this sends one real message, so *Working* means replies will come.
    The first test also loads the model, which can take a minute.
@@ -54,9 +54,9 @@ That is all. Close Settings and say hi.
 ## Which model?
 
 The model has to support **tool calling**, because your AI works by calling tools (read a file, run a command, use git).
-A model without it can chat but cannot work in your folder; Lumi-Nite tells you so if you pick one.
+A model without it can chat but cannot work in your folder; Lumilite tells you so if you pick one.
 
-Lumi-Nite suggests a starting point from your graphics card's memory:
+Lumilite suggests a starting point from your graphics card's memory:
 
 | Graphics memory | Suggested Ollama model | Download |
 | --- | --- | --- |
@@ -73,11 +73,11 @@ Only NVIDIA cards are detected for the suggestion. On an AMD or Intel card, pick
 
 ## Context length (why long tasks lose track)
 
-Every turn, Lumi-Nite sends the model your AI's persona, the list of tools, what it remembers, and the files it has
+Every turn, Lumilite sends the model your AI's persona, the list of tools, what it remembers, and the files it has
 read. That needs room: **16,000 tokens or more**. Many local servers default to far less, and then the model silently
 forgets the start of the conversation.
 
-- **Ollama started by Lumi-Nite** (the *Start Ollama* button): already set to 16,384.
+- **Ollama started by Lumilite** (the *Start Ollama* button): already set to 16,384.
 - **Ollama you started yourself:** open the Ollama app's settings and raise **Context length** to 16k or more. Or set
   the environment variable `OLLAMA_CONTEXT_LENGTH=16384` before starting it.
 - **LM Studio:** set **Context Length** in the model's load settings.
@@ -91,7 +91,7 @@ A larger window uses more graphics memory. If the model no longer fits and becom
 2. In **Discover**, download a model that supports tool use (shown with a hammer icon). Use the table above for size.
 3. Open the **Developer** tab, load the model, set its context length to 16,000 or more, and switch the server on. It
    should say *Running* on port 1234.
-4. In Lumi-Nite choose **LM Studio**, press **Check again**, pick the model, then **Test the connection**.
+4. In Lumilite choose **LM Studio**, press **Check again**, pick the model, then **Test the connection**.
 
 ## llama.cpp server
 
@@ -106,7 +106,7 @@ A larger window uses more graphics memory. If the model no longer fits and becom
    - `-c 16384` is the context length.
    - `-ngl 99` puts the model on the graphics card. Leave it out to run on the processor.
    - To use a file you already have, replace `-hf ...` with `-m path\to\model.gguf`.
-3. In Lumi-Nite choose **llama.cpp server**, press **Check again**, then **Test the connection**. The model name does
+3. In Lumilite choose **llama.cpp server**, press **Check again**, then **Test the connection**. The model name does
    not matter: the server serves the one model it was started with.
 
 ## Something else that speaks the OpenAI API
@@ -127,10 +127,10 @@ the server does not need one.
 | *no longer fits in the model's context window* | Raise the context length (above), or clear the conversation in Settings → About. |
 | Replies are much slower than expected | Something else may be using the graphics memory (a game, another model). Ollama then runs on the processor. |
 
-## What Lumi-Nite does for you
+## What Lumilite does for you
 
 - Looks for the three servers at their usual addresses on this PC only.
-- Starts Ollama if it is installed and not running, with a 16k context. Ollama keeps running after Lumi-Nite closes.
+- Starts Ollama if it is installed and not running, with a 16k context. Ollama keeps running after Lumilite closes.
 - Downloads Ollama models by name, with progress. A paused or failed download carries on from where it stopped.
 - Switches off the model's own hidden "reasoning" for Ollama and llama.cpp. Your AI's short private thought is asked for
   in the prompt instead, and replies are many times faster. On the PC this was written on, one short reply went from

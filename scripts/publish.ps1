@@ -1,4 +1,4 @@
-# Publish a new version of Lumi-Nite: the in-app updater (Settings -> About, the top bar's Update button) picks it up.
+# Publish a new version of Lumilite: the in-app updater (Settings -> About, the top bar's Update button) picks it up.
 #
 #   publish.bat                      commit what changed (asks for a message), push to main, follow the build
 #   publish.bat -Message "Fix X"     the same, without asking
@@ -29,7 +29,7 @@ function Invoke-Git {
   $out
 }
 
-$repo = "Chewyb27/Lumi-Nite"
+$repo = "Chewyb27/Lumilite"
 $remote = (& git remote get-url origin 2>$null)
 if ($remote -match "github\.com[:/](.+?)(\.git)?$") { $repo = $Matches[1] }
 
@@ -39,7 +39,7 @@ function Token {
   ($answer | Where-Object { $_ -like "password=*" } | Select-Object -First 1) -replace "^password=", ""
 }
 function Api($path, $method = "GET", $body = $null) {
-  $h = @{ Accept = "application/vnd.github+json"; "X-GitHub-Api-Version" = "2022-11-28"; "User-Agent" = "Lumi-Nite-publish" }
+  $h = @{ Accept = "application/vnd.github+json"; "X-GitHub-Api-Version" = "2022-11-28"; "User-Agent" = "Lumilite-publish" }
   $t = Token
   if ($t) { $h.Authorization = "Bearer $t" }
   $args2 = @{ Uri = "https://api.github.com/repos/$repo$path"; Headers = $h; Method = $method; UseBasicParsing = $true }
@@ -120,4 +120,4 @@ while ($run.status -ne "completed") {
 if ($run.conclusion -ne "success") { Fail "The build $($run.conclusion). Details: $($run.html_url)" }
 Write-Host ""
 Write-Host "  Published: release build-$($run.run_number)." -ForegroundColor Green
-Write-Host "  Lumi-Nite shows an Update button within a few hours, or right away from Settings -> About -> Check for updates."
+Write-Host "  Lumilite shows an Update button within a few hours, or right away from Settings -> About -> Check for updates."

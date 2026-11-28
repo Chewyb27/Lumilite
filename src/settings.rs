@@ -12,7 +12,7 @@ pub const STAGES: &[&str] = &["storage", "name", "avatar", "voice", "personality
 pub const GIT_LEVELS: &[&str] = &["none", "commit", "branch", "full"];
 pub const ENGINES: &[&str] = &["builtin", "hermes"];
 pub const PROVIDERS: &[&str] = &["nim", "openai", "local", "ollama", "llamacpp", "lmstudio"];
-/// "local" is the model Lumi-Nite runs itself (Settings -> This PC, local_server.rs); the others are servers the user runs.
+/// "local" is the model Lumilite runs itself (Settings -> This PC, local_server.rs); the others are servers the user runs.
 pub const LOCAL_PROVIDERS: &[&str] = &["local", "ollama", "llamacpp", "lmstudio"];
 pub const VOICE_ENGINES: &[&str] = &["none", "chatterbox", "fish"];
 pub const FALLBACK_NAME: &str = "your AI";
@@ -51,7 +51,7 @@ pub fn defaults() -> Value {
         "evolve": {"enabled": true, "every_turns": 8},
         "work": {"instructions": "", "narrate": false, "plan_first": false, "test_after": true, "protected": []},
         "discord": {"channel_ids": [], "talk_to_bots": true, "max_bot_turns": 4, "autostart": false},
-        // Settings -> This PC: the model Lumi-Nite runs itself and where speech runs (local_plan.rs explains the fields)
+        // Settings -> This PC: the model Lumilite runs itself and where speech runs (local_plan.rs explains the fields)
         "local": {"chat": {"model": "", "device": "gpu", "ctx": 16384, "cache": "q4_0", "offload": 0},
                   "speech": {"device": "auto"}, "margin_mb": 400}
     })
@@ -182,7 +182,7 @@ fn validate(st: &Value) -> Result<(), String> {
     let l = &st["local"];
     let model = s(st, &["local", "chat", "model"]);
     if !model.is_empty() && crate::local_plan::model(model).is_none() {
-        return Err(format!("local.chat.model {model} isn't one Lumi-Nite knows"));
+        return Err(format!("local.chat.model {model} isn't one Lumilite knows"));
     }
     one_of(s(st, &["local", "chat", "device"]), &["gpu", "split", "cpu"], "local.chat.device")?;
     one_of(s(st, &["local", "chat", "cache"]), &["f16", "q8_0", "q4_0"], "local.chat.cache")?;

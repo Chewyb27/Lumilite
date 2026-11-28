@@ -203,7 +203,7 @@ fn steps(backend: &str) -> Vec<Step> {
     let gb = |x: f64| (x * GB) as u64;
     let s = |id, label, why: &str, est| Step { id, label, why: why.into(), state: "waiting", total_bytes: est, ..Default::default() };
     vec![
-        s("python", "Getting a private copy of Python", "The voice engines are Python programs. This copy is only for Lumi-Nite and changes nothing else on your PC.", 60 << 20),
+        s("python", "Getting a private copy of Python", "The voice engines are Python programs. This copy is only for Lumilite and changes nothing else on your PC.", 60 << 20),
         s(
             "chatterbox",
             "Installing the speech engine",
@@ -240,7 +240,7 @@ pub fn explain(tail: &str, label: &str, need: u64) -> String {
     ]) {
         return "The download was interrupted. Check your internet connection, then press Continue -- it carries on from where it stopped.".into();
     }
-    format!("\"{label}\" did not finish. Press Continue to try again. If it keeps happening, press Copy details and send them to whoever helps you with Lumi-Nite.")
+    format!("\"{label}\" did not finish. Press Continue to try again. If it keeps happening, press Copy details and send them to whoever helps you with Lumilite.")
 }
 
 fn with_step(i: usize, f: impl FnOnce(&mut Step)) {
@@ -439,7 +439,7 @@ pub fn start_setup() -> Result<(), String> {
     }
     let hw = hardware();
     if uv_path().is_none() {
-        return Err("This copy of Lumi-Nite is missing its installer tool (uv). Reinstall Lumi-Nite from the download page; your companion and memories are kept.".into());
+        return Err("This copy of Lumilite is missing its installer tool (uv). Reinstall Lumilite from the download page; your companion and memories are kept.".into());
     }
     if !hw["ok"].as_bool().unwrap_or(false) {
         return Err(hw["problems"].as_array().into_iter().flatten().filter_map(|p| p.as_str()).collect::<Vec<_>>().join(" "));

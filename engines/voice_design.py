@@ -1,6 +1,6 @@
 """Design a voice from a written description: one sample clip, which then becomes Chatterbox's reference.
 
-Runs with the voice-design venv's python (never inside the app, so PyTorch never loads in Lumi-Nite):
+Runs with the voice-design venv's python (never inside the app, so PyTorch never loads in Lumilite):
 
     <venv python> voice_design.py --instruct "A calm, low voice with a slight rasp" --text "Hi, I'm Nova..." --out x.wav
                                   [--device auto|cuda|cpu]

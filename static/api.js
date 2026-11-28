@@ -5,10 +5,10 @@ let token = "";
 const m = location.hash.match(/[#&]t=([^&]+)/);
 if (m) {
   token = decodeURIComponent(m[1]);
-  try { sessionStorage.setItem("luminite-token", token); } catch { /* storage off: fine for this session */ }
+  try { sessionStorage.setItem("lumilite-token", token); } catch { /* storage off: fine for this session */ }
   history.replaceState(null, "", location.pathname);
 } else {
-  try { token = sessionStorage.getItem("luminite-token") || ""; } catch { /* none */ }
+  try { token = sessionStorage.getItem("lumilite-token") || ""; } catch { /* none */ }
 }
 
 export class ApiError extends Error {}

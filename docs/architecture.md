@@ -1,10 +1,10 @@
-# Lumi-Nite architecture
+# Lumilite architecture
 
 One native process (Rust): a loopback API server (`tiny_http`, a thread per request, no async runtime) and a native
 window (`wry`/`tao` -> WebView2) showing the UI. The UI is plain ES modules plus three.js -- no build step.
 
 ```
-Lumi-Nite.exe
+Lumilite.exe
   window (WebView2)                         static/
     app.js        layout, chat, audio         mind_map.js   the mind map renderer (vendored, capped at 30 fps)
     sessions.js   the conversations sidebar   room.js       floor, ring, Lumi's lights, orbit camera, VRM avatar
@@ -16,7 +16,7 @@ Lumi-Nite.exe
     agent.rs ---- llm.rs (ureq) ----------> NIM | OpenAI-compatible | Ollama | LM Studio | llama.cpp
       |           \-- local_models.rs     find local servers, start Ollama, download a model
       |           \-- local_plan.rs       catalog + memory/speed estimate for Settings -> This PC (pure, tested)
-      |           \-- local_server.rs     download, start and stop Lumi-Nite's own llama-server
+      |           \-- local_server.rs     download, start and stop Lumilite's own llama-server
       |   \------ hermes.rs (tungstenite) -> Hermes dashboard (TUI gateway WebSocket)
       |-- persona.rs   prompt, thoughts, personality sheet, reflection
       |-- tools.rs --- approvals.rs         every tool call is approved first
@@ -46,7 +46,7 @@ the private-thought instruction -> the engine runs:
   `approvals::MANAGER.check` (may block on the user) -> run. Up to `agent.max_rounds` (default 40) rounds; out of
   rounds, one last call asks for a summary. A round without a tool call ends the turn, unless `agent::stalled` says
   it stopped short (announced a step and didn't take it, claimed an edit no tool made, empty, or cut off by the
-  output limit): then a bracketed `[Lumi-Nite: ...]` user message nudges it on (at most 3 per turn, never twice in a
+  output limit): then a bracketed `[Lumilite: ...]` user message nudges it on (at most 3 per turn, never twice in a
   row; it may answer just DONE, which is swallowed). Older tool results are cut down past `agent.context_budget`
   tokens (default 60k). Earlier replies go back to the model with a `[tools used for this reply: ...]` note.
   `llm.rs` races backups on NIM: past `first_token_s` the next model is asked too and the first to start answers.
@@ -118,7 +118,7 @@ On NIM a reply that hasn't started within `first_token_s` (60 s; 8 s before 2026
 (Lumi's: Nemotron Ultra, Muse Glimmer, Mistral Large 4), and the slow or rate-limited model is asked last for two
 minutes. The request runs on a helper thread so the deadline also covers a provider sitting on the request. Measured
 2026-11-24: GLM's first byte took 29-60 s (Python requests saw the same: NIM's queue); with the fallback the first
-word came at 9 s, and 1.4-2 s on the next turns. `Lumi-Nite.exe --bench-llm` prints those timings. Streams ask for
+word came at 9 s, and 1.4-2 s on the next turns. `Lumilite.exe --bench-llm` prints those timings. Streams ask for
 no compression. The recalled memories go in their own message just before the new one, so the system prompt and
 history stay the same between turns (prefix caching).
 
@@ -160,12 +160,12 @@ graphics card for a model suggestion, can start Ollama and download a model thro
 polled by the UI), and turns the common local failures into plain words for `llm.rs`. For Ollama and llama.cpp the
 model's hidden reasoning is switched off in the request. The guide for users is `docs/local_models.md`.
 
-### The model Lumi-Nite runs itself (Settings -> This PC)
+### The model Lumilite runs itself (Settings -> This PC)
 
 `local_plan.rs` holds the catalog (Bonsai 2.5 27B, Qwen3.6 35B-A3B, Qwen3.5 9B/4B) with figures fitted to
 `llama-fit-params` dry runs: weights on the card and in memory, KiB of cache per token at f16 (x0.531 for q8_0,
 x0.281 for q4_0), a fixed recurrent state, compute buffers, and for offloading the MiB moved per expert layer or layer.
-`plan()` adds what other programs use now (nvidia-smi's used figure, Windows' available memory) minus Lumi-Nite's own
+`plan()` adds what other programs use now (nvidia-smi's used figure, Windows' available memory) minus Lumilite's own
 engines, against limits of card - margin (400 MB) and memory - 3 GB, and returns the bars, per-option fit with the
 reason, and slider limits. Speed is bytes read per token / bandwidth (card table by name; RAM from speed x channels),
 with efficiencies fitted to measured runs, shown only as words and bars. `local_server.rs` downloads Prism ML's
@@ -213,7 +213,7 @@ The API can touch the user's files, so it is locked to its own window:
   passes `guard.check` (stored keys, credential patterns, secret memories verbatim or as a 5-word run), which redacts
   or blocks, and blocks if the check itself fails. Bot-to-bot replies are capped per channel.
 - **Uploads**: size-capped, saved under fixed names; avatars must be glTF binary.
-- **Hermes**: Lumi-Nite never hands an agent credentials, sudo, vault codes or connections.
+- **Hermes**: Lumilite never hands an agent credentials, sudo, vault codes or connections.
 
 Residual risk, stated plainly: with `run_command` set to *allow*, a non-destructive-looking command can still do
 anything the user's account can. That is why it defaults to *ask*.
@@ -225,7 +225,7 @@ Two folders, chosen at first-run setup (`paths.rs`, `storage.rs`; the choice is 
 
 - data (default `%APPDATA%\LumiNite\`): `settings.json`, `mind\` (memories, knowledge, journal, thoughts,
   conversations, personality sheet and its undo, recall tally), `avatars\`, `voices\`, `uploads\`, `shots\`,
-  `task_times.json`, `luminite.log`.
+  `task_times.json`, `lumilite.log`.
 - voice (default `%LOCALAPPDATA%\LumiNite\components\`): `python\`, `chatterbox\`, `voicedesign\`, `cache\`,
   `models\{speech,design}\`, logs.
 

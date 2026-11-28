@@ -44,9 +44,9 @@ def _plan(body: dict):
     if "personality sheet" in last_user:   # first: the reflection prompt quotes earlier messages
         return {"content": json.dumps({"personality": "Opinions & stances:\n- Prefers small functions\nRunning bits:\n- Calls YAML 'the whitespace swamp'",
                                        "journal": "We wrote a hello file together."})}
-    nudged = "[lumi-nite:" in last_user.lower()
+    nudged = "[lumilite:" in last_user.lower()
     # the user's own latest message (not a nudge from the loop, not an earlier turn)
-    cur = next((_text(m["content"]) for m in reversed(msgs) if m.get("role") == "user" and not _text(m["content"]).startswith("[Lumi-Nite:")), "").lower()
+    cur = next((_text(m["content"]) for m in reversed(msgs) if m.get("role") == "user" and not _text(m["content"]).startswith("[Lumilite:")), "").lower()
     # announces the work and stops (no tool call); once nudged, it does it
     if "announce then read" in cur:
         if not tool_results and not nudged:

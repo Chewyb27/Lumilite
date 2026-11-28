@@ -288,7 +288,7 @@ export function voiceForm(el, st) {
         <div class="steps">${(job.steps || []).map((s) => stepRow(s)).join("")}</div>
         ${running ? `<div class="row"><button class="vs-pause">Pause</button>
             <span class="hint">You can keep chatting in text, or close this window -- it carries on in the background.
-            If Lumi-Nite is closed, it picks up where it stopped next time.</span></div>` : ""}
+            If Lumilite is closed, it picks up where it stopped next time.</span></div>` : ""}
         ${job.state === "failed" ? `<div class="warn vs-err">${esc(job.error)}</div>` : ""}
         ${job.state === "paused" ? `<p class="hint">Paused. Nothing downloaded so far is lost.</p>` : ""}
         ${running ? "" : `<div class="row" style="margin-top:8px"><button class="primary vs-start">Continue</button>
@@ -311,7 +311,7 @@ export function voiceForm(el, st) {
           about <b>${h.download_gb || "?"} GB</b> and needs about ${h.need_gb || "?"} GB of disk space (this drive has
           ${h.free_gb ?? "?"} GB free). That takes from ten minutes to an hour or more, depending on your internet. Text chat keeps working the whole time, and you can pause and continue.</p>
         ${(h.problems || []).map((p) => `<div class="warn">${esc(p)}</div>`).join("")}
-        ${st.tool ? "" : `<div class="warn">This copy of Lumi-Nite is missing its installer tool. Reinstall Lumi-Nite from the download page; ${nm()} and their memories are kept.</div>`}
+        ${st.tool ? "" : `<div class="warn">This copy of Lumilite is missing its installer tool. Reinstall Lumilite from the download page; ${nm()} and their memories are kept.</div>`}
         <div class="row" style="margin-top:8px"><button class="primary vs-start" ${h.ok && st.tool ? "" : "disabled"}>${st.started ? "Continue setting up voice" : "Set up voice"}</button></div>`;
     }
     vs.innerHTML = html;
@@ -332,7 +332,7 @@ export function voiceForm(el, st) {
       voiceForm(el, await get("/api/state"));
     });
     q(vs, ".vs-copy")?.addEventListener("click", async () => {
-      const text = `Lumi-Nite voice setup\n${job.error}\n\n${(job.log || []).join("\n")}\n\nFull log: ${st.log_file}`;
+      const text = `Lumilite voice setup\n${job.error}\n\n${(job.log || []).join("\n")}\n\nFull log: ${st.log_file}`;
       try { await navigator.clipboard.writeText(text); toast("Copied."); } catch { toast(`The details are in ${st.log_file}`, 9000); }
     });
   }
@@ -487,8 +487,8 @@ export function personalityForm(el, st) {
 // Where the thinking happens. The local servers come first: they are free, private and need no key, and for Ollama
 // the app can start the server and download a model itself (luminite/local_models.py).
 const KINDS = {
-  local: ["The model Lumi-Nite runs", "Chosen, downloaded and started in Settings → This PC, which shows what fits this PC.", "local"],
-  ollama: ["Ollama", "Easiest way to run a model on this PC. Lumi-Nite can start it and download a model for you.", "local"],
+  local: ["The model Lumilite runs", "Chosen, downloaded and started in Settings → This PC, which shows what fits this PC.", "local"],
+  ollama: ["Ollama", "Easiest way to run a model on this PC. Lumilite can start it and download a model for you.", "local"],
   lmstudio: ["LM Studio", "A desktop app with its own model browser. Load a model there and switch its server on.", "local"],
   llamacpp: ["llama.cpp server", "For people who already run llama-server with their own .gguf file.", "local"],
   nim: ["NVIDIA NIM", "Free key from build.nvidia.com. Fast, nothing to download.", "cloud"],
@@ -499,7 +499,7 @@ const DEFAULT_URLS = {
   local: "", ollama: "http://127.0.0.1:11434/v1", llamacpp: "http://127.0.0.1:8080/v1", lmstudio: "http://127.0.0.1:1234/v1",
 };
 const DEFAULT_MODELS = { nim: "z-ai/glm-5.3-flash", local: "", ollama: "", llamacpp: "local", lmstudio: "", openai: "" };
-const GUIDE = "https://github.com/Chewyb27/Lumi-Nite/blob/main/docs/local_models.md";
+const GUIDE = "https://github.com/Chewyb27/Lumilite/blob/main/docs/local_models.md";
 const link = (href, text) => `<a href="${href}" target="_blank" rel="noopener">${text}</a>`;
 
 export function keysForm(el, st) {
@@ -564,7 +564,7 @@ export function keysForm(el, st) {
     qa(el, ".url, .model").forEach((x) => { x.closest(".field").hidden = kind === "local"; });
     if (!isLocal()) return;
     if (kind === "local") {
-      // the model Lumi-Nite runs itself: everything about it lives in Settings -> This PC
+      // the model Lumilite runs itself: everything about it lives in Settings -> This PC
       const run = scan?.local?.server || {}, chosen = st.settings.local?.chat?.model;
       box.innerHTML = `<div class="status">${run.state === "ready" ? `<i class="dot on"></i><b>${esc(run.name)} is running on this PC</b>`
           : run.state === "starting" ? `<i class="dot on"></i><b>${esc(run.name)} is loading…</b>`
@@ -590,7 +590,7 @@ export function keysForm(el, st) {
           : `<i class="dot off"></i><b>Ollama isn't installed yet</b>`;
       const steps = srv.installed ? "" : `<ol>
           <li>Download Ollama from ${link("https://ollama.com/download", "ollama.com/download")} and run the installer (no admin rights needed).</li>
-          <li>Come back here and press <b>Check again</b>. Lumi-Nite then offers to download a model that suits this PC.</li>
+          <li>Come back here and press <b>Check again</b>. Lumilite then offers to download a model that suits this PC.</li>
         </ol>`;
       const suggest = !srv.running ? "" : `<div class="suggest">
           <div class="row"><span>${have ? "Downloaded and suggested for this PC:" : "Suggested for this PC:"} <b>${esc(sug.model)}</b>
@@ -770,7 +770,7 @@ export function engineForm(el, st) {
   el.innerHTML = `
     <h4>Agent engine</h4>
     <div class="level${s.engine === "builtin" ? " on" : ""}" data-e="builtin"><b>Builtin (default)</b>
-      <span>Lumi-Nite's own small agent loop. Nothing to install.</span></div>
+      <span>Lumilite's own small agent loop. Nothing to install.</span></div>
     <div class="level${s.engine === "hermes" ? " on" : ""}" data-e="hermes"><b>Hermes Agent</b>
       <span>NousResearch's agent (MIT) does the driving, if you have it installed and its dashboard running. ${nm()} still
       speaks as themselves, and your approvals still decide: Hermes' own approval requests come to you here.</span></div>
@@ -1039,7 +1039,7 @@ export async function storageForm(el, st, { setup = false } = {}) {
   const gbText = (n) => `${Number(n || 0).toFixed(n >= 10 ? 0 : 1)} GB`;
   const spaceLine = (free, need) => `<span class="${free >= need ? "space-ok" : "space-low"}">${gbText(free)} free on that drive</span>`;
   el.innerHTML = `
-    <h3>Where should ${setup ? "things go" : "Lumi-Nite keep things"}?</h3>
+    <h3>Where should ${setup ? "things go" : "Lumilite keep things"}?</h3>
     <p class="lead">${setup ? "Two folders. The defaults are fine for most people -- change them if your main drive is small or you keep big things on another drive." :
       "Change a folder and what is already in it moves there."}</p>
     <h4>Your companion's data</h4>
@@ -1061,7 +1061,7 @@ export async function storageForm(el, st, { setup = false } = {}) {
     const input = q(el, cls === "data" ? ".f-data" : ".f-comp");
     try {
       const r = await post("/api/pick-folder", { title, start: input.value });
-      if (r.path) input.value = cls === "comp" && !/lumi-?nite/i.test(r.path) ? `${r.path.replace(/[\\/]+$/, "")}\\Lumi-Nite voice` : r.path;
+      if (r.path) input.value = cls === "comp" && !/lumi-?nite/i.test(r.path) ? `${r.path.replace(/[\\/]+$/, "")}\\Lumilite voice` : r.path;
     } catch (e) { toast(e.message); }
   });
   pick("data", "Folder for your companion's data");
@@ -1177,7 +1177,7 @@ export function motionForm(el, st) {
     let from = "";
     try { from = (await post("/api/pick-folder", { title: "Folder with .fbx animations" })).path; } catch { return; }
     if (!from) return;
-    try { const r = await post("/api/animations/import", { from }); showAnims(r.list); toast(`Added ${r.copied} animation${r.copied === 1 ? "" : "s"}. Reopen Lumi-Nite to use them.`); }
+    try { const r = await post("/api/animations/import", { from }); showAnims(r.list); toast(`Added ${r.copied} animation${r.copied === 1 ? "" : "s"}. Reopen Lumilite to use them.`); }
     catch (e) { toast(e.message); }
   });
   // lighting: sliders preview live, and save when let go

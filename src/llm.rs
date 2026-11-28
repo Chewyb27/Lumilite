@@ -252,7 +252,7 @@ impl Client {
     /// (429) or failing hands over at once. Slow or busy models are passed over for a while.
     pub fn stream_max(&self, messages: &[Value], tools: Option<&[Value]>, on: &mut dyn FnMut(Delta), cancel: &AtomicBool, max_tokens: u32) -> Result<StreamOut, LlmError> {
         if self.model.is_empty() {
-            // the model Lumi-Nite runs itself has its name only while it runs (from_settings)
+            // the model Lumilite runs itself has its name only while it runs (from_settings)
             if self.kind == "local" {
                 return Err(LlmError::new(&crate::local_server::not_running()));
             }
@@ -740,7 +740,7 @@ pub fn key_for(kind: &str, base_url: &str) -> String {
     }
 }
 
-/// `Lumi-Nite.exe --bench-llm`: time to the first reasoning, the first word and the end, for each reasoning level,
+/// `Lumilite.exe --bench-llm`: time to the first reasoning, the first word and the end, for each reasoning level,
 /// with the configured model and a short coding question. Prints timings only (never the key).
 pub fn bench(st: &Value) {
     let base = from_settings(st);
@@ -772,7 +772,7 @@ pub fn bench(st: &Value) {
 pub fn from_settings(st: &Value) -> Client {
     let kind = s(st, &["provider", "kind"]);
     let mut c = if kind == "local" {
-        // the model Lumi-Nite runs itself: its address is chosen at start, its name comes from the catalog
+        // the model Lumilite runs itself: its address is chosen at start, its name comes from the catalog
         let (base, model) = crate::local_server::endpoint().unwrap_or_else(|| ("http://127.0.0.1:9/v1".into(), String::new()));
         Client::new(kind, &base, &model, "")
     } else {

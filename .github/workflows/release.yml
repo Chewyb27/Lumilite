@@ -1,4 +1,4 @@
-# Every push to main: tests, the installer, and a release "build-<n>" that Lumi-Nite's in-app updater finds
+# Every push to main: tests, the installer, and a release "build-<n>" that Lumilite's in-app updater finds
 # (Settings -> About -> Check for updates; src/update.rs). The notes carry the installer's SHA-256, which the app
 # checks before running it, and the commits since the last build.
 name: Build and release
@@ -19,10 +19,14 @@ jobs:
   build:
     runs-on: windows-latest
     env:
-      LUMINITE_BUILD: ${{ github.run_number }}
       LUMINITE_COMMIT: ${{ github.sha }}
       LUMINITE_FAKE_KEYRING: "1"
     steps:
+      # builds 1-16 were published from the repository's earlier home (Chewyb27/Lumi-Nite); numbering carries on
+      # from there so installed copies always see a newer build
+      - name: Build number
+        shell: pwsh
+        run: '"LUMINITE_BUILD=$(${{ github.run_number }} + 16)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV'
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -40,11 +44,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $setup = Get-ChildItem dist\Lumi-Nite-Setup-*.exe | Select-Object -First 1
+          $setup = Get-ChildItem dist\Lumilite-Setup-*.exe | Select-Object -First 1
           $sha = (Get-FileHash $setup.FullName -Algorithm SHA256).Hash.ToLower()
           $prev = git tag --list "build-*" --sort=-v:refname | Select-Object -First 1
           $range = if ($prev) { "$prev..HEAD" } else { "HEAD~20..HEAD" }
           $commits = git log $range --no-merges --format="- %s (%h)"
           $notes = @("Build $env:LUMINITE_BUILD from $($env:GITHUB_SHA.Substring(0,7)).", "", "What's new:") + $commits + @("", "sha256: $sha")
           $notes -join "`n" | Out-File -Encoding utf8 notes.md
-          gh release create "build-$env:LUMINITE_BUILD" $setup.FullName --title "Lumi-Nite build $env:LUMINITE_BUILD" --notes-file notes.md --target $env:GITHUB_SHA --latest
+          gh release create "build-$env:LUMINITE_BUILD" $setup.FullName --title "Lumilite build $env:LUMINITE_BUILD" --notes-file notes.md --target $env:GITHUB_SHA --latest

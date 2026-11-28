@@ -1,4 +1,4 @@
-//! Running a model from local_plan's catalog on this PC, with Lumi-Nite's own llama-server.
+//! Running a model from local_plan's catalog on this PC, with Lumilite's own llama-server.
 //!
 //! The server is Prism ML's llama.cpp build (a superset of upstream that also runs Bonsai's ternary format), pinned
 //! to one release and checked against its published SHA-256, in the folder for large things
@@ -120,7 +120,7 @@ pub fn hardware_shown() -> (Hw, String) {
     (hw, build)
 }
 
-/// What Lumi-Nite's own engines hold right now (MiB of graphics memory, MiB of memory): the running model's
+/// What Lumilite's own engines hold right now (MiB of graphics memory, MiB of memory): the running model's
 /// estimate and the speech engine's, so the plan counts them as parts of the setup instead of "other programs".
 pub fn own_usage() -> (f64, f64) {
     let mut v = 0.0;

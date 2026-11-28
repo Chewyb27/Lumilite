@@ -848,7 +848,7 @@ fn act(b: &Value) -> R<Value> {
             if !has_head(r) {
                 return Err(ge("Make a first commit before stashing."));
             }
-            let m = if a("message").trim().is_empty() { "Stashed from Lumi-Nite's Git window".to_string() } else { a("message").trim().to_string() };
+            let m = if a("message").trim().is_empty() { "Stashed from Lumilite's Git window".to_string() } else { a("message").trim().to_string() };
             let mut args: Vec<&str> = vec!["stash", "push"];
             if b["include_untracked"].as_bool().unwrap_or(true) {
                 args.push("-u");

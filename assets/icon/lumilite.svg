@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
-  <!-- Lumi-Nite: a crescent moon holding a small bright spark (the companion), on the night-blue of the app.
+  <!-- Lumilite: a crescent moon holding a small bright spark (the companion), on the night-blue of the app.
        Colours are the default "midnight" palette: cyan #42bbff, teal #4fe3cf, with a violet edge. -->
   <defs>
     <radialGradient id="sky" cx="0.38" cy="0.3" r="0.85">

@@ -173,7 +173,7 @@ fn session(token: &str, channels: &Arc<HashSet<String>>, talk_to_bots: bool, max
                 if !identified {
                     identified = true;
                     let ident = json!({"op": 2, "d": {"token": token, "intents": INTENTS,
-                        "properties": {"os": std::env::consts::OS, "browser": "lumi-nite", "device": "lumi-nite"}}});
+                        "properties": {"os": std::env::consts::OS, "browser": "lumilite", "device": "lumilite"}}});
                     ws.send(Message::Text(ident.to_string().into())).map_err(|e| e.to_string())?;
                 }
             }

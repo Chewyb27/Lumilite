@@ -1,7 +1,7 @@
-; The Lumi-Nite installer (Inno Setup 6). Built by scripts\build_windows.ps1 after the app folder:
-;   ISCC /DAppVersion=0.1.0 installer\Lumi-Nite.iss   ->   dist\Lumi-Nite-Setup-0.1.0.exe
+; The Lumilite installer (Inno Setup 6). Built by scripts\build_windows.ps1 after the app folder:
+;   ISCC /DAppVersion=0.1.0 installer\Lumilite.iss   ->   dist\Lumilite-Setup-0.1.0.exe
 ;
-; One file, no admin rights: installs for the current user (by default under %LOCALAPPDATA%\Programs\Lumi-Nite; the
+; One file, no admin rights: installs for the current user (by default under %LOCALAPPDATA%\Programs\Lumilite; the
 ; folder page always shows, so it can go anywhere the user can write), adds Start menu
 ; (and optionally desktop) shortcuts, makes sure the Microsoft Edge WebView2 runtime the window needs is present
 ; (downloading Microsoft's own small installer if it is not), and starts the app. The companion's data lives in
@@ -13,26 +13,26 @@
 
 [Setup]
 AppId={{6B0C1B0E-3A5C-4E0B-9C55-1D0F7C2E9A41}
-AppName=Lumi-Nite
+AppName=Lumilite
 AppVersion={#AppVersion}
 AppPublisher=Chewyb27
-AppPublisherURL=https://github.com/Chewyb27/Lumi-Nite
-DefaultDirName={localappdata}\Programs\Lumi-Nite
-DefaultGroupName=Lumi-Nite
+AppPublisherURL=https://github.com/Chewyb27/Lumilite
+DefaultDirName={localappdata}\Programs\Lumilite
+DefaultGroupName=Lumilite
 DisableProgramGroupPage=yes
 DisableDirPage=no
-SetupIconFile=..\assets\icon\lumi-nite.ico
+SetupIconFile=..\assets\icon\lumilite.ico
 DisableWelcomePage=no
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\dist
-OutputBaseFilename=Lumi-Nite-Setup-{#AppVersion}
+OutputBaseFilename=Lumilite-Setup-{#AppVersion}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
-UninstallDisplayIcon={app}\Lumi-Nite.exe
-UninstallDisplayName=Lumi-Nite
+UninstallDisplayIcon={app}\Lumilite.exe
+UninstallDisplayName=Lumilite
 CloseApplications=yes
 RestartApplications=no
 
@@ -40,24 +40,31 @@ RestartApplications=no
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Messages]
-WelcomeLabel2=This installs [name/ver] for you only -- no administrator password is needed.%n%nNext you choose where the app goes. When Lumi-Nite first starts, it asks where your companion's data and the (optional, large) voice files should go.
-FinishedLabel=Lumi-Nite is installed. It will walk you through naming your companion and adding a free key for its brain.
+WelcomeLabel2=This installs [name/ver] for you only -- no administrator password is needed.%n%nNext you choose where the app goes. When Lumilite first starts, it asks where your companion's data and the (optional, large) voice files should go.
+FinishedLabel=Lumilite is installed. It will walk you through naming your companion and adding a free key for its brain.
 
 [Tasks]
 Name: "desktopicon"; Description: "Put a shortcut on the desktop"; GroupDescription: "Shortcuts:"
 
 [Files]
-Source: "..\dist\Lumi-Nite\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
+Source: "..\dist\Lumilite\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
+
+[InstallDelete]
+; upgrading an install from before the rename (Lumi-Nite): its exe and shortcuts give way to Lumilite's
+Type: files; Name: "{app}\Lumi-Nite.exe"
+Type: files; Name: "{group}\Lumi-Nite.lnk"
+Type: files; Name: "{group}\Uninstall Lumi-Nite.lnk"
+Type: files; Name: "{userdesktop}\Lumi-Nite.lnk"
 
 [Icons]
-Name: "{group}\Lumi-Nite"; Filename: "{app}\Lumi-Nite.exe"
-Name: "{group}\Uninstall Lumi-Nite"; Filename: "{uninstallexe}"
-Name: "{userdesktop}\Lumi-Nite"; Filename: "{app}\Lumi-Nite.exe"; Tasks: desktopicon
+Name: "{group}\Lumilite"; Filename: "{app}\Lumilite.exe"
+Name: "{group}\Uninstall Lumilite"; Filename: "{uninstallexe}"
+Name: "{userdesktop}\Lumilite"; Filename: "{app}\Lumilite.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\Lumi-Nite.exe"; Description: "Start Lumi-Nite"; Flags: nowait postinstall skipifsilent
-; an update from inside the app runs this silently with /RELAUNCH: Lumi-Nite opens again when it's done
-Filename: "{app}\Lumi-Nite.exe"; Flags: nowait; Check: WantRelaunch
+Filename: "{app}\Lumilite.exe"; Description: "Start Lumilite"; Flags: nowait postinstall skipifsilent
+; an update from inside the app runs this silently with /RELAUNCH: Lumilite opens again when it's done
+Filename: "{app}\Lumilite.exe"; Flags: nowait; Check: WantRelaunch
 
 [Code]
 function WantRelaunch(): Boolean;
@@ -93,8 +100,8 @@ end;
 
 procedure InitializeWizard;
 begin
-  DownloadPage := CreateDownloadPage('Getting one thing Lumi-Nite needs',
-    'Downloading Microsoft Edge WebView2, which draws the Lumi-Nite window.', nil);
+  DownloadPage := CreateDownloadPage('Getting one thing Lumilite needs',
+    'Downloading Microsoft Edge WebView2, which draws the Lumilite window.', nil);
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
@@ -111,13 +118,13 @@ begin
         DownloadPage.Download;
         if not Exec(ExpandConstant('{tmp}\MicrosoftEdgeWebview2Setup.exe'), '/silent /install', '', SW_HIDE,
                     ewWaitUntilTerminated, Code) or (Code <> 0) then
-          MsgBox('Microsoft Edge WebView2 could not be installed automatically. Lumi-Nite will still be installed; '
+          MsgBox('Microsoft Edge WebView2 could not be installed automatically. Lumilite will still be installed; '
             + 'if its window does not open, install WebView2 from' + #13#10 + WebView2Url + #13#10
-            + 'and start Lumi-Nite again.', mbInformation, MB_OK);
+            + 'and start Lumilite again.', mbInformation, MB_OK);
       except
-        MsgBox('Microsoft Edge WebView2 could not be downloaded (is the internet connected?). Lumi-Nite will still be '
+        MsgBox('Microsoft Edge WebView2 could not be downloaded (is the internet connected?). Lumilite will still be '
           + 'installed; if its window does not open, install WebView2 from' + #13#10 + WebView2Url + #13#10
-          + 'and start Lumi-Nite again.', mbInformation, MB_OK);
+          + 'and start Lumilite again.', mbInformation, MB_OK);
       end;
     finally
       DownloadPage.Hide;

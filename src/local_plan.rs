@@ -1,4 +1,4 @@
-//! What can run on this PC, and what it would cost: the catalog of models Lumi-Nite can run itself, and the estimate
+//! What can run on this PC, and what it would cost: the catalog of models Lumilite can run itself, and the estimate
 //! behind Settings -> This PC (graphics memory, memory and a comparative speed for a chosen setup).
 //!
 //! Pure: hardware comes in as a `Hw`, so everything here is unit-tested. The memory figures are fitted to
@@ -12,7 +12,7 @@
 
 use serde_json::{Value, json};
 
-/// A model Lumi-Nite can download and run with its own llama-server.
+/// A model Lumilite can download and run with its own llama-server.
 pub struct Model {
     pub id: &'static str,
     pub name: &'static str,
@@ -159,7 +159,7 @@ pub fn model(id: &str) -> Option<&'static Model> {
     CATALOG.iter().find(|m| m.id == id)
 }
 
-/// Chatterbox, Lumi-Nite's speech engine (voice.rs runs it). Measured on an RTX 3060 Ti and a Ryzen 9 5950X.
+/// Chatterbox, Lumilite's speech engine (voice.rs runs it). Measured on an RTX 3060 Ti and a Ryzen 9 5950X.
 pub const SPEECH_GPU_VRAM_MIB: f64 = 3500.0;
 pub const SPEECH_GPU_RAM_MIB: f64 = 3200.0; // its process keeps ~3.2 GB resident even with the model on the card
 pub const SPEECH_CPU_RAM_MIB: f64 = 4000.0;
@@ -314,7 +314,7 @@ fn mib_gb(x: f64) -> f64 {
 }
 
 /// The whole picture for a setup: each part's share, the totals against the limits, speed, and which other choices
-/// would still fit. `own_vram`/`own_ram` are what Lumi-Nite's own engines hold right now (already inside the "used"
+/// would still fit. `own_vram`/`own_ram` are what Lumilite's own engines hold right now (already inside the "used"
 /// figures), so they are counted once, as the setup's parts, not twice.
 pub fn plan(cfg: &Config, hw: &Hw, own_vram: f64, own_ram: f64) -> Value {
     let vram_limit = (hw.vram_total - cfg.margin).max(0.0);

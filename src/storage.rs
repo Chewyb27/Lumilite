@@ -37,8 +37,8 @@ fn check_folder(p: &str, what: &str) -> Result<PathBuf, String> {
         return Err(format!("Choose a full folder path for {what} (for example D:\\LumiNite)."));
     }
     std::fs::create_dir_all(&path).map_err(|e| format!("Can't use {} for {what}: {e}", path.display()))?;
-    let probe = path.join(format!(".luminite-write-test-{}", sys::hex_id(6)));
-    std::fs::write(&probe, b"ok").map_err(|_| format!("Lumi-Nite can't write in {}. Choose a folder you own (not inside Program Files).", path.display()))?;
+    let probe = path.join(format!(".lumilite-write-test-{}", sys::hex_id(6)));
+    std::fs::write(&probe, b"ok").map_err(|_| format!("Lumilite can't write in {}. Choose a folder you own (not inside Program Files).", path.display()))?;
     let _ = std::fs::remove_file(probe);
     Ok(path)
 }
@@ -142,7 +142,7 @@ pub fn set(data: Option<&str>, components: Option<&str>) -> Result<Value, String
         }
         let mut skip: Vec<String> = vec![];
         if same(&old_data, &paths::anchor()) {
-            skip.extend(["locations.json".to_string(), "luminite.log".to_string()]);
+            skip.extend(["locations.json".to_string(), "lumilite.log".to_string()]);
         }
         // a voice folder inside the old data folder stays where it is (it moves only when its own folder changes)
         if inside(&old_comp, &old_data) {

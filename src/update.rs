@@ -9,15 +9,17 @@
 //!                               reopens Lumi-Nite when it's done (installer /RELAUNCH)
 //!   GET  /api/update/progress   {state, done, total, error}
 //!
-//! The repository is private, so GitHub is asked with the sign-in git already keeps on this PC (Git Credential
-//! Manager, `git credential fill`, never prompting). The token goes only to api.github.com, never anywhere else, and
-//! is never stored or logged by this app.
+//! GitHub is asked without signing in first, which is all a public repository needs. Only when that answers 404 (what
+//! GitHub says for a private repository to someone who can't see it) is it asked again with the sign-in git already
+//! keeps on this PC (Git Credential Manager, `git credential fill`, never prompting), and the download that follows
+//! uses it too. The token goes only to api.github.com, never anywhere else, and is never stored or logged by this app.
 
 use crate::net::{self, Profile};
 use crate::settings::{self, s};
 use crate::sys;
 use serde_json::{Value, json};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 pub const BUILD: &str = match option_env!("LUMINITE_BUILD") {
@@ -33,6 +35,8 @@ const MAX_INSTALLER: u64 = 512 << 20; // the preset avatars made the installer ~
 
 static CACHE: Mutex<Option<(Instant, Value)>> = Mutex::new(None);
 static PROGRESS: Mutex<Value> = Mutex::new(Value::Null);
+/// The last check could only see the releases signed in (the repository is private).
+static NEEDS_SIGN_IN: AtomicBool = AtomicBool::new(false);
 
 fn repo() -> String {
     let r = s(&settings::load(), &["update", "repo"]).trim().to_string();
@@ -91,17 +95,28 @@ pub fn check(force: bool) -> Value {
         }
     }
     let current = json!({"version": env!("CARGO_PKG_VERSION"), "build": build_number(), "commit": COMMIT.chars().take(7).collect::<String>()});
-    let token = github_token();
-    let v = match gh_get(&format!("/repos/{}/releases/latest", repo()), &token, "application/vnd.github+json") {
+    let path = format!("/repos/{}/releases/latest", repo());
+    let accept = "application/vnd.github+json";
+    let mut token = None;
+    let mut first = gh_get(&path, &None, accept);
+    if first.as_ref().is_ok_and(|r| net::status(r) == 404) {
+        // a private repository looks missing until asked signed in
+        token = github_token();
+        if token.is_some() {
+            first = gh_get(&path, &token, accept);
+        }
+    }
+    NEEDS_SIGN_IN.store(token.is_some(), Ordering::Relaxed);
+    let v = match first {
         Err(e) => json!({"current": current, "available": false, "error": e}),
         Ok(mut r) => {
             let st = net::status(&r);
             let body: Value = net::json(&mut r).unwrap_or(Value::Null);
             if st == 404 {
                 let why = if token.is_none() {
-                    "No release found. The repository is private and git on this PC isn't signed in to GitHub, so it can't be seen (sign in once with any git push or clone)."
+                    "No release found. Either none has been published yet, or the repository is private and git on this PC isn't signed in to GitHub with access to it (sign in once with any git push or clone)."
                 } else {
-                    "No release has been published yet (they appear after a push to main has been built)."
+                    "No release found, even signed in to GitHub: none has been published yet, or this GitHub account can't see the repository."
                 };
                 json!({"current": current, "available": false, "error": why})
             } else if st >= 400 {
@@ -154,7 +169,7 @@ pub fn install() -> Result<Value, String> {
 fn download_and_run(info: &Value) -> Result<(), String> {
     use sha2::Digest;
     use std::io::Read;
-    let token = github_token();
+    let token = if NEEDS_SIGN_IN.load(Ordering::Relaxed) { github_token() } else { None };
     let release = gh_get(&format!("/repos/{}/releases/tags/{}", repo(), info["latest"]["tag"].as_str().unwrap_or("")), &token, "application/vnd.github+json")
         .and_then(|mut r| net::json(&mut r).ok_or_else(|| "GitHub's answer was unreadable.".to_string()))?;
     let want = sha_from(release["body"].as_str().unwrap_or("")).ok_or("The release doesn't say the installer's SHA-256, so it won't be run.")?;

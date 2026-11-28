@@ -65,7 +65,7 @@ are only for Linux builds of wry and are not compiled into the Windows app.
 
 ## Provenance: what comes from Lumi, and the Riko check
 
-Lumi-Nite reuses parts of **Lumi** (github.com/Chewyb27/Lumi), the author's own project, written after Lumi diverged
+Lumi-Nite reuses parts of **Lumi**, the author's own project, written after Lumi diverged
 from "Project Riko" (github.com/rayenfeng/riko_project):
 
 | In Lumi-Nite | From Lumi |

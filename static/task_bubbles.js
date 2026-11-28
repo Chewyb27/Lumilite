@@ -169,7 +169,7 @@ const TOOL_VERBS = {
   search: "Searching the code", write_file: "Writing a file", edit_file: "Editing a file", delete_file: "Deleting a file",
   run_command: "Running a command", git_status: "Checking git status", git_diff: "Reading the diff", git_log: "Reading the history",
   git_commit: "Committing", git_branch: "Working with branches", git_merge: "Merging", git_push: "Pushing",
-  remember: "Remembering something", recall: "Recalling", screenshot: "Taking a screenshot", look: "Looking at the image", compact_context: "Compacting the conversation",
+  remember: "Remembering something", recall: "Recalling", screenshot: "Taking a screenshot", look: "Looking at the image", compact_context: "Compacting the conversation", read_page: "Reading a web page",
   terminal: "Running a command", execute_code: "Running code", patch: "Editing a file", search_files: "Searching files",
   web_search: "Searching the web", web_extract: "Reading a web page", vision_analyze: "Looking at an image",
 };

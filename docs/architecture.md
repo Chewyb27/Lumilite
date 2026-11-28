@@ -225,6 +225,10 @@ The API can touch the user's files, so it is locked to its own window:
   only after `guard::check` finds no stored key or secret memory in it (otherwise it is refused, not redacted). Results
   are handed to the model as titles, links and snippets, labelled as information, not instructions. Approval default:
   allow (Settings -> Approvals can make it ask or deny).
+- **Reading pages** (`read_page`, `websearch::fetch`): public http(s) only. Every hop is checked -- the host must resolve
+  only to public addresses (no loopback, private, link-local, CGNAT or reserved ranges), and redirects are followed by
+  hand (at most 5) so a public page can't bounce into the local network. 5 MB cap, no binaries; the text comes in
+  12,000-character parts labelled as web content. An address carrying a key or secret memory is refused.
 - **Uploads**: size-capped, saved under fixed names; avatars must be glTF binary.
 - **Hermes**: Lumilite never hands an agent credentials, sudo, vault codes or connections.
 

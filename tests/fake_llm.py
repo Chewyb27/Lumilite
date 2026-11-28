@@ -62,6 +62,10 @@ def _plan(body: dict):
     if "nemotron style" in cur and not tool_results:
         return {"content": 'Looking. <TOOLCALL>[{"name": "list_dir", "arguments": {"path": "."}}]</TOOLCALL>'}
     # try the page: type, click, check the result
+    if "read the page" in cur and not tool_results:
+        return {"content": "Reading it.", "tool": ("read_page", {"url": "https://docs.rs/serde_json/latest/serde_json/"})}
+    if "read localhost" in cur and not tool_results:
+        return {"content": "Reading it.", "tool": ("read_page", {"url": "http://127.0.0.1:8099/v1/models"})}
     if "search the web" in cur and not tool_results:
         return {"content": "Looking it up.", "tool": ("web_search", {"query": "serde_json crate docs", "count": 3})}
     if "try the page" in cur and not tool_results:

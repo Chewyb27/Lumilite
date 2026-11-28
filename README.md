@@ -54,8 +54,9 @@ Tested on an NVIDIA RTX 3060 Ti with 32 GB of DDR4 memory. Cloud models have no 
   about to happen, with a real diff for file changes. Destructive commands always ask. Git has four levels, from
   "look only" up to "commit, branch and push", and they apply to anything typed into a shell too.
 - **Stays in your project.** Its file tools are locked to the folder you choose and can't write inside `.git`.
-- **Searches the web** (DuckDuckGo, no key needed) for documentation, error messages and library versions. You can
-  set it to ask first, or turn it off, in Settings → Approvals.
+- **Searches the web and reads pages** (DuckDuckGo, no key needed): it finds documentation, error messages and
+  library versions, then reads the pages themselves as clean text, long ones in parts. It can't open addresses on your
+  PC or local network. You can set either to ask first, or turn them off, in Settings → Approvals.
 - **Sees its own work.** Attach images and text files in the chat, and it can screenshot a page it built to check it.
 - **A Git window** for changes, diffs, commits, history, branches, stashes and remotes.
 - **Conversations in a sidebar** that you can rename, switch between and delete. Each remembers its folder.
@@ -74,7 +75,7 @@ Tested on an NVIDIA RTX 3060 Ti with 32 GB of DDR4 memory. Cloud models have no 
 - **Keys** are kept in Windows Credential Manager, never in files.
 
 Settings → Storage shows both folders and can move them. Nothing is sent anywhere except to the model provider you
-choose and, when your AI searches the web, the search words it writes to DuckDuckGo (a search containing one of
+choose and, when your AI searches the web, the search words it writes to DuckDuckGo and requests for the pages it reads (a search or address containing one of
 your keys or secret memories is never sent). With a local model and web search turned off, everything stays on your PC.
 
 ## More

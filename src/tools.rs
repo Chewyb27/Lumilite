@@ -236,6 +236,10 @@ fn run_tool(name: &str, a: &Value, ctx: &mut Ctx) -> Result<String, Fail> {
             let hits = crate::websearch::search(q, n).map_err(Fail::Failed)?;
             Ok(crate::websearch::format(q, &hits))
         }
+        "read_page" => {
+            let page = crate::websearch::fetch(need_str(a, "url")?).map_err(Fail::Failed)?;
+            Ok(crate::websearch::format_page(&page, a_int(a, "start").unwrap_or(0).max(0) as usize))
+        }
         "screenshot" => {
             let target = need_str(a, "target")?;
             let opts = shots::ShotOpts {
@@ -531,6 +535,15 @@ fn gate(name: &str, a: &Value, ctx: &Ctx) -> Result<(String, String, String, boo
             }
             Ok((format!("search the web: {}", q.chars().take(120).collect::<String>()), format!("Sends this search to DuckDuckGo: {q}"), String::new(), false, String::new()))
         }
+        "read_page" => {
+            let url = need_str(a, "url")?.trim();
+            match crate::guard::check(url) {
+                Ok(clean) if clean == url => {}
+                _ => return Err(Fail::Refused("that address contains something secret (a key or a secret memory), so it wasn't opened.".into())),
+            }
+            crate::websearch::check_url(url).map_err(Fail::Refused)?;
+            Ok((format!("read {}", url.chars().take(150).collect::<String>()), format!("Downloads this page and reads its text: {url}"), String::new(), false, String::new()))
+        }
         "recall" => Ok((format!("recall {}", a_str(a, "query").chars().take(60).collect::<String>()), String::new(), String::new(), false, String::new())),
         _ => Err(Fail::Failed(format!("There's no tool called {name}."))),
     }
@@ -561,7 +574,7 @@ pub fn call(name: &str, args: &Value, ctx: &mut Ctx) -> (bool, String) {
 pub const NAMES: &[&str] = &[
     "read_file", "read_upload", "screenshot", "list_dir", "glob", "search", "write_file", "edit_file", "delete_file", "run_command",
     "git_status", "git_diff", "git_log", "git_commit", "git_branch", "git_merge", "git_push", "remember", "recall",
-    "web_search",
+    "web_search", "read_page",
 ];
 
 fn f(name: &str, desc: &str, props: Value, required: &[&str]) -> Value {
@@ -612,6 +625,14 @@ actions: steps run in order before the picture, each one of {\"action\":\"click\
             "Search the web (DuckDuckGo) for current information: documentation, error messages, library versions, APIs. Returns titles, links and short snippets. Write a short, specific query, as you would type it into a search engine. Never put code, file contents, keys or anything private in the query. count: how many results (default 8, max 15).",
             json!({"query": s, "count": i}),
             &["query"],
+        ),
+        "read_page" => f(
+            name,
+            "Read a web page (any public http/https address, e.g. a result from web_search) as plain text: headings, \
+paragraphs, lists, tables and code blocks, without menus or scripts. Long pages come in parts of about 12,000 characters; \
+the result says which start= to pass to read on. Read only as much as you need. Not for localhost (use screenshot).",
+            json!({"url": s, "start": i}),
+            &["url"],
         ),
         _ => Value::Null,
     }

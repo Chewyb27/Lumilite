@@ -59,6 +59,9 @@ Tested on an NVIDIA RTX 3060 Ti with 32 GB of DDR4 memory. Cloud models have no 
 - **Sees its own work.** Attach images and text files in the chat, and it can screenshot a page it built to check it.
 - **A Git window** for changes, diffs, commits, history, branches, stashes and remotes.
 - **Conversations in a sidebar** that you can rename, switch between and delete. Each remembers its folder.
+- **A context bar** above the message box shows how much of the model's context the conversation fills. Long
+  conversations are compacted automatically before they run out (older messages are summarized for the model and
+  stay visible to you), or press **Compact** yourself. Set your model's real limit in Settings → Brain.
 - **Optional extras:** a voice you design by describing it in words (runs on your PC), a 3D avatar (any VRM model),
   a map of what each persona knows and remembers, colour palettes, and Discord.
 

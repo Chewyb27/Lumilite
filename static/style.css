@@ -436,3 +436,14 @@ body.sessions-closed .sessions { margin-left: -236px; opacity: 0; pointer-events
 .lc-small { font-size: 11px; }
 .msg.error .retry-row { margin-top: 8px; }
 .msg.error .retry { border-color: var(--danger); color: var(--text); }
+
+/* the chat's context meter (context_meter.js): a slim row above the message box */
+.ctx-meter { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--muted); margin-bottom: 6px; }
+.ctx-meter[hidden] { display: none; }
+.ctx-bar { flex: 1; min-width: 40px; height: 5px; border-radius: 3px; background: var(--panel-2); border: 1px solid var(--line); overflow: hidden; }
+.ctx-bar i { display: block; height: 100%; width: 0; background: var(--muted); transition: width .3s ease, background .3s; }
+.ctx-meter[data-level="high"] .ctx-bar i { background: var(--warm); }
+.ctx-meter[data-level="full"] .ctx-bar i { background: var(--danger); }
+.ctx-meter[data-level="full"] .ctx-label { color: var(--danger); }
+.ctx-label { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ctx-compact { font-size: 11.5px; padding: 1px 8px; }

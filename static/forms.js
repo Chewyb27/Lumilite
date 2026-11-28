@@ -502,6 +502,13 @@ const DEFAULT_MODELS = { nim: "z-ai/glm-5.3-flash", local: "", ollama: "", llama
 const GUIDE = "https://github.com/Chewyb27/Lumilite/blob/main/docs/local_models.md";
 const link = (href, text) => `<a href="${href}" target="_blank" rel="noopener">${text}</a>`;
 
+function ctxWindowOptions(cur) {
+  const sizes = [0, 4096, 8192, 16384, 32768, 65536, 131072, 262144, 1048576];
+  if (cur && !sizes.includes(cur)) sizes.push(cur);
+  const label = (n) => (n === 0 ? "Automatic" : n >= 1048576 ? `${n / 1048576}M tokens` : `${Math.round(n / 1024)}K tokens`);
+  return sizes.sort((a, b) => a - b).map((n) => `<option value="${n}" ${n === cur ? "selected" : ""}>${label(n)}</option>`).join("");
+}
+
 export function keysForm(el, st) {
   const s = st.settings, p = s.provider;
   let kind = p.kind, scan = null, pullTimer = null;
@@ -526,6 +533,11 @@ export function keysForm(el, st) {
         .map(([v, t]) => `<option value="${v}" ${(p.reasoning || "") === v ? "selected" : ""}>${t}</option>`).join("")}</select>
       <span class="hint">Models that reason (GLM, DeepSeek, Qwen3...) show their thinking in the chat as it happens. Short
         messages always get low. Higher means slower first words.</span></label>
+    <label class="field"><span>Context window (how much the model can read at once)</span><select class="ctx-window">
+      ${ctxWindowOptions(p.context_window || 0)}</select>
+      <span class="hint">Automatic uses the model on this PC's own context setting, and 32K for anything else. Set it to your
+        model's real limit so the context bar is right and long conversations are compacted in time (Ollama often runs
+        models at 4K-8K unless told otherwise).</span></label>
     <div class="grid2 nim-only" ${kind === "nim" ? "" : "hidden"}>
       <label class="field"><span>Backup models when this one is slow or busy (NIM)</span><input type="text" class="fallbacks"
         value="${esc((p.fallback_models ?? ["nvidia/nemotron-3-ultra-550b-a55b", "meta/muse-glimmer-30b", "mistralai/mistral-large-4-1t-a52b"]).join(", "))}"></label>
@@ -722,6 +734,7 @@ export function keysForm(el, st) {
       const nim = q(el, ".k-nim").value.trim(), oa = q(el, ".k-openai").value.trim();
       // the address first: the custom key is pinned to the host it is saved for
       await saveSettings({ provider: { kind, base_url: q(el, ".url").value.trim(), model: q(el, ".model").value.trim(), reasoning: q(el, ".reasoning").value,
+        context_window: +q(el, ".ctx-window").value || 0,
         ...(kind === "nim" ? { fallback_models: q(el, ".fallbacks").value.split(",").map((m) => m.trim()).filter(Boolean), first_token_s: +q(el, ".first-token").value || 0 } : {}) } });
       if (nim) await post("/api/keys", { name: "nim", value: nim });
       if (oa) await post("/api/keys", { name: "openai_compat", value: oa });

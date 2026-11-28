@@ -37,6 +37,15 @@ run PyTorch models, in private environments that `uv` installs into the voice fo
 
 ## A turn
 
+**Context and compaction** (`agent.rs`): the window is `provider.context_window` (per persona; 0 = automatic: the
+local model's `local.chat.ctx`, else 32K). Before each turn, if the system prompt + tool list + conversation would fill
+75% of it, the older messages are summarized by the chat model into `<conversation>.summary.json` and the newest ~30%
+of the window stays word for word; the model then reads the summary in place of those messages (the user's history is
+untouched). It shows in the chat as a `compact_context` step. The chat's meter reads `GET /api/context`
+(`{used, limit, summarized, compactable}`) and updates live from each round's `context_tokens`; its Compact button
+(`POST /api/context/compact`) summarizes everything but the newest 4 messages. Within a turn, older tool results are
+cut down once the request passes 80% of the window (or `agent.context_budget`, if smaller).
+
 `agent::run_turn`: the message arrives (`hear` event) -> `mind_store::recall` pulls related memories (a
 `recall` event lights those stars) -> `persona::system_prompt` builds the persona + who is who (pronouns, what to call the user) + work rules + what is known +
 the private-thought instruction -> the engine runs:

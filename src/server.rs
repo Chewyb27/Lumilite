@@ -481,6 +481,9 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
             l["busy"] = json!(agent::busy());
             ok(l)
         }
+        // the chat's context meter, and its Compact button
+        (Get, ["context"]) => ok(agent::context_info(&conversations::active_id())),
+        (Post, ["context", "compact"]) => ok(agent::compact_now().map_err(bad)?),
         (Post, ["conversations"]) => {
             if agent::busy() {
                 return Err(bad("Wait for the reply to finish (or press Stop) before starting a new conversation."));

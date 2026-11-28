@@ -15,6 +15,7 @@ import { openSettings } from "./settings.js";
 import { createAttachments, renderAttachments } from "./attachments.js";
 import { startTask, loadDurations, toolLabel, resultLine, fmtDuration } from "./task_bubbles.js";
 import { initSessions, refreshSessions } from "./sessions.js";
+import { createContextMeter } from "./context_meter.js";
 
 const $ = (s) => document.querySelector(s);
 export const app = { state: null, room: null, map: null, palette: null };
@@ -476,6 +477,7 @@ function addApproval(req) {
 }
 
 let busy = false, controller = null;
+const ctxMeter = createContextMeter($(".ctx-meter"), { isBusy: () => busy });
 // An error in the chat gets a Retry button: it sends the same message again (the server sees it is the unanswered
 // last message and doesn't save it twice; agent.rs run_turn).
 function addError(message, text, files) {
@@ -517,6 +519,7 @@ async function send(text, files = [], { retry = false } = {}) {
       switch (ev.type) {
         case "phase":
           tasks.phase(ev);
+          ctxMeter.live(ev.context_tokens);
           if (ev.phase === "writing") setAgentState("working", "Writing a tool call");
           else if (ev.phase === "reading" || ev.phase === "thinking") setAgentState("thinking");
           break;
@@ -578,6 +581,7 @@ async function send(text, files = [], { retry = false } = {}) {
           tasks.end(true);
           if (!bubble && ev.stats) bubble = [...log.querySelectorAll(".msg.ai")].pop();
           addStats(bubble, ev.stats);
+          ctxMeter.live(ev.stats?.context_tokens, ev.stats?.context_limit);
           app.room.ripple("done");
           app.room.react("done");
           voice?.finish();
@@ -601,12 +605,14 @@ async function send(text, files = [], { retry = false } = {}) {
     setAgentState(failed ? "error" : "idle");
     if (failed) setTimeout(() => { if (!busy) setAgentState("idle"); }, 6000);
     refresh().catch(() => {});
+    ctxMeter.refresh();     // what the next message starts with (this turn's tool results aren't carried over)
     refreshSessions();
     mindPoll.nodesNow();
   }
 }
 
 async function loadHistory() {
+  ctxMeter.refresh();
   const { history } = await get("/api/history");
   log.innerHTML = "";
   if (!history.length) {

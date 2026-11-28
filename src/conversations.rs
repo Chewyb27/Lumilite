@@ -2,6 +2,8 @@
 //!
 //!   <mind>/conversations/index.json   {"active": id, "items": [{id, title, created_at, updated_at, count, workspace}]}
 //!   <mind>/conversations/<id>.json    the messages of one conversation (most recent HISTORY_KEEP)
+//!   <mind>/conversations/<id>.summary.json   {text, upto, covered, at}: what compaction (agent::compact) wrote
+//!                                     about the messages up to time `upto`, which the model then reads instead
 //!
 //! Every conversation remembers the folder it was working in; switching back to it restores that folder. A turn
 //! always writes to the conversation it started in, even if the user switches mid-turn. The single history of
@@ -46,6 +48,24 @@ fn read_msgs(id: &str) -> Vec<Value> {
 fn write_msgs(id: &str, msgs: &[Value]) {
     let n = msgs.len();
     let _ = paths::write_atomic(&dir().join(format!("{id}.json")), &serde_json::to_string_pretty(&Value::Array(msgs[n.saturating_sub(HISTORY_KEEP)..].to_vec())).unwrap());
+}
+
+fn summary_file(id: &str) -> PathBuf {
+    dir().join(format!("{id}.summary.json"))
+}
+
+/// The compacted summary of a conversation's earlier messages, or Null.
+pub fn summary(id: &str) -> Value {
+    if !valid_id(id) {
+        return Value::Null;
+    }
+    std::fs::read_to_string(summary_file(id)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null)
+}
+
+pub fn set_summary(id: &str, v: &Value) {
+    if valid_id(id) {
+        let _ = paths::write_atomic(&summary_file(id), &serde_json::to_string_pretty(v).unwrap());
+    }
 }
 
 fn current_workspace() -> String {
@@ -129,6 +149,7 @@ pub fn clear(id: &str) {
     if let Some(item) = ix["items"].as_array_mut().and_then(|a| a.iter_mut().find(|i| i["id"] == id)) {
         item["count"] = json!(0);
         write_msgs(id, &[]);
+        let _ = std::fs::remove_file(summary_file(id));
         write_index(&ix);
     }
 }
@@ -191,6 +212,7 @@ pub fn delete(id: &str) -> Result<Value, String> {
         return Err("no such conversation".into());
     }
     let _ = std::fs::remove_file(dir().join(format!("{id}.json")));
+    let _ = std::fs::remove_file(summary_file(id));
     if ix["active"] == id {
         let next = ix["items"]
             .as_array()

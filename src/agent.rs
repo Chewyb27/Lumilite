@@ -26,7 +26,16 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Instant;
 
-const HISTORY_TURNS: usize = 30;
+/// At most this many earlier messages go to the model (compaction normally keeps it far below).
+const HISTORY_MAX: usize = 200;
+/// The context window when nothing says otherwise (provider.context_window, or the local model's own context).
+pub const DEFAULT_WINDOW: u64 = 32_768;
+/// Compact before a turn once the conversation would fill this share of the window (percent)...
+const COMPACT_AT: u64 = 75;
+/// ...keeping about this share of it (percent) word for word, and at least KEEP_MIN messages.
+const KEEP_SHARE: u64 = 30;
+const KEEP_MIN: usize = 4;
+const SUMMARY_MARK: &str = "[Earlier in this conversation, summarized when it grew long (the messages after this follow word for word):\n";
 const SHOT_MARK: &str = "[Screenshot] ";
 const SHOTS_KEPT: usize = 2;
 const SHOT_HINT: &str = "\n\n[CHECKING WHAT YOU MADE]\nYou can open a localhost page or a workspace HTML/SVG/image file with the screenshot \
@@ -58,19 +67,32 @@ pub fn cancel() {
 
 /// The recent conversation. Each earlier reply carries a short note of the tools it used, so the model knows what it
 /// actually did last time (without it, models "remember" edits they never made, or redo ones they did).
+/// Messages already compacted (see compact) are replaced by their summary.
 fn past(conv: &str) -> Vec<Value> {
-    let h = conversations::messages(conv);
-    h[h.len().saturating_sub(HISTORY_TURNS)..]
-        .iter()
-        .filter(|m| matches!(m["role"].as_str(), Some("user" | "assistant")) && m["content"].as_str().is_some_and(|c| !c.is_empty()))
-        .map(|m| {
+    let sum = conversations::summary(conv);
+    let h = since_summary(conv, &sum);
+    let mut out = vec![];
+    if let Some(t) = sum["text"].as_str().filter(|t| !t.trim().is_empty()) {
+        out.push(json!({"role": "system", "content": format!("{SUMMARY_MARK}{}]", t.trim())}));
+    }
+    out.extend(h[h.len().saturating_sub(HISTORY_MAX)..].iter().map(|m| {
             let mut content = m["content"].as_str().unwrap_or("").to_string();
             if let Some(note) = tool_note(&m["tools"]) {
                 content.push_str("\n\n");
                 content.push_str(&note);
             }
             json!({"role": m["role"], "content": content})
-        })
+    }));
+    out
+}
+
+/// The user and assistant messages (with text) newer than the summary.
+fn since_summary(conv: &str, sum: &Value) -> Vec<Value> {
+    let upto = sum["upto"].as_f64().unwrap_or(f64::MIN);
+    conversations::messages(conv)
+        .into_iter()
+        .filter(|m| m["t"].as_f64().unwrap_or(0.0) > upto)
+        .filter(|m| matches!(m["role"].as_str(), Some("user" | "assistant")) && m["content"].as_str().is_some_and(|c| !c.is_empty()))
         .collect()
 }
 
@@ -100,6 +122,155 @@ fn approx_tokens(messages: &[Value]) -> u64 {
         } + m["tool_calls"].to_string().len())
         .sum();
     (chars / 4) as u64
+}
+
+// ---------------------------------------------------------------- context: how full it is, and compacting it
+
+/// The model's context window in tokens: provider.context_window when set, else the local model's context, else
+/// DEFAULT_WINDOW.
+pub fn context_window(st: &Value) -> u64 {
+    if let Some(n) = st["provider"]["context_window"].as_u64().filter(|n| *n >= 2048) {
+        return n;
+    }
+    if s(st, &["provider", "kind"]) == "local" {
+        if let Some(c) = st["local"]["chat"]["ctx"].as_u64().filter(|c| *c >= 2048) {
+            return c;
+        }
+    }
+    DEFAULT_WINDOW
+}
+
+/// About how many tokens the next message starts with: the system prompt, the tool list and the conversation.
+fn context_used(conv: &str, st: &Value) -> u64 {
+    let ws = s(st, &["workspace"]).to_string();
+    let system = persona::system_prompt(st, &ws, &[], false, true);
+    let tools = if ws.is_empty() { 0 } else { tools::schemas(tools::NAMES).iter().map(|t| t.to_string().len()).sum::<usize>() / 4 };
+    (system.len() / 4) as u64 + tools as u64 + approx_tokens(&past(conv))
+}
+
+/// For the chat's context meter: {used, limit, summarized (messages compacted so far), compactable}.
+pub fn context_info(conv: &str) -> Value {
+    let st = settings::load();
+    let sum = conversations::summary(conv);
+    json!({"used": context_used(conv, &st), "limit": context_window(&st), "summarized": sum["covered"].as_u64().unwrap_or(0),
+           "compactable": since_summary(conv, &sum).len() > KEEP_MIN + 1})
+}
+
+/// The Compact button: compact the active conversation now, whatever its size.
+pub fn compact_now() -> Result<Value, String> {
+    let _guard = TURN.try_lock().map_err(|_| "Wait for the reply to finish first.".to_string())?;
+    let st = settings::load();
+    let conv = conversations::active_id();
+    compact(&conv, &st, None, true)?;
+    Ok(context_info(&conv))
+}
+
+/// How many of `msgs` (oldest first) to summarize: all but the newest ones that fit in `keep_tokens` (at least
+/// KEEP_MIN are kept).
+fn split_for_compaction(msgs: &[Value], keep_tokens: u64) -> usize {
+    let mut keep = 0usize;
+    let mut kept = 0u64;
+    for m in msgs.iter().rev() {
+        let t = (m["content"].as_str().unwrap_or("").len() / 4) as u64;
+        if keep >= KEEP_MIN && kept + t > keep_tokens {
+            break;
+        }
+        keep += 1;
+        kept += t;
+    }
+    msgs.len().saturating_sub(keep)
+}
+
+const COMPACT_PROMPT: &str = "You are summarizing the earlier part of a conversation between a user and you, their AI coding \
+assistant, because it has grown too long to keep word for word. The summary replaces those messages, so keep everything \
+needed to carry on seamlessly: what the user is working on and wants, decisions made and why, files and code changed \
+(with paths), commands and results that matter, problems still open, what was promised next, and facts about the user or \
+their project. Leave out greetings, repetition and anything finished that no longer matters. Write it as plain notes to \
+yourself in the second person (\"The user asked you to...\"), at most about 600 words, with no preamble.";
+
+/// Summarize the older messages of a conversation once it would fill COMPACT_AT of the window (or now, if `force`),
+/// keeping the newest ones word for word. Ok(false) when there was nothing to do.
+/// `compactable` in context_info matches the forced case: more than KEEP_MIN + 1 messages since the summary.
+fn compact(conv: &str, st: &Value, emit: Option<&Emit>, force: bool) -> Result<bool, String> {
+    let limit = context_window(st);
+    let before = context_used(conv, st);
+    if !force && before * 100 < limit * COMPACT_AT {
+        return Ok(false);
+    }
+    let sum = conversations::summary(conv);
+    let msgs = since_summary(conv, &sum);
+    // automatic: keep about KEEP_SHARE of the window word for word; the Compact button frees all it can (KEEP_MIN stay)
+    let cut = split_for_compaction(&msgs, if force { 0 } else { limit * KEEP_SHARE / 100 });
+    if cut < 2 {
+        return if force { Err("There isn't enough earlier conversation to compact yet.".into()) } else { Ok(false) };
+    }
+    let old = &msgs[..cut];
+    let say = |ev: Value| {
+        if let Some(e) = emit {
+            e(ev);
+        }
+    };
+    say(json!({"type": "tool", "phase": "start", "id": "compact", "name": "compact_context",
+               "summary": format!("Compacting the conversation: summarizing {cut} earlier messages")}));
+    let t0 = Instant::now();
+    // the transcript to summarize, newest part kept if it's too long for the model itself
+    let mut lines: Vec<String> = old
+        .iter()
+        .map(|m| {
+            let who = if m["role"] == "user" { "User" } else { "You" };
+            let mut c: String = m["content"].as_str().unwrap_or("").chars().take(4000).collect();
+            if let Some(n) = tool_note(&m["tools"]) {
+                c.push('\n');
+                c.push_str(&n);
+            }
+            format!("{who}: {c}")
+        })
+        .collect();
+    let room = limit as usize * 4 * 55 / 100;
+    let mut total: usize = lines.iter().map(|l| l.len() + 2).sum();
+    while total > room && lines.len() > 1 {
+        total -= lines.remove(0).len() + 2;
+    }
+    let prev = sum["text"].as_str().unwrap_or("").trim();
+    let earlier = if prev.is_empty() { String::new() } else { format!("Summary of what came before these messages:\n{prev}\n\n") };
+    let prompt = format!("{COMPACT_PROMPT}\n\n{earlier}The messages to summarize:\n\n{}", lines.join("\n\n"));
+    let ms = || t0.elapsed().as_millis() as u64;
+    let text = match llm::from_settings(st).complete(&prompt, 1500, 0.2) {
+        Ok(t) => strip_think(&t).trim().to_string(),
+        Err(e) => {
+            say(json!({"type": "tool", "phase": "end", "id": "compact", "name": "compact_context", "ok": false,
+                       "output": format!("Couldn't compact the conversation: {}", e.message), "ms": ms()}));
+            return Err(e.message);
+        }
+    };
+    if text.is_empty() {
+        say(json!({"type": "tool", "phase": "end", "id": "compact", "name": "compact_context", "ok": false,
+                   "output": "The model returned an empty summary, so nothing was compacted.", "ms": ms()}));
+        return Err("the model returned an empty summary".into());
+    }
+    conversations::set_summary(conv, &json!({"text": text, "upto": old[cut - 1]["t"], "at": crate::sys::now(),
+                                             "covered": sum["covered"].as_u64().unwrap_or(0) + cut as u64}));
+    let after = context_used(conv, st);
+    sys_log(&format!("agent: compacted {cut} messages ({before} -> {after} tokens of {limit})"));
+    say(json!({"type": "tool", "phase": "end", "id": "compact", "name": "compact_context", "ok": true, "ms": ms(),
+               "output": format!("Summarized {cut} earlier messages: about {} -> {} tokens of {}. The summary:\n\n{text}",
+                                 short_tokens(before), short_tokens(after), short_tokens(limit))}));
+    Ok(true)
+}
+
+fn short_tokens(n: u64) -> String {
+    if n >= 1000 { format!("{:.1}K", n as f64 / 1000.0) } else { n.to_string() }
+}
+
+/// A reply without any <think>...</think> block a model put in its text.
+fn strip_think(t: &str) -> String {
+    static THINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<think>.*?</think>").unwrap());
+    let t = THINK.replace_all(t, "");
+    // an unclosed block (cut off while thinking) leaves nothing usable after it
+    match t.find("<think>") {
+        Some(i) => t[..i].to_string(),
+        None => t.into_owned(),
+    }
 }
 
 /// Run one turn, calling emit(event) as things happen. Returns the reply. One turn at a time.
@@ -137,6 +308,10 @@ pub fn run_turn(text: &str, emit: Emit, attachments: &[String]) -> Result<String
         conversations::append(&conv, entry);
     }
     let images: Vec<Value> = files.iter().filter(|f| f["kind"] == "image").cloned().collect();
+    // a conversation near the model's limit is compacted first (shown in the chat as a step of its own)
+    if let Err(e) = compact(&conv, &st, Some(&emit), false) {
+        sys_log(&format!("agent: compacting the conversation failed: {e}"));
+    }
 
     let result = if s(&st, &["engine"]) == "hermes" {
         if !images.is_empty() {
@@ -148,8 +323,8 @@ pub fn run_turn(text: &str, emit: Emit, attachments: &[String]) -> Result<String
             .filter(|m| m["content"].as_str() != Some(text.as_str())) // the current message is appended below
             .filter_map(|m| {
                 let c = m["content"].as_str()?;
-                let role = if m["role"] == "user" { "the user" } else { "you" };
-                Some(format!("{role}: {}", c.chars().take(2000).collect::<String>()))
+                let role = match m["role"].as_str() { Some("user") => "the user: ", Some("system") => "", _ => "you: " };
+                Some(format!("{role}{}", c.chars().take(if role.is_empty() { 8000 } else { 2000 }).collect::<String>()))
             })
             .collect::<Vec<_>>()
             .join("\n\n");
@@ -521,7 +696,8 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
     let mut answered = client.model.clone();
     events::emit("step", json!({"step": "think"}));
     let max_rounds = st["agent"]["max_rounds"].as_u64().unwrap_or(DEFAULT_MAX_ROUNDS).clamp(4, 200) as usize;
-    let budget = st["agent"]["context_budget"].as_u64().unwrap_or(DEFAULT_CONTEXT_BUDGET).max(8_000);
+    // tool results are cut down before the request outgrows the model's window (or the budget, if that is smaller)
+    let budget = st["agent"]["context_budget"].as_u64().unwrap_or(DEFAULT_CONTEXT_BUDGET).max(8_000).min(context_window(st) * 8 / 10).max(2_048);
     // keep going when a reply announces work and stops (only where there are tools to do the work with)
     let auto_continue = settings::b(st, &["agent", "auto_continue"], true) && !ctx.workspace.is_empty();
     let mut nudges = 0usize;
@@ -789,7 +965,8 @@ In a few short sentences, tell your user what you did, what you checked, and wha
             }
         }
     }
-    let mut stats = json!({"model": answered, "rounds": rounds, "context_tokens": approx_tokens(&messages), "reply_tokens": out_chars / 4});
+    let mut stats = json!({"model": answered, "rounds": rounds, "context_tokens": approx_tokens(&messages), "reply_tokens": out_chars / 4,
+                           "context_limit": context_window(st)});
     if !reasoning_all.is_empty() {
         stats["_reasoning"] = json!(reasoning_all.chars().take(20_000).collect::<String>());
     }
@@ -815,7 +992,33 @@ fn maybe_evolve(st: &Value) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Stall, partial_json_str, stalled, tool_note, trim_context};
+    use super::{KEEP_MIN, Stall, context_window, partial_json_str, split_for_compaction, stalled, strip_think, tool_note, trim_context, DEFAULT_WINDOW};
+
+    #[test]
+    fn context_window_sources() {
+        assert_eq!(context_window(&json!({"provider": {"kind": "nim"}})), DEFAULT_WINDOW);
+        assert_eq!(context_window(&json!({"provider": {"kind": "local"}, "local": {"chat": {"ctx": 16384}}})), 16384);
+        assert_eq!(context_window(&json!({"provider": {"kind": "local", "context_window": 8192}, "local": {"chat": {"ctx": 16384}}})), 8192);
+        assert_eq!(context_window(&json!({"provider": {"kind": "ollama", "context_window": 0}})), DEFAULT_WINDOW, "0 = automatic");
+    }
+
+    #[test]
+    fn compaction_keeps_the_newest_messages() {
+        let m = |n: usize| json!({"role": "user", "content": "x".repeat(n * 4)});
+        // 10 messages of 1000 tokens; room for 3500 tokens: the newest 4 stay (KEEP_MIN), 6 are summarized
+        let msgs: Vec<_> = (0..10).map(|_| m(1000)).collect();
+        assert_eq!(split_for_compaction(&msgs, 3500), 6);
+        // plenty of room: the newest ones that fit stay, never fewer than KEEP_MIN
+        assert_eq!(split_for_compaction(&msgs, 6500), 4);
+        assert_eq!(split_for_compaction(&msgs, 0), 10 - KEEP_MIN);
+        assert_eq!(split_for_compaction(&msgs[..3], 0), 0, "too few to compact");
+    }
+
+    #[test]
+    fn think_blocks_are_dropped_from_a_summary() {
+        assert_eq!(strip_think("<think>hmm</think>The user wants X."), "The user wants X.");
+        assert_eq!(strip_think("Notes.<think>cut off"), "Notes.");
+    }
     use serde_json::json;
 
     #[test]

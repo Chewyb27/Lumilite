@@ -166,6 +166,14 @@ fn validate(st: &Value) -> Result<(), String> {
     one_of(s(st, &["git_level"]), GIT_LEVELS, "git_level")?;
     one_of(s(st, &["engine"]), ENGINES, "engine")?;
     one_of(s(st, &["provider", "kind"]), PROVIDERS, "provider.kind")?;
+    // the model's context window in tokens; absent or 0 = automatic (agent::context_window)
+    match &st["provider"]["context_window"] {
+        Value::Null => {}
+        v => match v.as_u64() {
+            Some(n) if n == 0 || (2048..=2_000_000).contains(&n) => {}
+            _ => return Err("provider.context_window must be 0 (automatic) or between 2048 and 2000000 tokens".into()),
+        },
+    }
     one_of(s(st, &["voice", "engine"]), VOICE_ENGINES, "voice.engine")?;
     if let Some(a) = st.get("approvals").and_then(Value::as_object) {
         for (tool, pol) in a {

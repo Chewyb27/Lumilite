@@ -2,7 +2,30 @@
 
 Written for a model that has never seen the original conversation. Keep it current after every milestone.
 
-## Latest: 2026-11-28 (later), new Neri/Ember avatars, 60 s backup wait, Retry, Fish Audio clip
+## Latest: 2026-11-28 (evening), Model loading: no memory-mapping when the model is all on the card
+
+Why: the user measured the bundled llama-server holding ~5.9 GB of memory with Bonsai entirely on the GPU (the
+mapped file stays in the working set on Windows); `-lm none` (this build's --load-mode, its --no-mmap) drops it to
+0.8 GB with the same VRAM and speed, but commits the full model size, so it can fail with a small page file.
+
+- `local.chat.load`: auto | low_ram | mmap (default auto; old settings files merge to auto; validated). Settings ->
+  This PC, "Model loading" under the context controls.
+- `local_server::no_mmap(load, all_on_gpu, supported)` and `args(m, cfg, no_mmap)` append `-lm none`. All on GPU =
+  device gpu, or split with offload 0. `supports_load_mode` runs `--help` once per binary (path, size, mtime);
+  the pinned build (`.build` ends with TAG) skips the check. `LUMINITE_LLAMA_SERVER` runs another llama-server
+  (testing older/self-built builds; nothing in the UI sets it).
+- Fallback (Auto only): `watch_low_ram` waits for /health; if the process stops first or isn't healthy in 240 s,
+  it is restarted once without the flag on the same port (server.log keeps both attempts, setup.log the reason),
+  and `status().note` carries a message the UI shows. While that retry is pending status says "starting", not
+  "failed". `GEN` makes a watcher from an earlier start/stop do nothing. Low RAM failures get a page-file hint.
+
+Verified on the 3060 Ti desktop (data copy in a scratch LUMINITE_HOME, Bonsai, ctx 4096, q4_0), started from the UI:
+all on GPU Auto 0.81 GB working set (1.01 after generating), 7347 MiB VRAM, 54.6 tok/s vs Memory-mapped 5.86 GB,
+7347 MiB, 52.9 tok/s; 14/64 layers in RAM: Auto = mmap 5.98 GB, Low RAM 2.10 GB. Fallback with a wrapper that fails
+on `-lm none`: one restart, note shown (autostart and Start button); Low RAM showed the error, no retry. cargo
+test 45. Not verified: a real page-file failure; an older build without --load-mode in the app (unit test only).
+
+## Earlier: 2026-11-28 (later), new Neri/Ember avatars, 60 s backup wait, Retry, Fish Audio clip
 
 - New `assets/avatars/neri.vrm` (30 MB) and `ember.vrm` (66 MB) from the user's updated Neri_cb2 / Mika_cb (same
   checks and `pack_avatar.py`). A character still wearing an earlier bundled avatar (size matches `preset_bytes` or

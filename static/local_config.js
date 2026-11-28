@@ -21,12 +21,14 @@ const DEVICES = { gpu: ["Graphics card", "All of it on the card: fastest."],
 const SPEECH = [["auto", "Automatic", "On the card when there's room left, else the processor."],
   ["gpu", "Graphics card", "Fast: speaks as quickly as it writes."], ["cpu", "Processor", "Slower: short pauses between sentences."],
   ["off", "Off", "No speech engine at all."]];
+const LOADS = [["auto", "Auto"], ["low_ram", "Low RAM"], ["mmap", "Memory-mapped"]];
 
 export async function localConfigForm(el, st, { setup = false } = {}) {
   const saved = st.settings.local || {};
   const cfg = {
     model: saved.chat?.model || "", device: saved.chat?.device || "gpu", ctx: saved.chat?.ctx || 16384,
     cache: saved.chat?.cache || "q4_0", offload: saved.chat?.offload ?? 0, speech: saved.speech?.device || "auto",
+    load: saved.chat?.load || "auto",
   };
   const voiceOn = st.settings.voice?.engine === "chatterbox";
   let plan = null, alt = {}, seq = 0, timer = null, poll = null, dirty = false, fitOffload = false;
@@ -143,6 +145,10 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
         <label class="field"><span>Context memory precision</span><select class="lc-cache">
           ${CACHES.map(([v, t]) => `<option value="${v}" ${cfg.cache === v ? "selected" : ""}>${t}</option>`).join("")}</select>
           <span class="hint">Smaller lets the context grow further on the same card, at a slight cost in accuracy.</span></label>
+        <label class="field"><span>Model loading</span><select class="lc-load">
+          ${LOADS.map(([v, t]) => `<option value="${v}" ${cfg.load === v ? "selected" : ""}>${t}</option>`).join("")}</select>
+          <span class="hint">Auto saves several GB of RAM when the model fits on your graphics card. Low RAM always loads it
+            that way (needs a page file as large as the model); Memory-mapped is the old way.</span></label>
         ${cfg.device === "split" ? `
         <label class="field"><span>${o.moe ? "Experts" : "Layers"} kept in system memory <b class="lc-val">${cfg.offload} of ${o.units} ${unit}</b></span>
           <input type="range" class="lc-off" min="0" max="${o.units}" step="1" value="${cfg.offload}">
@@ -158,6 +164,7 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
       changed();
     });
     q(box, ".lc-cache").addEventListener("change", (e) => { cfg.cache = e.target.value; changed(true); });
+    q(box, ".lc-load").addEventListener("change", (e) => { cfg.load = e.target.value; dirty = true; });
     const off = q(box, ".lc-off");
     off?.addEventListener("input", () => {
       if (minOff != null && +off.value < minOff) off.value = minOff;
@@ -215,7 +222,8 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
       failed: `<span class="bad-text">${esc(srv.error || "The model server stopped.")}</span>` }[srv.state] || "";
     box.innerHTML = `${main}${job.state === "failed" ? `<p class="bad-text">${esc(job.error)}</p>` : ""}
       ${!plan.fits && o ? `<p class="bad-text">This setup doesn't fit right now. Lower the context, move the voice to the processor, ${cfg.device === "split" ? "keep more in memory" : "or choose Card + memory"}.</p>` : ""}
-      <p class="lc-state">${state}</p>`;
+      <p class="lc-state">${state}</p>
+      ${srv.note ? `<p class="hint lc-note">${esc(srv.note)}</p>` : ""}`;
     q(box, ".lc-dl")?.addEventListener("click", async () => {
       try { await save(); await post("/api/local/install", { model: cfg.model }); } catch (e) { toast(e.message, 10000); }
       watch();
@@ -282,7 +290,7 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
   }
   async function save() {
     if (!dirty) return;
-    await post("/api/local/config", { chat: { model: cfg.model, device: cfg.device, ctx: cfg.ctx, cache: cfg.cache, offload: cfg.offload }, speech: { device: cfg.speech } });
+    await post("/api/local/config", { chat: { model: cfg.model, device: cfg.device, ctx: cfg.ctx, cache: cfg.cache, offload: cfg.offload, load: cfg.load }, speech: { device: cfg.speech } });
     dirty = false;
   }
 

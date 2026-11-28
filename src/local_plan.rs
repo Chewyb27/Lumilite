@@ -229,6 +229,8 @@ pub struct Config {
     pub offload: u32,
     pub speech: String, // gpu | cpu | off
     pub margin: f64,
+    /// How llama-server loads the model file: auto | low_ram | mmap (local_server::no_mmap decides).
+    pub load: String,
 }
 
 impl Config {
@@ -243,6 +245,7 @@ impl Config {
             offload: c["offload"].as_u64().unwrap_or(0) as u32,
             speech: l["speech"]["device"].as_str().unwrap_or("auto").into(),
             margin: l["margin_mb"].as_f64().unwrap_or(DEFAULT_MARGIN_MIB),
+            load: c["load"].as_str().unwrap_or("auto").into(),
         }
     }
 }
@@ -432,7 +435,7 @@ mod tests {
              threads: 32, gpu_gbs: 448.0, ram_gbs: ram_gbs(3000, 4) }
     }
     fn cfg(model: &str, device: &str, ctx: u32, cache: &str, offload: u32, speech: &str) -> Config {
-        Config { model: model.into(), device: device.into(), ctx, cache: cache.into(), offload, speech: speech.into(), margin: DEFAULT_MARGIN_MIB }
+        Config { model: model.into(), device: device.into(), ctx, cache: cache.into(), offload, speech: speech.into(), margin: DEFAULT_MARGIN_MIB, load: "auto".into() }
     }
     fn near(got: f64, want: f64) {
         assert!((got - want).abs() <= want * 0.10, "estimate {got:.0} is more than 10% from measured {want:.0}");

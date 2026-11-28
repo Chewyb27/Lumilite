@@ -23,6 +23,7 @@ Anything that wouldn't fit is greyed out with the reason, and the sliders stop w
 | **Graphics card / Card + memory / Processor** | Where the model runs. Card + memory keeps part of it in system memory: for Qwen3.6 that is its experts, which costs much less speed than it sounds. |
 | **Context** | How much of the conversation and files the model keeps in mind. 16K is a good start; your AI sends 4-6K with every message. |
 | **Context memory precision** | 4-bit lets the context grow furthest on the same card, at a slight cost in accuracy. |
+| **Model loading** | **Auto** (default) reads the model file instead of memory-mapping it when every layer is on the card (`-lm none`), which saves several GB of memory (Bonsai: 5.9 GB → 0.8 GB, same speed). If that start fails (usually a small or disabled page file: it commits the model's full size), it is started again memory-mapped, once, with a note. **Low RAM** always uses `-lm none`, also with layers in system memory, and shows a failure as it is. **Memory-mapped** is the old way. Only builds whose `--help` lists `--load-mode` get the flag. |
 | **Voice** | Automatic puts the voice on the card when there is room left and on the processor otherwise. On the processor it is about four times slower, so there are short pauses between sentences. |
 
 The model starts with Lumilite, before the voice, when there is room for both. If another program (a game, Blender)

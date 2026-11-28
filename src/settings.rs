@@ -52,7 +52,7 @@ pub fn defaults() -> Value {
         "work": {"instructions": "", "narrate": false, "plan_first": false, "test_after": true, "protected": []},
         "discord": {"channel_ids": [], "talk_to_bots": true, "max_bot_turns": 4, "autostart": false},
         // Settings -> This PC: the model Lumilite runs itself and where speech runs (local_plan.rs explains the fields)
-        "local": {"chat": {"model": "", "device": "gpu", "ctx": 16384, "cache": "q4_0", "offload": 0},
+        "local": {"chat": {"model": "", "device": "gpu", "ctx": 16384, "cache": "q4_0", "offload": 0, "load": "auto"},
                   "speech": {"device": "auto"}, "margin_mb": 400}
     })
 }
@@ -186,6 +186,7 @@ fn validate(st: &Value) -> Result<(), String> {
     }
     one_of(s(st, &["local", "chat", "device"]), &["gpu", "split", "cpu"], "local.chat.device")?;
     one_of(s(st, &["local", "chat", "cache"]), &["f16", "q8_0", "q4_0"], "local.chat.cache")?;
+    one_of(s(st, &["local", "chat", "load"]), &["auto", "low_ram", "mmap"], "local.chat.load")?;
     one_of(s(st, &["local", "speech", "device"]), &["auto", "gpu", "cpu", "off"], "local.speech.device")?;
     match l["chat"]["ctx"].as_u64() {
         Some(c) if (2048..=262144).contains(&c) => {}

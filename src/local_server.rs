@@ -11,9 +11,10 @@ use crate::model_fetch::{self, FileInfo};
 use crate::net::{self, Profile};
 use crate::{paths, settings, sys, voice};
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -49,6 +50,11 @@ fn models_dir() -> PathBuf {
 }
 fn exe() -> PathBuf {
     bin_dir().join("llama-server.exe")
+}
+/// The llama-server to run: the downloaded build, or LUMINITE_LLAMA_SERVER (another build, for trying an older or
+/// self-built server; nothing in the UI sets it).
+fn server_exe() -> PathBuf {
+    std::env::var_os("LUMINITE_LLAMA_SERVER").map(PathBuf::from).filter(|p| p.is_file()).unwrap_or_else(exe)
 }
 fn model_path(m: &local_plan::Model) -> PathBuf {
     models_dir().join(m.file)
@@ -176,9 +182,12 @@ pub fn cancel_install() {
 }
 
 fn log(line: &str) {
-    use std::io::Write;
     let _ = std::fs::create_dir_all(root());
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(root().join("setup.log")) {
+    log_to(&root().join("setup.log"), line);
+}
+fn log_to(file: &Path, line: &str) {
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(file) {
         let _ = writeln!(f, "{} {}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"), line.trim_end());
     }
 }
@@ -273,18 +282,174 @@ fn run_install(id: &str, build: &str, need_build: bool) -> Result<(), String> {
 }
 
 // ---------------------------------------------------------------- running it
+//
+// Model loading (Settings -> This PC, local.chat.load). By default llama-server memory-maps the model file, and on
+// Windows the mapped pages stay in its working set even when every layer has been copied to the card: a 5.6 GB
+// model held ~5.9 GB of memory for nothing (RTX 4060, Bonsai 27B). "-lm none" (--load-mode, this build's --no-mmap)
+// reads the file instead and lets it go once it's on the card: 0.8 GB, same graphics memory, same speed. The costs:
+// it commits the model's full size, so a PC with a small or no page file can fail to start it; a cold start reads
+// the whole file; and layers kept on the processor become fixed memory the OS can't drop. Hence:
+//   auto     "-lm none" when every layer is on the card, memory-mapped otherwise; if a "-lm none" start stops or
+//            never gets healthy, it is started again memory-mapped, once, with a note for the user
+//   low_ram  always "-lm none"; a failure is shown as it is
+//   mmap     never (the old behaviour)
+// The flag only goes to builds whose --help mentions --load-mode.
 struct Running {
     child: Child,
     port: u16,
     model: &'static str,
     vram: f64,
     ram: f64,
+    /// Started with "-lm none" on Auto and not seen healthy yet: if it stops, the watcher starts it again
+    /// memory-mapped, so until then status() says "starting" rather than "failed".
+    retry_armed: bool,
+    /// Started with "-lm none" (a failure then says so).
+    no_mmap: bool,
 }
 static RUN: Mutex<Option<Running>> = Mutex::new(None);
 static WARNING: Mutex<String> = Mutex::new(String::new());
+/// Something the user should know about the running model (it fell back to memory-mapped loading).
+static NOTE: Mutex<String> = Mutex::new(String::new());
+/// Bumped on every start and stop (under RUN's lock), so a watcher from an earlier start leaves a newer one alone.
+static GEN: AtomicU64 = AtomicU64::new(0);
+/// How long a "-lm none" start may take to get healthy before Auto gives up on it. Reading 6 GB from a slow disk
+/// takes a minute or two; past this something is wrong.
+const LOW_RAM_TIMEOUT: Duration = Duration::from_secs(240);
+
+/// Whether every layer goes to the card in this setup.
+pub fn all_on_gpu(m: &local_plan::Model, cfg: &Config) -> bool {
+    match cfg.device.as_str() {
+        "cpu" => false,
+        "split" => cfg.offload.min(m.units) == 0,
+        _ => true,
+    }
+}
+
+/// Whether to load the model without memory-mapping it ("-lm none"), for a model-loading setting, whether every
+/// layer is on the card, and whether the server build knows the flag.
+pub fn no_mmap(load: &str, all_on_gpu: bool, supported: bool) -> bool {
+    supported
+        && match load {
+            "low_ram" => true,
+            "mmap" => false,
+            _ => all_on_gpu,
+        }
+}
+
+/// Whether a failed "-lm none" start is tried again memory-mapped: only on Auto (Low RAM shows the error).
+fn falls_back(load: &str, no_mmap: bool) -> bool {
+    no_mmap && load == "auto"
+}
+
+/// Whether a llama-server knows --load-mode, from its --help; asked once per binary (path, size and date).
+pub fn supports_load_mode(exe: &Path) -> bool {
+    type Key = (PathBuf, u64, Option<std::time::SystemTime>);
+    static SEEN: LazyLock<Mutex<HashMap<Key, bool>>> = LazyLock::new(Default::default);
+    let meta = exe.metadata().ok();
+    let key = (exe.to_path_buf(), meta.as_ref().map(|m| m.len()).unwrap_or(0), meta.and_then(|m| m.modified().ok()));
+    if let Some(&yes) = SEEN.lock().unwrap().get(&key) {
+        return yes;
+    }
+    let mut c = sys::command(exe);
+    c.arg("--help");
+    if let Some(d) = exe.parent() {
+        c.current_dir(d);
+    }
+    let yes = sys::run_capture(c, Duration::from_secs(30))
+        .map(|o| o.stdout.contains("--load-mode") || o.stderr.contains("--load-mode"))
+        .unwrap_or(false);
+    SEEN.lock().unwrap().insert(key, yes);
+    yes
+}
+
+/// The pinned build has --load-mode; any other binary is asked.
+fn load_mode_ok(bin: &Path) -> bool {
+    (bin == exe() && installed_build().ends_with(TAG)) || supports_load_mode(bin)
+}
+
+/// Everything needed to start the server, and to start it again without "-lm none".
+struct Launch {
+    exe: PathBuf,
+    model: &'static local_plan::Model,
+    model_file: PathBuf,
+    cfg: Config,
+    port: u16,
+    server_log: PathBuf,
+    setup_log: PathBuf,
+}
+
+/// Start the server process; `append` keeps the earlier attempt's output in the log.
+fn spawn(l: &Launch, no_mmap: bool, append: bool) -> Result<Child, String> {
+    let logf = std::fs::OpenOptions::new().create(true).write(true).append(append).truncate(!append).open(&l.server_log).map_err(|e| e.to_string())?;
+    let mut c = sys::command(&l.exe);
+    if let Some(d) = l.exe.parent() {
+        c.current_dir(d);
+    }
+    c.arg("-m")
+        .arg(&l.model_file)
+        .args(["--host", "127.0.0.1", "--port", &l.port.to_string()])
+        .args(args(l.model, &l.cfg, no_mmap))
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(logf.try_clone().map_err(|e| e.to_string())?))
+        .stderr(Stdio::from(logf));
+    let child = c.spawn().map_err(|e| format!("The model server wouldn't start ({e})."))?;
+    sys::end_with_app(&child);
+    log_to(&l.setup_log, &format!("started {} on port {}: {}", l.model.id, l.port, args(l.model, &l.cfg, no_mmap).join(" ")));
+    Ok(child)
+}
+
+const FELL_BACK: &str = "Loading the model the low-RAM way didn't work on this PC, so it was started memory-mapped instead \
+    (it holds a few GB more memory). A larger Windows page file usually fixes this; or set Model loading to Memory-mapped.";
+
+/// After an Auto start with "-lm none": wait until the server is healthy. If it stops first, or isn't healthy within
+/// `timeout`, start it again memory-mapped, once, and leave a note for the user.
+fn watch_low_ram(generation: u64, l: Launch, healthy: impl Fn(u16) -> bool, timeout: Duration) {
+    let current = || GEN.load(Ordering::SeqCst) == generation;
+    let t0 = Instant::now();
+    let reason = loop {
+        std::thread::sleep(Duration::from_millis(250));
+        {
+            let mut g = RUN.lock().unwrap();
+            let Some(r) = g.as_mut().filter(|_| current()) else { return };
+            match r.child.try_wait() {
+                Ok(Some(st)) => break format!("it stopped ({st})"),
+                Err(e) => break format!("it couldn't be checked ({e})"),
+                Ok(None) => {}
+            }
+        }
+        if healthy(l.port) {
+            if let Some(r) = RUN.lock().unwrap().as_mut().filter(|_| current()) {
+                r.retry_armed = false;
+            }
+            return;
+        }
+        if t0.elapsed() > timeout {
+            break format!("it wasn't ready after {} s", timeout.as_secs());
+        }
+    };
+    let mut g = RUN.lock().unwrap();
+    let Some(r) = g.as_mut().filter(|_| current()) else { return };
+    sys::kill_tree(&mut r.child);
+    let _ = r.child.wait();
+    r.retry_armed = false;
+    log_to(&l.setup_log, &format!("loading without memory-mapping (-lm none) failed: {reason}. {} Starting it again memory-mapped.",
+                                  log_tail(&l.server_log, 3)));
+    match spawn(&l, false, true) {
+        Ok(child) => {
+            r.child = child;
+            r.no_mmap = false;
+            *NOTE.lock().unwrap() = FELL_BACK.into();
+        }
+        Err(e) => log_to(&l.setup_log, &format!("starting it again memory-mapped failed too: {e}")),
+    }
+}
+
+fn healthy(port: u16) -> bool {
+    net::get(Profile::Normal, &format!("http://127.0.0.1:{port}/health"), &[]).map(|r| net::status(&r) == 200).unwrap_or(false)
+}
 
 /// llama-server's arguments for a setup (without the model path and port).
-pub fn args(m: &local_plan::Model, cfg: &Config) -> Vec<String> {
+pub fn args(m: &local_plan::Model, cfg: &Config, no_mmap: bool) -> Vec<String> {
     let mut a: Vec<String> = vec![];
     let mut push = |xs: &[&str]| a.extend(xs.iter().map(|s| s.to_string()));
     push(&["-c", &cfg.ctx.to_string(), "-ctk", &cfg.cache, "-ctv", &cfg.cache, "-np", "1", "--jinja", "--alias", m.api_name]);
@@ -296,16 +461,21 @@ pub fn args(m: &local_plan::Model, cfg: &Config) -> Vec<String> {
         "split" => push(&["-fa", "on", "-ngl", &(m.units - cfg.offload.min(m.units)).to_string()]),
         _ => push(&["-fa", "on", "-ngl", "999"]),
     }
+    if no_mmap {
+        push(&["-lm", "none"]);
+    }
     a
 }
 
 /// Start the configured model (stopping one that is running). Returns at once; it loads in the background.
 pub fn start(cfg: &Config) -> Result<(), String> {
     let m = local_plan::model(&cfg.model).ok_or("Choose a model first.")?;
-    if !exe().is_file() || !model_installed(m) {
+    let bin = server_exe();
+    if !bin.is_file() || !model_installed(m) {
         return Err(format!("{} isn't downloaded yet. Press \"Download\" first.", m.name));
     }
     stop();
+    NOTE.lock().unwrap().clear();
     // always measured afresh and for real (never LUMINITE_FAKE_HW): loading into a spill is what all this prevents
     *HW.lock().unwrap() = None;
     let (hw, _) = hardware();
@@ -325,26 +495,35 @@ pub fn start(cfg: &Config) -> Result<(), String> {
     }
     let cost = local_plan::chat_cost(m, device, cfg.ctx, &cfg.cache, cfg.offload);
     let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map(|a| a.port()).map_err(|e| e.to_string())?;
-    let logf = std::fs::OpenOptions::new().create(true).write(true).truncate(true).open(root().join("server.log")).map_err(|e| e.to_string())?;
-    let mut c = sys::command(exe());
-    c.current_dir(bin_dir())
-        .arg("-m")
-        .arg(model_path(m))
-        .args(["--host", "127.0.0.1", "--port", &port.to_string()])
-        .args(args(m, &cfg))
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(logf.try_clone().map_err(|e| e.to_string())?))
-        .stderr(Stdio::from(logf));
-    let child = c.spawn().map_err(|e| format!("The model server wouldn't start ({e})."))?;
-    sys::end_with_app(&child);
-    log(&format!("started {} on port {port}: {}", m.id, args(m, &cfg).join(" ")));
-    *RUN.lock().unwrap() = Some(Running { child, port, model: m.id, vram: cost.vram, ram: cost.ram });
+    let supported = load_mode_ok(&bin);
+    if cfg.load != "mmap" && !supported {
+        log(&format!("{} doesn't know --load-mode: loading memory-mapped", bin.display()));
+    }
+    let low = no_mmap(&cfg.load, all_on_gpu(m, &cfg), supported);
+    let _ = std::fs::create_dir_all(root());
+    let l = Launch { exe: bin, model: m, model_file: model_path(m), cfg: cfg.clone(), port,
+                     server_log: root().join("server.log"), setup_log: root().join("setup.log") };
+    let retry_armed = falls_back(&cfg.load, low);
+    let generation = launch(&l, low, retry_armed, cost.vram, cost.ram)?;
     WARNING.lock().unwrap().clear();
+    if retry_armed {
+        std::thread::spawn(move || watch_low_ram(generation, l, healthy, LOW_RAM_TIMEOUT));
+    }
     Ok(())
 }
 
+/// Spawn and record the server; returns its generation for watch_low_ram.
+fn launch(l: &Launch, low: bool, retry_armed: bool, vram: f64, ram: f64) -> Result<u64, String> {
+    let child = spawn(l, low, false)?;
+    let mut g = RUN.lock().unwrap();
+    *g = Some(Running { child, port: l.port, model: l.model.id, vram, ram, retry_armed, no_mmap: low });
+    Ok(GEN.fetch_add(1, Ordering::SeqCst) + 1)
+}
+
 pub fn stop() {
-    if let Some(mut r) = RUN.lock().unwrap().take() {
+    let mut g = RUN.lock().unwrap();
+    GEN.fetch_add(1, Ordering::SeqCst);
+    if let Some(mut r) = g.take() {
         sys::kill_tree(&mut r.child);
         let _ = r.child.wait();
     }
@@ -359,24 +538,32 @@ fn alive() -> Option<(u16, &'static str)> {
     }
 }
 
-fn log_tail(n: usize) -> String {
-    let t = std::fs::read_to_string(root().join("server.log")).unwrap_or_default();
+fn log_tail(file: &Path, n: usize) -> String {
+    let t = std::fs::read_to_string(file).unwrap_or_default();
     let lines: Vec<&str> = t.lines().filter(|l| l.contains(" E ") || l.to_lowercase().contains("error") || l.contains("failed")).collect();
     lines[lines.len().saturating_sub(n)..].iter().map(|l| l.trim().chars().take(200).collect::<String>()).collect::<Vec<_>>().join(" | ")
 }
 
 pub fn status() -> Value {
+    let note = NOTE.lock().unwrap().clone();
+    let name = |id: &str| local_plan::model(id).map(|m| m.name).unwrap_or("");
     let Some((port, model)) = alive() else {
-        let had = RUN.lock().unwrap().is_some();
-        return if had {
-            json!({"state": "failed", "error": format!("The model server stopped. {}", log_tail(3))})
-        } else {
-            json!({"state": "stopped"})
+        let run = RUN.lock().unwrap();
+        return match run.as_ref() {
+            // about to be started again memory-mapped (watch_low_ram)
+            Some(r) if r.retry_armed => json!({"state": "starting", "port": r.port, "model": r.model, "name": name(r.model), "note": note}),
+            Some(r) => {
+                let hint = if r.no_mmap {
+                    " It was loaded with Model loading set to Low RAM, which needs a Windows page file at least as large as the model: enlarge the page file, or choose Auto or Memory-mapped."
+                } else {
+                    ""
+                };
+                json!({"state": "failed", "error": format!("The model server stopped. {}{hint}", log_tail(&root().join("server.log"), 3)), "note": note})
+            }
+            None => json!({"state": "stopped"}),
         };
     };
-    let ready = net::get(Profile::Normal, &format!("http://127.0.0.1:{port}/health"), &[]).map(|r| net::status(&r) == 200).unwrap_or(false);
-    json!({"state": if ready { "ready" } else { "starting" }, "port": port, "model": model,
-           "name": local_plan::model(model).map(|m| m.name).unwrap_or("")})
+    json!({"state": if healthy(port) { "ready" } else { "starting" }, "port": port, "model": model, "name": name(model), "note": note})
 }
 
 /// The address and model name for llm.rs (provider kind "local"), whether or not it has finished loading.
@@ -416,7 +603,7 @@ pub fn autostart() {
     std::thread::spawn(|| {
         let st = settings::load();
         let cfg = Config::from_settings(&st);
-        let wanted = local_plan::model(&cfg.model).filter(|m| model_installed(m) && exe().is_file());
+        let wanted = local_plan::model(&cfg.model).filter(|m| model_installed(m) && server_exe().is_file());
         if let Some(m) = wanted {
             let p = plan(&cfg);
             if p["fits"] == true {
@@ -461,13 +648,147 @@ mod tests {
     fn server_arguments() {
         let bonsai = local_plan::model("bonsai25-27b").unwrap();
         let qwen = local_plan::model("qwen36-35b-a3b").unwrap();
-        let cfg = |device: &str, off: u32| Config { model: "".into(), device: device.into(), ctx: 16384, cache: "q4_0".into(), offload: off, speech: "cpu".into(), margin: 400.0 };
-        let a = args(bonsai, &cfg("gpu", 0)).join(" ");
+        let cfg = |device: &str, off: u32| Config { model: "".into(), device: device.into(), ctx: 16384, cache: "q4_0".into(), offload: off,
+                                                     speech: "cpu".into(), margin: 400.0, load: "auto".into() };
+        let a = args(bonsai, &cfg("gpu", 0), false).join(" ");
         assert!(a.contains("-ngl 999") && a.contains("-c 16384") && a.contains("-ctk q4_0") && a.contains("-np 1") && a.contains("--min-p 0"));
-        assert!(args(qwen, &cfg("split", 36)).join(" ").contains("--n-cpu-moe 36"));
-        assert!(args(bonsai, &cfg("split", 4)).join(" ").contains("-ngl 60"));
-        assert!(args(bonsai, &cfg("cpu", 0)).join(" ").contains("--device none"));
-        assert!(args(bonsai, &cfg("gpu", 0)).join(" ").contains(bonsai.api_name));
+        assert!(!a.contains("-lm"));
+        assert!(args(qwen, &cfg("split", 36), false).join(" ").contains("--n-cpu-moe 36"));
+        assert!(args(bonsai, &cfg("split", 4), false).join(" ").contains("-ngl 60"));
+        assert!(args(bonsai, &cfg("cpu", 0), false).join(" ").contains("--device none"));
+        assert!(args(bonsai, &cfg("gpu", 0), false).join(" ").contains(bonsai.api_name));
+        assert!(args(bonsai, &cfg("gpu", 0), true).join(" ").ends_with("-ngl 999 -lm none"));
+    }
+
+    #[test]
+    fn model_loading_flag() {
+        let bonsai = local_plan::model("bonsai25-27b").unwrap();
+        let qwen = local_plan::model("qwen36-35b-a3b").unwrap();
+        let cfg = |device: &str, off: u32, load: &str| Config { model: "".into(), device: device.into(), ctx: 4096, cache: "q4_0".into(), offload: off,
+                                                                 speech: "cpu".into(), margin: 400.0, load: load.into() };
+        // every setting x full / partial / no offload x a build that knows --load-mode or not
+        let setups = [(bonsai, "gpu", 0, true), (bonsai, "split", 0, true), (qwen, "split", 0, true),
+                      (bonsai, "split", 4, false), (qwen, "split", 36, false), (bonsai, "cpu", 0, false)];
+        for (m, dev, off, full) in setups {
+            for load in ["auto", "low_ram", "mmap"] {
+                for supported in [true, false] {
+                    let c = cfg(dev, off, load);
+                    assert_eq!(all_on_gpu(m, &c), full, "{} {dev} {off}", m.id);
+                    let low = no_mmap(load, all_on_gpu(m, &c), supported);
+                    let want = supported && (load == "low_ram" || (load == "auto" && full));
+                    assert_eq!(low, want, "{} {dev} {off} {load} {supported}", m.id);
+                    let a = args(m, &c, low);
+                    let has = a.windows(2).any(|w| w[0] == "-lm" && w[1] == "none");
+                    assert_eq!(has, want, "{} {dev} {off} {load} {supported}: {}", m.id, a.join(" "));
+                    assert_eq!(falls_back(load, low), want && load == "auto");
+                }
+            }
+        }
+        // a saved file from before the setting means Auto
+        assert_eq!(Config::from_settings(&json!({"local": {"chat": {"device": "gpu"}}})).load, "auto");
+    }
+
+    /// A fake llama-server (a batch file) in a fresh folder. `with_lm`: what it does when given "-lm none":
+    /// "exit" stops at once, "hang" never gets ready, "ok" works. `help` is what --help prints. Once it's "ready" it
+    /// writes a file named ready next to itself, which the tests use as /health.
+    fn fake_server(name: &str, with_lm: &str, help: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("lumilite-fake-llama-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let on_lm = match with_lm {
+            "exit" => "echo error: failed to allocate the model buffer & exit /b 1",
+            "hang" => "ping -n 120 127.0.0.1 >nul & exit /b 0",
+            _ => "echo ok> \"%~dp0ready\" & ping -n 120 127.0.0.1 >nul & exit /b 0",
+        };
+        let bat = format!("@echo off\r\nif \"%~1\"==\"--help\" (echo {help}& exit /b 0)\r\necho %* | findstr /C:\"-lm none\" >nul && ({on_lm})\r\n\
+                           echo ok> \"%~dp0ready\"\r\nping -n 120 127.0.0.1 >nul\r\n");
+        let exe = dir.join("llama-server.bat");
+        std::fs::write(&exe, bat).unwrap();
+        exe
+    }
+
+    fn fake_launch(exe: &Path) -> Launch {
+        let dir = exe.parent().unwrap();
+        let m = local_plan::model("bonsai25-27b").unwrap();
+        let cfg = Config { model: m.id.into(), device: "gpu".into(), ctx: 4096, cache: "q4_0".into(), offload: 0, speech: "cpu".into(),
+                           margin: 400.0, load: "auto".into() };
+        Launch { exe: exe.into(), model: m, model_file: dir.join("model.gguf"), cfg, port: 1,
+                 server_log: dir.join("server.log"), setup_log: dir.join("setup.log") }
+    }
+
+    #[test]
+    fn load_mode_support_from_help() {
+        let new = fake_server("help-new", "ok", "-lm, --load-mode MODE   how to load the model");
+        let old = fake_server("help-old", "ok", "--no-mmap   do not memory-map model");
+        assert!(supports_load_mode(&new));
+        assert!(!supports_load_mode(&old));
+        // cached: the answer stays even if the file can't be run any more (same path, size and date)
+        let meta = std::fs::metadata(&new).unwrap();
+        assert!(supports_load_mode(&new) && meta.len() > 0);
+        assert!(!supports_load_mode(Path::new("C:\\nowhere\\llama-server.exe")));
+    }
+
+    /// The whole fallback path with fake servers. One test, because it uses the one RUN slot.
+    #[test]
+    fn low_ram_falls_back_once() {
+        let started = |l: &Launch| std::fs::read_to_string(&l.setup_log).unwrap_or_default().lines().filter(|x| x.contains("started ")).map(String::from).collect::<Vec<_>>();
+        let ready = |l: &Launch| { let f = l.exe.parent().unwrap().join("ready"); move |_: u16| f.exists() };
+
+        // exits at once with -lm none: started again without it, once, with the note
+        for (case, timeout) in [("exit", 20), ("hang", 2)] {
+            NOTE.lock().unwrap().clear();
+            let l = fake_launch(&fake_server(case, case, "--load-mode"));
+            let generation = launch(&l, true, true, 0.0, 0.0).unwrap();
+            let h = ready(&l);
+            let t0 = Instant::now();
+            watch_low_ram(generation, fake_launch(&l.exe), h, Duration::from_secs(timeout));
+            assert!(t0.elapsed() < Duration::from_secs(timeout + 10), "{case}");
+            let s = started(&l);
+            assert_eq!(s.len(), 2, "{case}: {s:?}");
+            assert!(s[0].contains("-lm none") && !s[1].contains("-lm none"), "{case}: {s:?}");
+            let log = std::fs::read_to_string(&l.setup_log).unwrap();
+            assert!(log.contains("(-lm none) failed: ") && log.contains(if case == "exit" { "it stopped" } else { "wasn't ready after 2 s" }), "{log}");
+            assert_eq!(*NOTE.lock().unwrap(), FELL_BACK);
+            {
+                let mut g = RUN.lock().unwrap();
+                let r = g.as_mut().unwrap();
+                assert!(!r.retry_armed && !r.no_mmap);
+                assert!(r.child.try_wait().unwrap().is_none(), "{case}: the memory-mapped one runs");
+            }
+            // the server log keeps both attempts
+            if case == "exit" {
+                assert!(std::fs::read_to_string(&l.server_log).unwrap().contains("failed to allocate"));
+            }
+            stop();
+        }
+
+        // works with -lm none: nothing restarted, no note
+        NOTE.lock().unwrap().clear();
+        let l = fake_launch(&fake_server("fine", "ok", "--load-mode"));
+        let generation = launch(&l, true, true, 0.0, 0.0).unwrap();
+        watch_low_ram(generation, fake_launch(&l.exe), ready(&l), Duration::from_secs(20));
+        assert_eq!(started(&l).len(), 1);
+        assert!(NOTE.lock().unwrap().is_empty());
+        assert!(RUN.lock().unwrap().as_ref().is_some_and(|r| r.no_mmap && !r.retry_armed));
+        stop();
+
+        // the memory-mapped retry fails too: no third try
+        let exe = fake_server("both", "exit", "--load-mode");
+        std::fs::write(&exe, "@echo off\r\nexit /b 1\r\n").unwrap();
+        let l = fake_launch(&exe);
+        let generation = launch(&l, true, true, 0.0, 0.0).unwrap();
+        watch_low_ram(generation, fake_launch(&l.exe), ready(&l), Duration::from_secs(20));
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(started(&l).len(), 2);
+        assert!(RUN.lock().unwrap().as_ref().is_some_and(|r| !r.retry_armed), "status says failed, not starting");
+
+        // a stop while it loads: the watcher leaves it alone
+        let l = fake_launch(&fake_server("stopped", "hang", "--load-mode"));
+        let generation = launch(&l, true, true, 0.0, 0.0).unwrap();
+        stop();
+        watch_low_ram(generation, fake_launch(&l.exe), ready(&l), Duration::from_secs(1));
+        assert_eq!(started(&l).len(), 1);
+        assert!(RUN.lock().unwrap().is_none());
     }
 
     #[test]

@@ -18,6 +18,14 @@ it calls, the commands it runs and their output, and the reply. Each step shows 
 taken, and a side panel can show the file being edited live, with the changed lines marked. You're never left
 watching a spinner and wondering whether it's stuck.
 
+**An avatar for each persona.** Every persona can have an animated VRM avatar that speaks — like having your own
+Jarvis running locally on your PC — so you can run it in the background or on a second monitor getting regular
+updates through speech.
+
+**A mind map of what each persona knows.** The mind map shows the current state of each persona's knowledge and
+memory bank, plus the individual processes running at that moment — so you can watch exactly what the app's code is
+doing, not just read about it.
+
 ## Install
 
 1. Download `Lumilite-Setup-<version>.exe` from the

@@ -285,7 +285,7 @@ fn run_install(id: &str, build: &str, need_build: bool) -> Result<(), String> {
 //
 // Model loading (Settings -> This PC, local.chat.load). By default llama-server memory-maps the model file, and on
 // Windows the mapped pages stay in its working set even when every layer has been copied to the card: a 5.6 GB
-// model held ~5.9 GB of memory for nothing (RTX 4060, Bonsai 27B). "-lm none" (--load-mode, this build's --no-mmap)
+// model held ~5.9 GB of memory for nothing (RTX 3060 Ti, Bonsai 27B). "-lm none" (--load-mode, this build's --no-mmap)
 // reads the file instead and lets it go once it's on the card: 0.8 GB, same graphics memory, same speed. The costs:
 // it commits the model's full size, so a PC with a small or no page file can fail to start it; a cold start reads
 // the whole file; and layers kept on the processor become fixed memory the OS can't drop. Hence:

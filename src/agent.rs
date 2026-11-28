@@ -480,7 +480,7 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
     let mut client = llm::from_settings(st);
     let main_model = client.model.clone();
     let ws = s(st, &["workspace"]).to_string();
-    let mut names: Vec<&str> = if ws.is_empty() { vec!["remember", "recall", "read_upload"] } else { tools::NAMES.to_vec() };
+    let mut names: Vec<&str> = if ws.is_empty() { vec!["remember", "recall", "read_upload", "web_search"] } else { tools::NAMES.to_vec() };
     if names.contains(&"screenshot") && shots::find_browser().is_none() {
         names.retain(|n| *n != "screenshot");
     }

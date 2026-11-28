@@ -212,6 +212,10 @@ The API can touch the user's files, so it is locked to its own window:
 - **Discord**: no tools, no workspace, no private history, no secret memories in the prompt; every outgoing message
   passes `guard.check` (stored keys, credential patterns, secret memories verbatim or as a 5-word run), which redacts
   or blocks, and blocks if the check itself fails. Bot-to-bot replies are capped per channel.
+- **Web search** (`websearch.rs`, built-in engine only): the query goes to DuckDuckGo's HTML results page by form POST,
+  only after `guard::check` finds no stored key or secret memory in it (otherwise it is refused, not redacted). Results
+  are handed to the model as titles, links and snippets, labelled as information, not instructions. Approval default:
+  allow (Settings -> Approvals can make it ask or deny).
 - **Uploads**: size-capped, saved under fixed names; avatars must be glTF binary.
 - **Hermes**: Lumilite never hands an agent credentials, sudo, vault codes or connections.
 

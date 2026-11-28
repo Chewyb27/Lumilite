@@ -4,6 +4,7 @@ Behaviour per request (decided from the conversation it is sent):
   * no tool results yet and the user asked to "write" -> a thought, a sentence, and a write_file tool call
   * user asked to "push --force" -> a run_command tool call with a destructive command
   * user asked to "commit" -> git_commit
+  * user asked to "search the web" -> web_search
   * otherwise / after a tool result -> a thought and a plain reply that mentions what came back
   * a reflection prompt ("personality sheet") -> JSON with a sheet, and a journal line
 
@@ -61,6 +62,8 @@ def _plan(body: dict):
     if "nemotron style" in cur and not tool_results:
         return {"content": 'Looking. <TOOLCALL>[{"name": "list_dir", "arguments": {"path": "."}}]</TOOLCALL>'}
     # try the page: type, click, check the result
+    if "search the web" in cur and not tool_results:
+        return {"content": "Looking it up.", "tool": ("web_search", {"query": "serde_json crate docs", "count": 3})}
     if "try the page" in cur and not tool_results:
         return {"content": "", "tool": ("screenshot", {"target": "page.html", "actions": [
             {"action": "type", "selector": "#name", "text": "Ada"},

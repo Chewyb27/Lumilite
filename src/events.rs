@@ -131,6 +131,9 @@ pub fn service_for(url: &str) -> Option<(String, &'static str)> {
     if host.contains("discord") {
         return Some(("Discord".into(), "social"));
     }
+    if host.ends_with("duckduckgo.com") {
+        return Some(("DuckDuckGo".into(), "other"));
+    }
     if host.contains("huggingface") || host.contains("hf.co") {
         return Some(("Hugging Face".into(), "other"));
     }

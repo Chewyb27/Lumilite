@@ -878,9 +878,9 @@ const TOOL_INFO = {
   run_command: "run a shell command", git_status: "git status", git_diff: "git diff", git_log: "git log",
   git_commit: "commit (within the git level)", git_branch: "branches (within the git level)",
   git_merge: "merge (within the git level)", git_push: "push (within the git level)",
-  remember: "save a memory", recall: "search memories", hermes_action: "Hermes' own actions",
+  remember: "save a memory", recall: "search memories", web_search: "search the web (DuckDuckGo)", hermes_action: "Hermes' own actions",
 };
-const DEFAULTS = { read_file: "allow", list_dir: "allow", glob: "allow", search: "allow", recall: "allow", remember: "allow",
+const DEFAULTS = { read_file: "allow", list_dir: "allow", glob: "allow", search: "allow", recall: "allow", remember: "allow", web_search: "allow",
   git_status: "allow", git_diff: "allow", git_log: "allow", git_commit: "allow", git_branch: "allow", git_merge: "ask",
   git_push: "ask", write_file: "ask", edit_file: "ask", delete_file: "ask", run_command: "ask", hermes_action: "ask" };
 export function approvalsForm(el, st) {

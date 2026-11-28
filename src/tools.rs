@@ -230,6 +230,12 @@ fn run_tool(name: &str, a: &Value, ctx: &mut Ctx) -> Result<String, Fail> {
             let lines: Vec<&str> = text.lines().collect();
             Ok(numbered(&lines, a))
         }
+        "web_search" => {
+            let q = need_str(a, "query")?.trim();
+            let n = a_int(a, "count").map(|n| n.max(1) as usize).unwrap_or(crate::websearch::DEFAULT_COUNT);
+            let hits = crate::websearch::search(q, n).map_err(Fail::Failed)?;
+            Ok(crate::websearch::format(q, &hits))
+        }
         "screenshot" => {
             let target = need_str(a, "target")?;
             let opts = shots::ShotOpts {
@@ -516,6 +522,15 @@ fn gate(name: &str, a: &Value, ctx: &Ctx) -> Result<(String, String, String, boo
             let what = if a_str(a, "title").is_empty() { a_str(a, "text").chars().take(80).collect() } else { a_str(a, "title").to_string() };
             Ok((format!("remember: {what}"), String::new(), String::new(), false, String::new()))
         }
+        "web_search" => {
+            let q = need_str(a, "query")?.trim();
+            // never send a stored key or a secret memory to a search engine
+            match crate::guard::check(q) {
+                Ok(clean) if clean == q => {}
+                _ => return Err(Fail::Refused("that search contains something secret (a key or a secret memory), so it wasn't sent.".into())),
+            }
+            Ok((format!("search the web: {}", q.chars().take(120).collect::<String>()), format!("Sends this search to DuckDuckGo: {q}"), String::new(), false, String::new()))
+        }
         "recall" => Ok((format!("recall {}", a_str(a, "query").chars().take(60).collect::<String>()), String::new(), String::new(), false, String::new())),
         _ => Err(Fail::Failed(format!("There's no tool called {name}."))),
     }
@@ -546,6 +561,7 @@ pub fn call(name: &str, args: &Value, ctx: &mut Ctx) -> (bool, String) {
 pub const NAMES: &[&str] = &[
     "read_file", "read_upload", "screenshot", "list_dir", "glob", "search", "write_file", "edit_file", "delete_file", "run_command",
     "git_status", "git_diff", "git_log", "git_commit", "git_branch", "git_merge", "git_push", "remember", "recall",
+    "web_search",
 ];
 
 fn f(name: &str, desc: &str, props: Value, required: &[&str]) -> Value {
@@ -591,6 +607,12 @@ actions: steps run in order before the picture, each one of {\"action\":\"click\
         "git_push" => f(name, "Push the current branch (never forced).", json!({"remote": s, "branch": s}), &[]),
         "remember" => f(name, "Save something worth keeping: a short fact (text), or a titled note (title + text).", json!({"text": s, "title": s, "category": s}), &["text"]),
         "recall" => f(name, "Search your memories and notes.", json!({"query": s}), &["query"]),
+        "web_search" => f(
+            name,
+            "Search the web (DuckDuckGo) for current information: documentation, error messages, library versions, APIs. Returns titles, links and short snippets. Write a short, specific query, as you would type it into a search engine. Never put code, file contents, keys or anything private in the query. count: how many results (default 8, max 15).",
+            json!({"query": s, "count": i}),
+            &["query"],
+        ),
         _ => Value::Null,
     }
 }

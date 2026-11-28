@@ -41,6 +41,7 @@ mod update;
 mod uploads;
 mod vision;
 mod voice;
+mod websearch;
 
 use std::sync::atomic::Ordering;
 

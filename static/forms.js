@@ -219,7 +219,8 @@ export function voiceForm(el, st) {
       this PC and is free (Chatterbox and Qwen3-TTS, MIT / Apache-2.0). Needs a one-time download, set up below; a
       graphics card makes it faster but isn't required.</span></div>
     <div class="level${v.engine === "fish" ? " on" : ""}" data-e="fish"><b>Fish Audio (cloud, optional)</b>
-      <span>Their service, your API key. <b class="bad-text">Fish Audio's voice models are licensed for non-commercial use
+      <span>Much better, more natural sound than the voice on this PC. Their service, your API key, plus a voice made on
+      their website from a short clip. <b class="bad-text">Fish Audio's voice models are licensed for non-commercial use
       only (CC-BY-NC-SA).</b></span></div>
     <div class="cb" ${v.engine === "chatterbox" ? "" : "hidden"}>
      <div class="vs"><p class="hint">Checking this PC…</p></div>

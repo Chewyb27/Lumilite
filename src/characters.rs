@@ -36,6 +36,8 @@ pub struct Preset {
     pub palette: &'static str,
     pub pronouns: &'static str,
     pub personality: &'static str,
+    /// How the bundled voice sample (`assets/voices/<id>.wav`) was designed. Kept as its record only: it isn't put in
+    /// the character's voice designer, which starts empty.
     pub voice: &'static str,
 }
 
@@ -229,7 +231,6 @@ pub fn create_from(preset: Option<&Preset>, name: &str) -> Result<String, String
         c["tagline"] = json!(p.tagline);
         c["palette"] = json!(p.palette);
         c["personality_seed"] = json!(p.personality);
-        c["voice"]["design_prompt"] = json!(p.voice);
     }
     write(&id, &c)?;
     if let Some(p) = preset {
@@ -320,7 +321,13 @@ pub fn ensure() {
     for id in list_ids() {
         let mut c = read(&id);
         if let Some(p) = c["preset"].as_str().map(String::from) {
-            if add_preset_files(&id, &p, &mut c) {
+            let mut dirty = add_preset_files(&id, &p, &mut c);
+            // presets used to fill the voice designer with their own description; an untouched one is cleared
+            if PRESETS.iter().any(|x| x.id == p && c["voice"]["design_prompt"] == x.voice) {
+                c["voice"]["design_prompt"] = json!("");
+                dirty = true;
+            }
+            if dirty {
                 let _ = write(&id, &c);
             }
         }

@@ -450,6 +450,15 @@ const STARTS = [
   ["Quietly enthusiastic", "Gets visibly excited about clean solutions and clever tricks, but keeps it short."],
   ["Sceptic", "Questions assumptions, asks for the failing test first, distrusts magic."],
 ];
+// The coding-trait dials: key, label, left end, right end. 0..=4, absent means 2 (balanced).
+const TRAIT_DIALS = [
+  ["second_guessing", "Second-guessing", "No second guessing (faster, riskier)", "Constant second guessing (does exactly what you want)"],
+  ["asking", "Asking questions", "Rarely asks (assumes and goes)", "Asks whenever unsure"],
+  ["explaining", "Explaining changes", "Just does it", "Walks through every step"],
+  ["testing", "Testing", "Only tests when asked", "Tests everything, hunts edge cases"],
+  ["refactoring", "Refactoring", "Only touches what the task needs", "Actively tidies as it goes"],
+];
+
 export function personalityForm(el, st) {
   const s = st.settings;
   el.innerHTML = `
@@ -466,7 +475,14 @@ export function personalityForm(el, st) {
       (a reflection every <input type="number" class="every" min="3" max="100" value="${s.evolve?.every_turns || 8}" style="width:64px"> messages)</label>
     <div class="row" style="margin-top:8px"><button class="hello">Say hello in this personality</button>
       <span class="hint hello-hint">${st.keys.nim || st.settings.provider.kind !== "nim" ? "" : "(works once a brain is set up, on the last stage)"}</span></div>
-    <div class="preview-hello" hidden></div>`;
+    <div class="preview-hello" hidden></div>
+    <h3 style="margin-top:18px">Coding traits</h3>
+    <p class="lead">How ${nm()} behaves when coding with you. Each dial goes from one extreme to the other.</p>
+    ${TRAIT_DIALS.map(([k, label, lo, hi]) => `
+      <label class="field trait-dial"><span>${label}</span>
+        <input type="range" class="trait trait-${k}" min="0" max="4" step="1" value="${(s.coding_traits?.[k] ?? 2)}">
+        <span class="hint trait-ends"><span>${lo}</span><span>${hi}</span></span>
+      </label>`).join("")}`;
   qa(el, ".start").forEach((b) => b.addEventListener("click", () => { q(el, ".seed").value = b.dataset.v; }));
   q(el, ".hello").addEventListener("click", async () => {
     const box = q(el, ".preview-hello");
@@ -477,8 +493,11 @@ export function personalityForm(el, st) {
   });
   return {
     async save() {
+      const traits = {};
+      for (const [k] of TRAIT_DIALS) traits[k] = traitVal(k);
       await saveSettings({ personality_seed: q(el, ".seed").value.trim(), thoughts: q(el, ".thoughts").checked,
-        evolve: { enabled: q(el, ".evolve").checked, every_turns: Math.max(3, +q(el, ".every").value || 8) } });
+        evolve: { enabled: q(el, ".evolve").checked, every_turns: Math.max(3, +q(el, ".every").value || 8) },
+        coding_traits: traits });
     },
   };
 }

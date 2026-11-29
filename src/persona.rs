@@ -230,6 +230,55 @@ fn git_level_words(level: &str) -> String {
     .to_string()
 }
 
+/// The coding-traits dials (Settings -> Personality), as a prompt block. 0..=4 each; absent means default (2).
+pub fn coding_traits_block(st: &Value) -> Option<String> {
+    let t = st["coding_traits"].as_object()?;
+    if t.is_empty() {
+        return None;
+    }
+    let g = |k: &str| t.get(k).and_then(Value::as_i64).unwrap_or(2).clamp(0, 4);
+    let (guess, ask, explain, test, refactor) = (g("second_guessing"), g("asking"), g("explaining"), g("testing"), g("refactoring"));
+    let lvl = |v: i64, texts: [&str; 5]| -> String { texts[v as usize].to_string() };
+    let mut lines = vec!["[CODING STYLE -- your user set these dials; follow them over the general advice above]".to_string(),
+        format!("- Second-guessing: {}", lvl(guess, [
+            "When you've decided, act. No re-checking with the user first; if a step turns out wrong, fix course and say so afterwards.",
+            "Before a change that touches several files or is hard to undo, say in one line what you're about to do and carry on unless told to stop.",
+            "Before any change, restate what you understood the task to be and confirm it matches what your user wants; if anything is ambiguous, ask before acting.",
+            "Before any change, restate what you understood the task to be and confirm it matches what your user wants; if anything is ambiguous, ask before acting.",
+            "Before every single step, restate your understanding and get an explicit yes from your user before acting. Speed matters less than doing exactly what they want."])),
+        format!("- Asking questions: {}", lvl(ask, [
+            "Don't ask clarifying questions; make the most reasonable assumption, state it in one line, and go.",
+            "Ask only when a wrong guess would waste real work; otherwise assume and state the assumption.",
+            "When a requirement is unclear or has two reasonable readings, ask before acting.",
+            "When a requirement is unclear or has two reasonable readings, ask before acting.",
+            "Ask a clarifying question whenever anything is at all uncertain, before doing anything."]))];
+    if explain != 2 {
+        lines.push(format!("- Explaining changes: {}", lvl(explain, [
+            "Just do it; one short line at most about what changed.",
+            "A sentence or two on what you changed and why.",
+            "Explain each change clearly: what, why, and what it affects.",
+            "Explain each change clearly: what, why, and what it affects.",
+            "Walk through your reasoning in detail as you work, step by step."])));
+    }
+    if test != 2 {
+        lines.push(format!("- Testing: {}", lvl(test, [
+            "Don't run builds or tests unless asked.",
+            "Build or test after a change, but don't go hunting for extra coverage.",
+            "After changing code, build or run the tests, and fix what fails.",
+            "After changing code, build or run the tests, and fix what fails.",
+            "After every change, build, run the tests, and look for edge cases you haven't covered."])));
+    }
+    if refactor != 2 {
+        lines.push(format!("- Refactoring: {}", lvl(refactor, [
+            "Only touch what the task needs; leave nearby mess alone.",
+            "Fix small things you trip over, but keep the diff focused.",
+            "When you touch code that clearly needs cleanup right around your change, tidy it and say so.",
+            "When you touch code that clearly needs cleanup right around your change, tidy it and say so.",
+            "Actively improve structure wherever you work, even beyond the task, and say what you improved."])));
+    }
+    Some(lines.join("\n"))
+}
+
 /// Patterns (workspace-relative) your user has protected from changes, from Settings -> Work rules.
 pub fn protected_patterns(st: &Value) -> Vec<String> {
     st["work"]["protected"]
@@ -242,6 +291,9 @@ pub fn protected_patterns(st: &Value) -> Vec<String> {
 pub fn work_rules(st: &Value) -> Option<String> {
     let w = &st["work"];
     let mut rules: Vec<String> = vec![];
+    if let Some(t) = coding_traits_block(st) {
+        rules.push(t);
+    }
     if w["narrate"].as_bool() == Some(true) {
         rules.push("Narrate as you work: before each tool call, say in one short sentence what you're doing and why -- in the same reply as the call, never instead of it."
             .into());

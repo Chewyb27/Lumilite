@@ -23,7 +23,7 @@ use std::sync::Mutex;
 
 /// The settings that belong to a character (the rest of settings.json is shared).
 pub const CHAR_KEYS: &[&str] =
-    &["name", "pronouns", "personality_seed", "palette", "avatar", "tagline", "preset", "provider", "workspace", "recent_workspaces"];
+    &["name", "pronouns", "personality_seed", "coding_traits", "palette", "avatar", "tagline", "preset", "provider", "workspace", "recent_workspaces"];
 /// Kept in settings.json too, as the default for a character who hasn't chosen her own (the model, the workspace).
 pub const SHARED_DEFAULTS: &[&str] = &["provider", "workspace", "recent_workspaces"];
 /// ...and these parts of "voice" (the engine and autoplay are shared).

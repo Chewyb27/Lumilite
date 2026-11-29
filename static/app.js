@@ -542,6 +542,7 @@ async function send(text, files = [], { retry = false } = {}) {
           t.className = "thought";
           t.textContent = ev.text;
           bubble.appendChild(t);
+          scrollDown();
           break;
         }
         case "tool":

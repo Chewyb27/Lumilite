@@ -710,6 +710,7 @@ function setPanel(p, save = true) {
   panel = p;
   $(".mind").hidden = p !== "mind";
   $(".code-view").hidden = p !== "code";
+  $(".notes-view").hidden = p !== "notes";
   document.querySelectorAll(".work-seg button").forEach((b) => {
     b.classList.toggle("on", b.dataset.panel === p);
     if (b.dataset.panel === p) b.classList.remove("dot");
@@ -758,41 +759,27 @@ async function start() {
       if (panel !== "code") $('.work-seg [data-panel="code"]').classList.add("dot");
     },
   });
-  setPanel(st.settings.ui?.panel === "code" ? "code" : "mind", false);
+  setPanel(["code", "notes"].includes(st.settings.ui?.panel) ? st.settings.ui.panel : "mind", false);
   document.querySelectorAll(".work-seg button").forEach((b) => b.addEventListener("click", () => setPanel(b.dataset.panel)));
   await loadHistory();
   const attachments = createAttachments({ button: $(".attach-btn"), input: $(".attach-input"), tray: $(".attach-tray"),
-    dropTarget: $(".chat"), pasteTarget: $(".composer textarea") });
-  // the notepad: notes that ride along with the next message, then clear
-  const notepad = $(".notepad"), notepadText = $(".notepad-text"), notepadBtn = $(".notepad-btn");
-  notepadBtn.addEventListener("click", () => {
-    const show = notepad.hidden;
-    notepad.hidden = !show;
-    notepadBtn.setAttribute("aria-pressed", String(show));
-    if (show) notepadText.focus();
-  });
-  $(".notepad-clear").addEventListener("click", () => {
-    notepadText.value = "";
-    notepadText.focus();
-  });
-  notepadText.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") e.stopPropagation();   // Enter makes a new line here; only the composer sends
-  });
+    dropTarget: $(".chat"), pasteTarget: $(".composer-input") });
+  // Notes tab: a plain scratchpad, kept in localStorage; never cleared or sent automatically.
+  const notesText = $(".notes-text");
+  notesText.value = localStorage.getItem("notes") || "";
+  notesText.addEventListener("input", () => localStorage.setItem("notes", notesText.value));
   $(".composer").addEventListener("submit", (e) => {
     e.preventDefault();
-    const ta = $(".composer textarea");
+    const ta = $(".composer-input");
     if (busy) return;                                          // keep what is typed and attached until the turn ends
     if (attachments.busy) { toast("Still adding your file -- one moment."); return; }
     const text = ta.value;
-    const notes = notepadText.value.trim();
-    if (!text.trim() && !notes && !attachments.count) return;
+    if (!text.trim() && !attachments.count) return;
     ta.value = "";
-    notepadText.value = "";
-    if (notes) { notepad.hidden = true; notepadBtn.setAttribute("aria-pressed", "false"); }
     if (audioCtx?.state === "suspended") audioCtx.resume();
     send(notes ? `${notes}\n\n${text}`.trim() : text, attachments.take());
   });
-  $(".composer textarea").addEventListener("keydown", (e) => {
+  $(".composer-input").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $(".composer").requestSubmit(); }
   });
   $(".stop").addEventListener("click", () => post("/api/chat/stop").catch(() => {}));
@@ -806,7 +793,7 @@ async function start() {
   setInterval(checkUpdate, 4 * 3600 * 1000);
   $(".git-pill").addEventListener("click", () => openGit({
     workspace: app.state?.settings?.workspace || "",
-    ask: (text) => { const ta = $(".composer textarea"); ta.value = text; $(".composer").requestSubmit(); },
+    ask: (text) => { const ta = $(".composer-input"); ta.value = text; $(".composer").requestSubmit(); },
     onChange: () => refresh().catch(() => {}),
     openSettings: () => openSettings("git"),
   }));
@@ -834,3 +821,18 @@ async function start() {
 
 export const ui = { loadHistory, refresh, pickWorkspace };
 start().catch((e) => { document.body.insertAdjacentHTML("beforeend", `<div class="toast">${esc(e.message || e)}</div>`); });
+
+window.__appLoaded = true;
+// Any uncaught error or rejected promise shows up in the chat log, not just the console.
+{
+  const seen = new Set();
+  const report = (msg) => {
+    msg = String(msg || "Unknown error");
+    if (seen.has(msg)) return;
+    seen.add(msg);
+    setTimeout(() => seen.delete(msg), 5000);
+    try { addMsg("error", `App error: ${msg}`); scrollDown(); } catch { /* the log itself is broken */ }
+  };
+  window.addEventListener("error", (e) => report(e.message ? `${e.message}${e.filename ? ` (${e.filename.split("/").pop()}:${e.lineno})` : ""}` : e.error));
+  window.addEventListener("unhandledrejection", (e) => report(e.reason?.message || e.reason));
+}

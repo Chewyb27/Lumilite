@@ -17,6 +17,7 @@
 }
 </script>
 <script src="/vendor/dompurify/purify.min.js"></script>
+<script src="/boot_errors.js"></script>
 <script type="module" src="/app.js"></script>
 </head>
 <body>
@@ -70,17 +71,9 @@
         <div class="ctx-meter" hidden><span class="ctx-name">Context</span><span class="ctx-bar"><i></i></span><span class="ctx-label"></span>
           <button type="button" class="ctx-compact" title="Summarize the older messages for the model, to free up room">Compact</button></div>
         <div class="attach-tray" hidden></div>
-        <div class="notepad" hidden>
-          <div class="notepad-bar">
-            <span>Notes for the next message</span>
-            <button type="button" class="notepad-clear icon" title="Clear the notes">✕</button>
-          </div>
-          <textarea class="notepad-text" rows="3" placeholder="Jot something down… it goes with your next message, then clears."></textarea>
-        </div>
-        <textarea rows="2" placeholder="Say something… (Enter to send, Shift+Enter for a new line)"></textarea>
+        <textarea class="composer-input" rows="2" placeholder="Say something… (Enter to send, Shift+Enter for a new line)"></textarea>
         <div class="composer-row">
           <button type="button" class="attach-btn icon" title="Attach images or text files (you can also paste or drop them)">&#128206;</button>
-          <button type="button" class="notepad-btn icon" title="Notes to send with your next message" aria-pressed="false">&#128221;</button>
           <input type="file" class="attach-input" multiple hidden accept="image/*,text/*,.md,.json,.py,.js,.ts,.html,.css,.yaml,.yml,.toml,.csv,.log">
           <label class="speak-toggle" title="Speak replies aloud"><input type="checkbox" class="speak"> voice</label>
           <button type="button" class="icon voice-mute" title="Mute or unmute the voice" aria-pressed="false">&#128263;</button>
@@ -100,11 +93,13 @@
       <div class="seg work-seg" role="group" aria-label="What the panel shows">
         <button data-panel="mind" class="on" title="What your AI knows and is doing">Mind</button>
         <button data-panel="code" title="The file your AI is reading or changing, live">Code</button>
+        <button data-panel="notes" title="Your own scratch notes. Kept as you type; never sent to the AI.">Notes</button>
       </div>
       <span class="work-note"></span>
     </div>
     <div class="mind"></div>
     <div class="code-view" hidden></div>
+    <div class="notes-view" hidden><textarea class="notes-text" placeholder="Your own notes. Saved as you type, and never sent to the AI."></textarea></div>
   </section>
 </main>
 <div class="modal gitwin" hidden></div>

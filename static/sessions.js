@@ -105,7 +105,7 @@ async function create() {
     await post("/api/conversations");
     await refreshSessions();
     await opts.onSwitch();
-    $(".composer textarea")?.focus();
+    $(".composer-input")?.focus();
   } catch (e) { toast(e.message); }
 }
 

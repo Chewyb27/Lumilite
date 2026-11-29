@@ -3,7 +3,8 @@
 // The version block has to be complete: Windows Defender's machine-learning classifier scores an exe
 // with a missing OriginalFilename or missing version numbers much like unsigned malware (builds were
 // flagged as Trojan:Win32/Bearfoos.A!ml, a false positive). Every standard field is filled in here;
-// signing releases in CI (SignPath) is the other half of the fix.
+// code signing is the other half of the fix, but it isn't set up yet (a SignPath CI step was removed
+// when its GitHub action disappeared).
 fn main() {
     println!("cargo:rerun-if-changed=assets/icon/lumilite.ico");
     #[cfg(windows)]

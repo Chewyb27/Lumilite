@@ -257,9 +257,18 @@ export function setAgentState(kind, detail = "") {
   app.room?.setState(kind === "error" ? "idle" : kind);
 }
 
+let notesDirty = false, notesTimer = 0;
+// Show the active character's notes (called on load and whenever the state is refreshed, e.g. after switching character).
+function showNotes() {
+  const t = $(".notes-text");
+  if (!t || notesDirty) return;
+  const v = app.state?.settings?.notes || "";
+  if (t.value !== v) t.value = v;
+}
 export async function refresh() {
   const st = await get("/api/state");
   app.state = st;
+  showNotes();
   const s = st.settings, name = aiName();
   $(".ai-name").textContent = s.name || "Lumilite";
   document.title = s.name ? `${s.name} · Lumilite` : "Lumilite";
@@ -764,10 +773,19 @@ async function start() {
   await loadHistory();
   const attachments = createAttachments({ button: $(".attach-btn"), input: $(".attach-input"), tray: $(".attach-tray"),
     dropTarget: $(".chat"), pasteTarget: $(".composer-input") });
-  // Notes tab: a plain scratchpad, kept in localStorage; never cleared or sent automatically.
+  // Notes tab: a scratchpad saved with the active character; never cleared or sent automatically.
   const notesText = $(".notes-text");
-  notesText.value = localStorage.getItem("notes") || "";
-  notesText.addEventListener("input", () => localStorage.setItem("notes", notesText.value));
+  if (localStorage.getItem("notes") && !app.state.settings.notes) {   // one-time move of notes saved before they were per character
+    post("/api/settings", { notes: localStorage.getItem("notes") }).catch(() => {});
+    app.state.settings.notes = localStorage.getItem("notes");
+  }
+  localStorage.removeItem("notes");
+  showNotes();
+  notesText.addEventListener("input", () => {
+    notesDirty = true;
+    clearTimeout(notesTimer);
+    notesTimer = setTimeout(() => post("/api/settings", { notes: notesText.value }).then(() => { notesDirty = false; }).catch(() => {}), 600);
+  });
   $(".composer").addEventListener("submit", (e) => {
     e.preventDefault();
     const ta = $(".composer-input");

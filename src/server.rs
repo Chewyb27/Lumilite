@@ -10,7 +10,7 @@
 
 use crate::settings::s;
 use crate::{
-    agent, animations, approvals, characters, conversations, discord, events, git_ui, gitdrv, hermes, keystore, llm, local_models, local_plan, local_server, mind_store, mindviz, paths, persona, settings, shots, storage, sys,
+    agent, animations, approvals, characters, conversations, discord, events, git_ui, gitdrv, hermes, keystore, llm, local_models, local_plan, local_server, mind_store, mindviz, paths, persona, settings, shots, storage, sys, tools,
     tts, update, uploads, voice,
 };
 use base64::Engine;
@@ -466,6 +466,24 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
                 return Err(bad("that message is too long"));
             }
             Out::Chat(text, ids)
+        }
+        // ------------------------------------------------ file editing from the code panel
+        // Saves what the user typed in the code view. Goes through the same tool pipeline as the companion's own
+        // write_file: workspace lock, protected files, approvals (an "ask" blocks here until it's answered).
+        (Post, ["file", "save"]) => {
+            let b = read_json(req)?;
+            let (rel, content) = (b["path"].as_str().unwrap_or(""), b["content"].as_str().unwrap_or(""));
+            if rel.is_empty() {
+                return Err(bad("no file"));
+            }
+            let ws = s(&settings::load(), &["workspace"]).to_string();
+            if ws.is_empty() {
+                return Err(bad("no workspace is open"));
+            }
+            let st = settings::load();
+            let mut ctx = tools::Ctx { workspace: ws, settings: st, images: vec![] };
+            let (saved, msg) = tools::call("write_file", &json!({"path": rel, "content": content}), &mut ctx);
+            if saved { ok(json!({"ok": true, "message": msg})) } else { bad(msg) }
         }
         (Post, ["chat", "stop"]) => {
             agent::cancel();

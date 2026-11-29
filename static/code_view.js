@@ -6,7 +6,7 @@
 //         {phase: "live", path, tool, content | old_text, new_text}   what the model has written so far
 //         {phase: "done" | "read", path, content, start_line}         the file now (after the change, or as read)
 
-import { esc } from "./api.js";
+import { esc, api, ApiError } from "./api.js";
 
 const MAX_TABS = 8;
 const lines = (t) => String(t ?? "").replace(/\r\n/g, "\n").split("\n");
@@ -24,12 +24,128 @@ function changedRange(before, after) {
 export function createCodeView(el, { onActivity } = {}) {
   el.innerHTML = `
     <div class="cv-tabs" role="tablist"></div>
-    <div class="cv-head"><span class="cv-path">Nothing yet</span><span class="cv-state"></span></div>
+    <div class="cv-head"><span class="cv-path">Nothing yet</span><span class="cv-state"></span>
+        <span class="cv-actions">
+          <button class="cv-btn cv-edit" title="Edit this file" hidden>Edit</button>
+          <button class="cv-btn cv-save" title="Save (Ctrl+S)" hidden>Save</button>
+          <button class="cv-btn cv-undo" title="Undo (Ctrl+Z)" hidden>Undo</button>
+          <button class="cv-btn cv-redo" title="Redo (Ctrl+Y)" hidden>Redo</button>
+          <button class="cv-btn cv-cancel" title="Discard edits" hidden>&#10005;</button>
+        </span></div>
     <div class="cv-body"><div class="cv-empty">When your AI reads or changes a file, it shows here as it happens.</div></div>`;
   const tabsEl = el.querySelector(".cv-tabs"), pathEl = el.querySelector(".cv-path"), stateEl = el.querySelector(".cv-state");
   const body = el.querySelector(".cv-body");
   const files = new Map();      // path -> {path, base, text, mark: {from, to, removed}, state, live}
   let current = null, pending = 0;
+  // editing state: which path is open in the textarea, its undo/redo stacks, and the textarea itself
+  let editing = null, undoStack = [], redoStack = [], editor = null;
+  const btn = (c) => el.querySelector(".cv-" + c);
+  const editBtn = btn('edit'), saveBtn = btn('save'), undoBtn = btn('undo'), redoBtn = btn('redo'), cancelBtn = btn('cancel');
+
+  function setButtons() {
+    const f = files.get(current);
+    const canEdit = f && !f.live && !editing;
+    editBtn.hidden = !canEdit;
+    saveBtn.hidden = !editing;
+    undoBtn.hidden = !editing;
+    redoBtn.hidden = !editing;
+    cancelBtn.hidden = !editing;
+    saveBtn.disabled = !editing || editor?.value === files.get(editing)?.base;
+    undoBtn.disabled = !undoStack.length;
+    redoBtn.disabled = !redoStack.length;
+  }
+
+  // --- editor wiring ---
+  function enterEdit() {
+    const f = files.get(current);
+    if (!f || f.live || editing) return;
+    editing = current;
+    undoStack = [];
+    redoStack = [];
+    body.innerHTML = `<textarea class="cv-editor" spellcheck="false"></textarea>`;
+    editor = body.querySelector(".cv-editor");
+    editor.value = f.text;
+    editor.focus();
+    setButtons();
+    editor.addEventListener("input", () => {
+      setButtons();
+      f.text = editor.value;
+    });
+    editor.addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === "s") { e.preventDefault(); saveEdit(); }
+      if ((e.ctrlKey || e.metaKey) && e.key === "z" && !e.shiftKey) { e.preventDefault(); undo(); }
+      if ((e.ctrlKey || e.metaKey) && (e.key === "y" || (e.key === "z" && e.shiftKey))) { e.preventDefault(); redo(); }
+      if (e.key === "Escape") leaveEdit();
+    });
+  }
+
+  function leaveEdit() {
+    if (!editing) return;
+    const f = files.get(editing);
+    if (f) f.text = f.base;
+    editing = null;
+    editor = null;
+    undoStack = [];
+    redoStack = [];
+    draw(true);
+  }
+
+  function pushUndo() {
+    const f = files.get(editing);
+    if (!f) return;
+    undoStack.push(f.text);
+    if (undoStack.length > 100) undoStack.shift();
+    redoStack = [];
+  }
+
+  function undo() {
+    if (!undoStack.length) return;
+    const f = files.get(editing);
+    if (!f) return;
+    redoStack.push(f.text);
+    f.text = undoStack.pop();
+    editor.value = f.text;
+    setButtons();
+  }
+
+  function redo() {
+    if (!redoStack.length) return;
+    const f = files.get(editing);
+    if (!f) return;
+    undoStack.push(f.text);
+    f.text = redoStack.pop();
+    editor.value = f.text;
+    setButtons();
+  }
+
+  async function saveEdit() {
+    if (!editing) return;
+    const f = files.get(editing);
+    if (!f) return;
+    const content = editor.value;
+    if (content === f.base) { leaveEdit(); return; }
+    try {
+      const res = await post("/api/file/save", { path: editing, content });
+      if (res.ok) {
+        f.base = content;
+        f.text = content;
+        f.mark = null;
+        f.state = "saved";
+        leaveEdit();
+        toast("Saved");
+      } else {
+        toast(res.message || "Save failed");
+      }
+    } catch (e) {
+      toast(e.message || "Save failed");
+    }
+  }
+
+  editBtn.addEventListener("click", enterEdit);
+  saveBtn.addEventListener("click", saveEdit);
+  undoBtn.addEventListener("click", undo);
+  redoBtn.addEventListener("click", redo);
+  cancelBtn.addEventListener("click", leaveEdit);
 
   function tabs() {
     tabsEl.innerHTML = "";
@@ -83,6 +199,7 @@ export function createCodeView(el, { onActivity } = {}) {
   return {
     event(ev) {
       if (!ev.path) return;
+      if (editing && ev.path === editing && ev.phase !== "read") leaveEdit();
       const f = file(ev.path);
       const switching = current !== ev.path;
       current = ev.path;
@@ -128,6 +245,6 @@ export function createCodeView(el, { onActivity } = {}) {
       onActivity?.(f);
       if (switching || ev.phase !== "live") draw(true); else schedule();
     },
-    clear() { files.clear(); current = null; body.innerHTML = '<div class="cv-empty">When your AI reads or changes a file, it shows here as it happens.</div>'; tabs(); pathEl.textContent = "Nothing yet"; stateEl.textContent = ""; },
+    clear() { editing = null; editor = null; undoStack = []; redoStack = []; files.clear(); current = null; body.innerHTML = '<div class="cv-empty">When your AI reads or changes a file, it shows here as it happens.</div>'; tabs(); pathEl.textContent = "Nothing yet"; stateEl.textContent = ""; },
   };
 }

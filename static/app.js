@@ -736,16 +736,34 @@ async function start() {
   await loadHistory();
   const attachments = createAttachments({ button: $(".attach-btn"), input: $(".attach-input"), tray: $(".attach-tray"),
     dropTarget: $(".chat"), pasteTarget: $(".composer textarea") });
+  // the notepad: notes that ride along with the next message, then clear
+  const notepad = $(".notepad"), notepadText = $(".notepad-text"), notepadBtn = $(".notepad-btn");
+  notepadBtn.addEventListener("click", () => {
+    const show = notepad.hidden;
+    notepad.hidden = !show;
+    notepadBtn.setAttribute("aria-pressed", String(show));
+    if (show) notepadText.focus();
+  });
+  $(".notepad-clear").addEventListener("click", () => {
+    notepadText.value = "";
+    notepadText.focus();
+  });
+  notepadText.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") e.stopPropagation();   // Enter makes a new line here; only the composer sends
+  });
   $(".composer").addEventListener("submit", (e) => {
     e.preventDefault();
     const ta = $(".composer textarea");
     if (busy) return;                                          // keep what is typed and attached until the turn ends
     if (attachments.busy) { toast("Still adding your file -- one moment."); return; }
     const text = ta.value;
-    if (!text.trim() && !attachments.count) return;
+    const notes = notepadText.value.trim();
+    if (!text.trim() && !notes && !attachments.count) return;
     ta.value = "";
+    notepadText.value = "";
+    if (notes) { notepad.hidden = true; notepadBtn.setAttribute("aria-pressed", "false"); }
     if (audioCtx?.state === "suspended") audioCtx.resume();
-    send(text, attachments.take());
+    send(notes ? `${notes}\n\n${text}`.trim() : text, attachments.take());
   });
   $(".composer textarea").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $(".composer").requestSubmit(); }

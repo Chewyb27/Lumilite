@@ -777,7 +777,7 @@ async function start() {
     if (!text.trim() && !attachments.count) return;
     ta.value = "";
     if (audioCtx?.state === "suspended") audioCtx.resume();
-    send(notes ? `${notes}\n\n${text}`.trim() : text, attachments.take());
+    send(text, attachments.take());
   });
   $(".composer-input").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $(".composer").requestSubmit(); }

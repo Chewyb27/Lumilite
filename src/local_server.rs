@@ -598,7 +598,12 @@ pub fn autostart() {
     std::thread::spawn(|| {
         let st = settings::load();
         let cfg = Config::from_settings(&st);
-        let wanted = local_plan::model(&cfg.model).filter(|m| model_installed(m) && server_exe().is_file());
+        // A cloud brain loads nothing here, even if a model is still named in the setup.
+        let wanted = if cfg.local_chat {
+            local_plan::model(&cfg.model).filter(|m| model_installed(m) && server_exe().is_file())
+        } else {
+            None
+        };
         if let Some(m) = wanted {
             let p = plan(&cfg);
             if p["fits"] == true {
@@ -644,7 +649,7 @@ mod tests {
         let bonsai = local_plan::model("bonsai25-27b").unwrap();
         let qwen = local_plan::model("qwen36-35b-a3b").unwrap();
         let cfg = |device: &str, off: u32| Config { model: "".into(), device: device.into(), ctx: 16384, cache: "q4_0".into(), offload: off,
-                                                     speech: "cpu".into(), margin: 400.0, load: "auto".into() };
+                                                     speech: "cpu".into(), margin: 400.0, load: "auto".into(), local_chat: true };
         let a = args(bonsai, &cfg("gpu", 0), false).join(" ");
         assert!(a.contains("-ngl 999") && a.contains("-c 16384") && a.contains("-ctk q4_0") && a.contains("-np 1") && a.contains("--min-p 0"));
         assert!(!a.contains("-lm"));
@@ -660,7 +665,7 @@ mod tests {
         let bonsai = local_plan::model("bonsai25-27b").unwrap();
         let qwen = local_plan::model("qwen36-35b-a3b").unwrap();
         let cfg = |device: &str, off: u32, load: &str| Config { model: "".into(), device: device.into(), ctx: 4096, cache: "q4_0".into(), offload: off,
-                                                                 speech: "cpu".into(), margin: 400.0, load: load.into() };
+                                                                 speech: "cpu".into(), margin: 400.0, load: load.into(), local_chat: true };
         // every setting x full / partial / no offload x a build that knows --load-mode or not
         let setups = [(bonsai, "gpu", 0, true), (bonsai, "split", 0, true), (qwen, "split", 0, true),
                       (bonsai, "split", 4, false), (qwen, "split", 36, false), (bonsai, "cpu", 0, false)];
@@ -706,7 +711,7 @@ mod tests {
         let dir = exe.parent().unwrap();
         let m = local_plan::model("bonsai25-27b").unwrap();
         let cfg = Config { model: m.id.into(), device: "gpu".into(), ctx: 4096, cache: "q4_0".into(), offload: 0, speech: "cpu".into(),
-                           margin: 400.0, load: "auto".into() };
+                           margin: 400.0, load: "auto".into(), local_chat: true };
         Launch { exe: exe.into(), model: m, model_file: dir.join("model.gguf"), cfg, port: 1,
                  server_log: dir.join("server.log"), setup_log: dir.join("setup.log") }
     }

@@ -231,6 +231,8 @@ pub struct Config {
     pub margin: f64,
     /// How llama-server loads the model file: auto | low_ram | mmap (local_server::no_mmap decides).
     pub load: String,
+    /// Whether the brain actually runs here (provider.kind == "local"); a cloud brain leaves the card to speech.
+    pub local_chat: bool,
 }
 
 impl Config {
@@ -246,6 +248,7 @@ impl Config {
             speech: l["speech"]["device"].as_str().unwrap_or("auto").into(),
             margin: l["margin_mb"].as_f64().unwrap_or(DEFAULT_MARGIN_MIB),
             load: c["load"].as_str().unwrap_or("auto").into(),
+            local_chat: st["provider"]["kind"].as_str() == Some("local"),
         }
     }
 }
@@ -328,7 +331,9 @@ pub fn plan(cfg: &Config, hw: &Hw, own_vram: f64, own_ram: f64) -> Value {
 
     let chat = model(&cfg.model);
     let device = if has_gpu { cfg.device.as_str() } else { "cpu" };
-    let cost = chat.map(|m| chat_cost(m, device, cfg.ctx, &cfg.cache, cfg.offload));
+    // The named model only costs memory when the brain really runs it here; with the brain in the
+    // cloud the card is free, so "auto" speech can have it.
+    let cost = if cfg.local_chat { chat.map(|m| chat_cost(m, device, cfg.ctx, &cfg.cache, cfg.offload)) } else { None };
     let (cv, cr) = cost.as_ref().map(|c| (c.vram, c.ram)).unwrap_or((0.0, 0.0));
 
     // speech: "auto" takes the card when what's left there fits it, else the processor
@@ -435,7 +440,7 @@ mod tests {
              threads: 32, gpu_gbs: 448.0, ram_gbs: ram_gbs(3000, 4) }
     }
     fn cfg(model: &str, device: &str, ctx: u32, cache: &str, offload: u32, speech: &str) -> Config {
-        Config { model: model.into(), device: device.into(), ctx, cache: cache.into(), offload, speech: speech.into(), margin: DEFAULT_MARGIN_MIB, load: "auto".into() }
+        Config { model: model.into(), device: device.into(), ctx, cache: cache.into(), offload, speech: speech.into(), margin: DEFAULT_MARGIN_MIB, load: "auto".into(), local_chat: true }
     }
     fn near(got: f64, want: f64) {
         assert!((got - want).abs() <= want * 0.10, "estimate {got:.0} is more than 10% from measured {want:.0}");
@@ -508,6 +513,16 @@ mod tests {
         // the MoE model still fits with its experts in memory
         let qwen = p["options"].as_array().unwrap().iter().find(|o| o["id"] == "qwen36-35b-a3b").unwrap();
         assert!(qwen["modes"].as_array().unwrap().iter().any(|m| m["device"] == "split" && m["fits"] == true));
+    }
+
+    #[test]
+    fn cloud_brain_leaves_the_card_to_speech() {
+        let mut c = cfg("bonsai25-27b", "gpu", 16384, "q4_0", 0, "auto");
+        c.local_chat = false;
+        let p = plan(&c, &pc(), 0.0, 0.0);
+        assert_eq!(p["speech"]["device"], "gpu");
+        assert_eq!(p["fits"], true);
+        assert_eq!(p["vram"]["parts"][1]["mib"].as_f64().unwrap(), 0.0);
     }
 
     #[test]

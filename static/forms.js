@@ -494,7 +494,7 @@ export function personalityForm(el, st) {
   return {
     async save() {
       const traits = {};
-      for (const [k] of TRAIT_DIALS) traits[k] = traitVal(k);
+      for (const [k] of TRAIT_DIALS) traits[k] = +q(el, `.trait-${k}`).value;
       await saveSettings({ personality_seed: q(el, ".seed").value.trim(), thoughts: q(el, ".thoughts").checked,
         evolve: { enabled: q(el, ".evolve").checked, every_turns: Math.max(3, +q(el, ".every").value || 8) },
         coding_traits: traits });

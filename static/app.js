@@ -101,7 +101,6 @@ export async function speak(text) {
       await playAudio(audio, said);
       pump();
     }
-  }
   } catch (e) {
     speakQueue.length = 0;
     speakQueue.spoken.length = 0;

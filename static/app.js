@@ -74,24 +74,34 @@ export async function speak(text) {
   speakQueue.push(...speechChunks(clean));
   if (speakBusy) return;
   speakBusy = true;
-  let pending = null;
+  // Keep a couple of clips fetching ahead of playback, so the voice never sits silent waiting for the
+  // next clip to be generated -- including clips that arrive from a later message mid-stream.
+  let inflight = [];
+  const pump = () => {
+    while (inflight.length < 2 && speakQueue.length) inflight.push(fetchSpeech(nextChunk()));
+  };
   try {
-    while (pending || speakQueue.length) {
-      const r = await (pending || fetchSpeech(nextChunk()));
-      pending = null;
+    pump();
+    while (inflight.length) {
+      const r = await inflight.shift();
+      pump();
       if (!r.ok) {
         let e = "";
         try { e = (await r.json()).error; } catch { /* */ }
         speakQueue.length = 0;
         speakQueue.spoken.length = 0;
-        toast(e || "The voice isn't available right now. Open Settings → Voice to see why.", 12000);
+        inflight.forEach((f) => f.catch(() => {}));
+        inflight.length = 0;
+        toast(e || "The voice isn't available right now. Open Settings \u2192 Voice to see why.", 12000);
         break;
       }
       const audio = await r.arrayBuffer();
       const said = speakQueue.spoken.shift() || "";
-      if (speakQueue.length) pending = fetchSpeech(nextChunk());
+      pump();
       await playAudio(audio, said);
+      pump();
     }
+  }
   } catch (e) {
     speakQueue.length = 0;
     speakQueue.spoken.length = 0;
@@ -564,6 +574,8 @@ async function send(text, files = [], { retry = false } = {}) {
           if (ev.phase === "start") {
             thinking.end();
             if (raf) { cancelAnimationFrame(raf); drawReply(); }
+            // end of this bubble: its tail is a complete speech line, don't carry it into the next bubble
+            voice?.finish();
             bubble = null; said = "";
             tasks.toolStart(ev);
             setAgentState("working", `Working · ${toolLabel(ev.name, ev.summary).label}`);

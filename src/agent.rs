@@ -133,7 +133,7 @@ pub fn context_window(st: &Value) -> u64 {
         return n;
     }
     // a local server's own context setting only applies to that server; cloud models get DEFAULT_WINDOW
-    if settings::LOCAL_PROVIDERS.contains(&s(st, &["provider", "kind"]).as_str()) {
+    if settings::LOCAL_PROVIDERS.contains(&s(st, &["provider", "kind"])) {
         if let Some(c) = st["local"]["chat"]["ctx"].as_u64().filter(|c| *c >= 2048) {
             return c;
         }

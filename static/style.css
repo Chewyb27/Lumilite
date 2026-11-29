@@ -455,3 +455,8 @@ body.sessions-closed .sessions { margin-left: -236px; opacity: 0; pointer-events
 .ctx-meter[data-level="full"] .ctx-label { color: var(--danger); }
 .ctx-label { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ctx-compact { font-size: 11.5px; padding: 1px 8px; }
+
+/* voice volume + mute, next to the voice toggle */
+.voice-volume { width: 72px; accent-color: var(--accent, #7c6cff); cursor: pointer; }
+.voice-mute { font-size: 15px; line-height: 1; padding: 2px 4px; }
+.voice-mute[aria-pressed="true"] { opacity: 0.55; }

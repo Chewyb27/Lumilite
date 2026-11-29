@@ -23,15 +23,30 @@ export const app = { state: null, room: null, map: null, palette: null };
 export const aiName = () => app.state?.settings?.name || "your AI";
 
 // ---------------------------------------------------------------- audio (the voice -> visualizer + mind map)
-let audioCtx = null, analyser = null, speakingNow = 0;
+let audioCtx = null, analyser = null, gainNode = null, speakingNow = 0;
+// Voice volume (0..1) and mute, remembered between sessions.
+let voiceVolume = parseFloat(localStorage.getItem("voiceVolume") ?? "1");
+if (!Number.isFinite(voiceVolume)) voiceVolume = 1;
+let voiceMuted = localStorage.getItem("voiceMuted") === "1";
+export const getVoiceVolume = () => (voiceMuted ? 0 : voiceVolume);
 function ensureAudio() {
   if (!audioCtx) {
     audioCtx = new AudioContext();
+    gainNode = audioCtx.createGain();
+    gainNode.gain.value = getVoiceVolume();
     analyser = audioCtx.createAnalyser();
     analyser.fftSize = 256;
-    analyser.connect(audioCtx.destination);
+    analyser.connect(gainNode);
+    gainNode.connect(audioCtx.destination);
   }
   return audioCtx;
+}
+export function setVoiceVolume(v, muted = voiceMuted) {
+  voiceVolume = Math.min(1, Math.max(0, v));
+  voiceMuted = !!muted;
+  localStorage.setItem("voiceVolume", String(voiceVolume));
+  localStorage.setItem("voiceMuted", voiceMuted ? "1" : "0");
+  if (gainNode) gainNode.gain.value = getVoiceVolume();
 }
 const speakQueue = [];
 speakQueue.spoken = [];      // the text of each clip, in order, so the avatar can time gestures to it
@@ -787,6 +802,13 @@ async function start() {
   $(".brain-pill").addEventListener("click", () => openSettings("brain"));
   document.querySelectorAll(".view-seg button").forEach((b) => b.addEventListener("click", () => setView(b.dataset.view)));
   $(".speak").addEventListener("change", (e) => { ensureAudio(); post("/api/settings", { voice: { autoplay: e.target.checked } }).catch(() => {}); });
+  // Voice volume + mute: live on the gain node, remembered in localStorage.
+  const vol = $(".voice-volume"), mute = $(".voice-mute");
+  vol.value = String(voiceVolume);
+  const paintMute = () => { mute.textContent = voiceMuted ? "\u{1F507}" : "\u{1F50A}"; mute.setAttribute("aria-pressed", String(voiceMuted)); mute.title = voiceMuted ? "Unmute the voice" : "Mute the voice"; };
+  paintMute();
+  vol.addEventListener("input", () => { setVoiceVolume(parseFloat(vol.value)); if (voiceMuted && parseFloat(vol.value) > 0) setVoiceVolume(voiceVolume, false); paintMute(); });
+  mute.addEventListener("click", () => { setVoiceVolume(voiceVolume, !voiceMuted); paintMute(); });
   document.addEventListener("keydown", (e) => {
     if (e.key.toLowerCase() === "f" && !/input|textarea|select/i.test(document.activeElement.tagName)) setFocus(view !== "map");
   });

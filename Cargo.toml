@@ -8,6 +8,7 @@ license = "MIT"
 [dependencies]
 base64 = "0.23.1"
 chrono = "0.4.45"
+flate2 = "1"
 percent-encoding = "2.3.2"
 rand = "0.10.4"
 regex = "1.13.2"

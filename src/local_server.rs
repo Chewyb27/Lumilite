@@ -9,7 +9,7 @@
 use crate::local_plan::{self, Config, Hw};
 use crate::model_fetch::{self, FileInfo};
 use crate::net::{self, Profile};
-use crate::{paths, settings, sys, voice};
+use crate::{paths, settings, sys, voice, zip};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -257,12 +257,7 @@ fn run_install(id: &str, build: &str, need_build: bool) -> Result<(), String> {
         let _ = std::fs::remove_dir_all(bin_dir());
         std::fs::create_dir_all(bin_dir()).map_err(|e| e.to_string())?;
         for a in assets(build) {
-            let mut c = sys::command("tar");
-            c.arg("-xf").arg(dl.join(a.name)).arg("-C").arg(bin_dir());
-            let o = sys::run_capture(c, Duration::from_secs(300)).map_err(|e| format!("couldn't unpack {} ({e})", a.name))?;
-            if o.code != Some(0) {
-                return Err(format!("couldn't unpack {}: {}", a.name, o.stderr.trim().chars().take(200).collect::<String>()));
-            }
+            zip::unzip_into(&dl.join(a.name), &bin_dir()).map_err(|e| format!("couldn't unpack {}: {e}", a.name))?;
         }
         if !exe().is_file() {
             return Err("the server build unpacked without llama-server.exe".into());

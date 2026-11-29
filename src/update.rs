@@ -197,7 +197,18 @@ fn download_and_run(info: &Value) -> Result<(), String> {
     if got != want {
         return Err("The downloaded installer doesn't match the SHA-256 in the release notes; not running it.".into());
     }
-    let path = std::env::temp_dir().join(format!("Lumilite-Setup-build-{}.exe", info["latest"]["build"]));
+    let name = format!("Lumilite-Setup-build-{}.exe", info["latest"]["build"]);
+    // under the data folder, not %TEMP%: a freshly written exe in temp is exactly what behavioral
+    // antivirus flags as a dropped payload (Behavior:Win32/DefenseEvasion.A!ml fired on this before)
+    let dir = crate::paths::data_dir().join("updates");
+    let _ = std::fs::create_dir_all(&dir);
+    for old in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        let f = old.file_name().to_string_lossy().into_owned();
+        if f.starts_with("Lumilite-Setup-") && f != name {
+            let _ = std::fs::remove_file(old.path());
+        }
+    }
+    let path = dir.join(&name);
     std::fs::write(&path, &data).map_err(|e| format!("Couldn't save the installer: {e}"))?;
     set_progress(json!({"state": "installing", "done": data.len(), "total": total}));
     sys::log(&format!("update: running {}", path.display()));

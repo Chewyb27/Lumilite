@@ -383,7 +383,9 @@ fn run_tool(name: &str, a: &Value, ctx: &mut Ctx) -> Result<String, Fail> {
             let timeout = a_int(a, "timeout").unwrap_or(120).clamp(5, 600) as u64;
             let mut c = if cfg!(windows) {
                 let mut c = sys::command("powershell.exe");
-                c.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command]);
+                // no -ExecutionPolicy Bypass: antivirus heuristics read that flag as malware tooling, and
+                // inline -Command doesn't need it (policy only gates .ps1 files, which should stay gated)
+                c.args(["-NoProfile", "-NonInteractive", "-Command", command]);
                 c
             } else {
                 let mut c = sys::command("/bin/bash");

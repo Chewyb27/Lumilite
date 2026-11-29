@@ -38,7 +38,15 @@ jobs:
           if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup --no-progress -y }
       - name: Test and build
         shell: pwsh
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build_windows.ps1
+        run: ./scripts/build_windows.ps1
+      - name: Sign with SignPath
+        uses: signpath-action/signpath-action@v1
+        if: env.SIGNPATH_TOKEN != ''
+        with:
+          signpath-api-token: ${{ secrets.SIGNPATH_TOKEN }}
+          project-name: "Lumilite"
+          artifact-path: "dist/Lumilite-Setup-${{ env.LUMINITE_BUILD }}.exe"
+          certificate-alias: "Lumilite-EV"
       - name: Release
         shell: pwsh
         env:

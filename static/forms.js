@@ -528,6 +528,23 @@ function ctxWindowOptions(cur) {
   return sizes.sort((a, b) => a - b).map((n) => `<option value="${n}" ${n === cur ? "selected" : ""}>${label(n)}</option>`).join("");
 }
 
+// A model on this PC thinks or doesn't: llama.cpp has no effort levels. The cloud has levels ("on" = medium).
+function thinkOptions(local, cur) {
+  cur = cur || "";
+  const opts = local
+    ? [["", "Automatic (off)"], ["off", "Off (fastest)"], ["on", "On (slower, more careful)"]]
+    : [["", "Automatic (medium)"], ["off", "Off (fastest)"], ["low", "Low"], ["medium", "Medium"], ["high", "High (slowest)"]];
+  // a level saved for the cloud reads as On here, and On reads as Medium there
+  if (local && ["low", "medium", "high"].includes(cur)) cur = "on";
+  if (!local && cur === "on") cur = "medium";
+  return opts.map(([v, t]) => `<option value="${v}" ${cur === v ? "selected" : ""}>${t}</option>`).join("");
+}
+function thinkHint(local) {
+  return local
+    ? "On: the model reasons before every reply and every tool step, shown in the chat as it happens. Better on hard coding work, many times slower to the first word. The think switch under the chat does the same."
+    : "Models that reason (GLM, DeepSeek, Qwen3...) show their thinking in the chat as it happens. Short messages always get low. Higher means slower first words.";
+}
+
 export function keysForm(el, st) {
   const s = st.settings, p = s.provider;
   let kind = p.kind, scan = null, pullTimer = null;
@@ -547,11 +564,8 @@ export function keysForm(el, st) {
       <label class="field"><span>Address</span><input type="url" class="url" value="${esc(p.base_url)}"></label>
       <label class="field"><span>Model</span><input type="text" class="model" list="models" value="${esc(p.model)}"><datalist id="models"></datalist></label>
     </div>
-    <label class="field"><span>Thinking before answering</span><select class="reasoning">
-      ${[["", "Automatic (medium in the cloud, off on this PC)"], ["off", "Off (fastest)"], ["low", "Low"], ["medium", "Medium"], ["high", "High (slowest)"]]
-        .map(([v, t]) => `<option value="${v}" ${(p.reasoning || "") === v ? "selected" : ""}>${t}</option>`).join("")}</select>
-      <span class="hint">Models that reason (GLM, DeepSeek, Qwen3...) show their thinking in the chat as it happens. Short
-        messages always get low. Higher means slower first words.</span></label>
+    <label class="field"><span>Thinking before answering</span><select class="reasoning">${thinkOptions(KINDS[kind]?.[2] === "local", p.reasoning)}</select>
+      <span class="hint think-hint">${thinkHint(KINDS[kind]?.[2] === "local")}</span></label>
     <label class="field"><span>Context window (how much the model can read at once)</span><select class="ctx-window">
       ${ctxWindowOptions(p.context_window || 0)}</select>
       <span class="hint">Automatic uses the model on this PC's own context setting, and 32K for anything else. Set it to your
@@ -743,6 +757,9 @@ export function keysForm(el, st) {
       q(el, ".url").value = DEFAULT_URLS[kind];
       q(el, ".model").value = DEFAULT_MODELS[kind];
       q(el, ".test-msg").textContent = "";
+      const local = KINDS[kind][2] === "local";
+      q(el, ".reasoning").innerHTML = thinkOptions(local, q(el, ".reasoning").value);
+      q(el, ".think-hint").textContent = thinkHint(local);
       showKeys();
     };
     l.addEventListener("click", choose);

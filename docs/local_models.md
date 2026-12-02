@@ -133,9 +133,12 @@ the server does not need one.
 - Looks for the three servers at their usual addresses on this PC only.
 - Starts Ollama if it is installed and not running, with a 16k context. Ollama keeps running after Lumilite closes.
 - Downloads Ollama models by name, with progress. A paused or failed download carries on from where it stopped.
-- Switches off the model's own hidden "reasoning" for Ollama and llama.cpp. Your AI's short private thought is asked for
-  in the prompt instead, and replies are many times faster. On the PC this was written on, one short reply went from
-  82 seconds to 3.
+- Starts with the model's own reasoning switched off, because replies are many times faster: on the PC this was written
+  on, one short reply went from 82 seconds to 3. Models that don't reason on their own are asked for a short private
+  thought in the prompt instead; models that do (Qwen3, GLM, DeepSeek and the like, which includes every model in the
+  This PC list) get no thinking at all while it is off. Tick **think** under the chat (or Settings → Brain → Thinking
+  before answering → On) to switch it on for harder coding work. On this PC it is on or off: llama.cpp has no levels.
+  The model's reasoning shows in the chat as it streams, and it comes out of the same 8,192-token budget as the reply.
 - Sends no key to a local server, ever.
 
 ## Seeing images

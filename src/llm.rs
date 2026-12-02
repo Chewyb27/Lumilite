@@ -137,6 +137,33 @@ mod tests {
     }
 
     #[test]
+    fn thinking_switch_on_this_pc() {
+        let short = vec![serde_json::json!({"role": "user", "content": "fix it"})];
+        let mut c = super::Client::new("local", "http://127.0.0.1:8090/v1", "qwen3.6", "");
+        // default on this PC: off
+        assert_eq!(c.body(&short, None, false, 100, 0.7)["chat_template_kwargs"]["enable_thinking"], false);
+        // switched on: on outright, short messages too, and no effort level llama.cpp would ignore
+        c.reasoning = "on".into();
+        let b = c.body(&short, None, false, 100, 0.7);
+        assert_eq!(b["chat_template_kwargs"]["enable_thinking"], true);
+        assert!(b.get("reasoning_effort").is_none());
+        // a level saved before the switch existed still means on
+        c.reasoning = "high".into();
+        assert_eq!(c.body(&short, None, false, 100, 0.7)["chat_template_kwargs"]["enable_thinking"], true);
+        // Ollama keeps its own field
+        let mut o = super::Client::new("ollama", "http://127.0.0.1:11434/v1", "qwen3:8b", "");
+        assert_eq!(o.body(&short, None, false, 100, 0.7)["reasoning_effort"], "none");
+        o.reasoning = "on".into();
+        assert_eq!(o.body(&short, None, false, 100, 0.7)["reasoning_effort"], "medium");
+        // the cloud: "on" is medium, and short messages still get low
+        let mut n = super::Client::new("nim", "https://example.invalid/v1", "z-ai/glm-5.3-flash", "");
+        n.reasoning = "on".into();
+        assert_eq!(n.body(&short, None, false, 100, 0.7)["reasoning_effort"], "low");
+        let long = vec![serde_json::json!({"role": "user", "content": "please look through the parser and fix the bug"})];
+        assert_eq!(n.body(&long, None, false, 100, 0.7)["reasoning_effort"], "medium");
+    }
+
+    #[test]
     fn other_text_tool_formats_parse() {
         // Qwen / Hermes
         let (before, calls) = super::text_tool_calls("On it.\n<tool_call>\n{\"name\": \"read_file\", \"arguments\": {\"path\": \"a.js\"}}\n</tool_call>");
@@ -186,12 +213,17 @@ impl Client {
     }
 
     fn effort_for(&self, messages: &[Value]) -> Option<&'static str> {
+        // "on" (the chat's think switch) is medium in the cloud; a model on this PC has no levels, only on or off
         let level = match self.reasoning.as_str() {
             "low" => "low",
             "high" => "high",
             "off" | "none" => return None,
             _ => "medium",
         };
+        if local_models::is_local(&self.kind) {
+            // switched on by the user: every message thinks, short ones too
+            return Some(level);
+        }
         if NO_EFFORT.lock().unwrap().contains(&self.base_url) {
             return None;
         }
@@ -220,7 +252,10 @@ impl Client {
         // Thinking is bounded, never left to the provider: GLM 5.3 Flash on NIM thinks at "max" when the field is
         // absent, and that was most of the wait before the first word. Its reasoning streams in and is shown.
         // Off (the default on a home PC, where reasoning made replies many times slower: 82 s -> 3 s): switched off.
+        // On, on this PC: llama.cpp and LM Studio have no effort levels (a reasoning_effort was ignored and the
+        // template's own default decided), so thinking is switched on outright.
         match (self.effort_for(messages).filter(|_| effort), self.kind.as_str()) {
+            (Some(_), "llamacpp" | "local" | "lmstudio") => body["chat_template_kwargs"] = json!({"thinking": true, "enable_thinking": true}),
             (Some(e), _) => body["reasoning_effort"] = json!(e),
             (None, "nim" | "llamacpp" | "local") => body["chat_template_kwargs"] = json!({"thinking": false, "enable_thinking": false}),
             (None, "ollama") => body["reasoning_effort"] = json!("none"),
@@ -780,7 +815,7 @@ pub fn from_settings(st: &Value) -> Client {
         Client::new(kind, base, s(st, &["provider", "model"]), &key_for(kind, base))
     };
     let r = s(st, &["provider", "reasoning"]);
-    if matches!(r, "off" | "low" | "medium" | "high") {
+    if matches!(r, "off" | "on" | "low" | "medium" | "high") {
         c.reasoning = r.into();
     }
     if kind == "nim" {

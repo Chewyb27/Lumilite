@@ -84,7 +84,25 @@ pub fn path_for(id: &str) -> Option<PathBuf> {
 
 pub fn data_url(id: &str) -> String {
     let data = path_for(id).and_then(|p| std::fs::read(p).ok()).unwrap_or_default();
-    format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(data))
+    let mime = crate::uploads::image_mime(&data).unwrap_or("image/jpeg");
+    format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(data))
+}
+
+/// The picture's type, from its bytes (pictures from other programs may be PNG; they keep the .jpg name).
+pub fn mime_of(id: &str) -> &'static str {
+    let head: Vec<u8> = path_for(id).and_then(|p| std::fs::read(p).ok()).map(|d| d.into_iter().take(16).collect()).unwrap_or_default();
+    crate::uploads::image_mime(&head).unwrap_or("image/jpeg")
+}
+
+/// Keep a picture another program sent (an MCP tool result) so it can be shown like a screenshot. None if it isn't one.
+pub fn save_image(data: &[u8]) -> Option<String> {
+    if data.len() > MAX_SHOT_BYTES || crate::uploads::image_mime(data).is_none() {
+        return None;
+    }
+    let _ = std::fs::create_dir_all(folder());
+    let id = sys::hex_id(12);
+    std::fs::write(folder().join(format!("{id}.jpg")), data).ok()?;
+    Some(id)
 }
 
 fn sweep() {

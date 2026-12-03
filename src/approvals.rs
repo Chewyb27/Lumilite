@@ -23,6 +23,7 @@ pub fn default_policy(tool: &str) -> &'static str {
     match tool {
         "read_file" | "read_upload" | "list_dir" | "glob" | "search" | "recall" | "git_status" | "git_diff" | "git_log" | "remember"
         | "git_commit" | "git_branch" | "web_search" | "read_page" => "allow",
+        t if crate::mcp::is_mcp(t) => crate::mcp::default_policy(t),
         _ => "ask",
     }
 }

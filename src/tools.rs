@@ -553,11 +553,35 @@ fn gate(name: &str, a: &Value, ctx: &Ctx) -> Result<(String, String, String, boo
 
 /// What the tool row in the chat says (the gate's summary), or the tool's name when the gate would refuse.
 pub fn summary(name: &str, a: &Value, ctx: &Ctx) -> String {
+    if crate::mcp::is_mcp(name) {
+        return crate::mcp::gate(name, a, &ctx.settings).map(|g| g.0).unwrap_or_else(|_| name.to_string());
+    }
     gate(name, a, ctx).map(|g| g.0).unwrap_or_else(|_| name.to_string())
+}
+
+/// A tool in another program (MCP): the same approvals as the built-in tools, then the server runs it.
+fn call_mcp(name: &str, args: &Value, ctx: &mut Ctx) -> (bool, String) {
+    let (summary, detail, key, refuse) = match crate::mcp::gate(name, args, &ctx.settings) {
+        Ok(g) => g,
+        Err(e) => return (false, format!("Failed: {e}")),
+    };
+    if let Err(Refused(r)) = MANAGER.check(&Gate { tool: name, summary, detail, key, dangerous: false, refuse }) {
+        return (false, format!("Not done: {r}"));
+    }
+    match crate::mcp::call(name, args, &ctx.settings) {
+        Ok((text, images)) => {
+            ctx.images.extend(images);
+            (true, text)
+        }
+        Err(e) => (false, format!("Failed: {e}")),
+    }
 }
 
 /// Approve, then run one tool. Returns (ok, text for the model). Never fails.
 pub fn call(name: &str, args: &Value, ctx: &mut Ctx) -> (bool, String) {
+    if crate::mcp::is_mcp(name) {
+        return call_mcp(name, args, ctx);
+    }
     if !NAMES.contains(&name) {
         return (false, format!("There's no tool called {name}."));
     }

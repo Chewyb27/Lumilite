@@ -277,6 +277,8 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
             ok(json!({"keys": keystore::status()}))
         }
         (Post, ["provider", "test"]) => ok(provider_test()),
+        // ------------------------------------------------ connections to other programs (mcp.rs)
+        (Get, ["mcp"]) => ok(crate::mcp::status(&settings::load())),
         // ------------------------------------------------ storage (where things go)
         (Get, ["storage"]) => ok(storage::status(q.get("measure").is_some_and(|v| v == "true"))),
         (Post, ["storage"]) => {
@@ -690,7 +692,7 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
             let info = uploads::describe(id).ok_or_else(|| err(404, "no such file"))?;
             Out::File(uploads::path_for(id).unwrap(), info["type"].as_str().unwrap_or("text/plain").into())
         }
-        (Get, ["shots", id]) => Out::File(shots::path_for(id).ok_or_else(|| err(404, "no such screenshot"))?, "image/jpeg".into()),
+        (Get, ["shots", id]) => Out::File(shots::path_for(id).ok_or_else(|| err(404, "no such screenshot"))?, shots::mime_of(id).into()),
         // ------------------------------------------------ voice
         (Post, ["voice", "design"]) => {
             let b = read_json(req)?;

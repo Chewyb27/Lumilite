@@ -172,6 +172,8 @@ const TOOL_VERBS = {
   remember: "Remembering something", recall: "Recalling", screenshot: "Taking a screenshot", look: "Looking at the image", compact_context: "Compacting the conversation", read_page: "Reading a web page",
   terminal: "Running a command", execute_code: "Running code", patch: "Editing a file", search_files: "Searching files",
   web_search: "Searching the web", web_extract: "Reading a web page", vision_analyze: "Looking at an image",
+  // Unreal Engine's editor tools (MCP)
+  list_toolsets: "Looking up editor tools", describe_toolsets: "Reading about editor tools", describe_tools: "Reading about editor tools", call_tool: "Working in the editor",
 };
 
 export function toolLabel(name, summary) {

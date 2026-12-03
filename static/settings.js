@@ -6,6 +6,7 @@ import * as f from "./forms.js";
 import { openSetup } from "./setup.js";
 import { charactersForm } from "./characters.js";
 import { localConfigForm } from "./local_config.js";
+import { connectionsForm } from "./connections.js";
 
 const TABS = [
   ["brain", "Brain & engine", async (el, st) => {
@@ -17,6 +18,7 @@ const TABS = [
   ["local", "This PC", (el, st) => localConfigForm(el, st)],
   ["characters", "Characters", charactersForm],
   ["approvals", "Approvals", f.approvalsForm],
+  ["connections", "Connections", connectionsForm],
   ["work", "Work rules", f.workForm],
   ["git", "Git", f.gitForm],
   ["look", "Look", f.lookForm],

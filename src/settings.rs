@@ -51,6 +51,8 @@ pub fn defaults() -> Value {
         "evolve": {"enabled": true, "every_turns": 8},
         "work": {"instructions": "", "narrate": false, "plan_first": false, "test_after": true, "protected": []},
         "discord": {"channel_ids": [], "talk_to_bots": true, "max_bot_turns": 4, "autostart": false},
+        // Settings -> Connections: programs whose tools the companion can use (mcp.rs)
+        "mcp": {"servers": []},
         // Settings -> This PC: the model Lumilite runs itself and where speech runs (local_plan.rs explains the fields)
         "local": {"chat": {"model": "", "device": "gpu", "ctx": 16384, "cache": "q4_0", "offload": 0, "load": "auto"},
                   "speech": {"device": "auto"}, "margin_mb": 400}
@@ -164,6 +166,7 @@ fn validate(st: &Value) -> Result<(), String> {
         if list.contains(&val) { Ok(()) } else { Err(format!("{what} must be one of {}", list.join(", "))) }
     };
     one_of(s(st, &["git_level"]), GIT_LEVELS, "git_level")?;
+    crate::mcp::validate(st)?;
     one_of(s(st, &["engine"]), ENGINES, "engine")?;
     one_of(s(st, &["provider", "kind"]), PROVIDERS, "provider.kind")?;
     // the model's context window in tokens; absent or 0 = automatic (agent::context_window)

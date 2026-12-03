@@ -65,6 +65,9 @@ Tested on an NVIDIA RTX 3060 Ti with 32 GB of DDR4 memory. Cloud models have no 
 - **Searches the web and reads pages** (DuckDuckGo, no key needed): it finds documentation, error messages and
   library versions, then reads the pages themselves as clean text, long ones in parts. It can't open addresses on your
   PC or local network. You can set either to ask first, or turn them off, in Settings → Approvals.
+- **Uses tools in other programs (MCP).** Settings → Connections links it to any MCP server on your PC, with
+  Unreal Engine 5.9's editor tools one click away: [docs/mcp.md](docs/mcp.md). Each tool goes through the same
+  approvals as the built-in ones.
 - **Sees its own work.** Attach images and text files in the chat, and it can screenshot a page it built to check it.
 - **A Git window** for changes, diffs, commits, history, branches, stashes and remotes.
 - **Conversations in a sidebar** that you can rename, switch between and delete. Each remembers its folder.

@@ -660,7 +660,10 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
     if names.contains(&"screenshot") && shots::find_browser().is_none() {
         names.retain(|n| *n != "screenshot");
     }
-    let schemas = tools::schemas(&names);
+    let mut schemas = tools::schemas(&names);
+    // tools in other programs (Settings -> Connections); a server that isn't running is just left out this turn
+    let connected = crate::mcp::offer(st);
+    schemas.extend(connected.schemas);
     // The system prompt and the history are the same from one turn to the next, so the provider can reuse what it
     // already read of them (prefix caching); what memory search found for this message goes just before it instead.
     let mut system = persona::system_prompt(st, &ws, &[], false, true);
@@ -671,6 +674,7 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
     if names.contains(&"screenshot") {
         system.push_str(SHOT_HINT);
     }
+    system.push_str(&connected.prompt);
     let mut messages = vec![json!({"role": "system", "content": system})];
     messages.extend(past(conv));
     if messages.last().map(|m| m["content"].as_str() != Some(text)).unwrap_or(true) {
@@ -887,7 +891,7 @@ Write big files in parts: write_file the first part, then add the rest with edit
                 }
             };
             used.push(json!({"name": c.name, "ok": ok, "summary": summary}));
-            if ok && ACTS.contains(&c.name.as_str()) {
+            if ok && (ACTS.contains(&c.name.as_str()) || crate::mcp::is_mcp(&c.name)) {
                 acted = true;
             }
             // the same call again and again gets the same answer: say so, so it tries something else

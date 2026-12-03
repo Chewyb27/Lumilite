@@ -151,6 +151,9 @@ fn wav_bytes(ch: u16, rate: u32, bits: u16, pcm: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Free within Fish Audio's fair-use limits; the model a voice made on its free tier is for.
+const FISH_DEFAULT_MODEL: &str = "s2.1-pro-free";
+
 fn fish(text: &str, st: &Value) -> Result<(Vec<u8>, &'static str), String> {
     let key = keystore::get_secret("fish");
     if key.is_empty() {
@@ -161,19 +164,55 @@ fn fish(text: &str, st: &Value) -> Result<(Vec<u8>, &'static str), String> {
     if !rid.is_empty() {
         body["reference_id"] = json!(rid);
     }
-    let model = if s(st, &["voice", "fish_model"]).is_empty() { "s1" } else { s(st, &["voice", "fish_model"]) };
+    let model = match s(st, &["voice", "fish_model"]).trim() {
+        "" => FISH_DEFAULT_MODEL,
+        m => m,
+    };
     let auth = format!("Bearer {key}");
     let mut r = net::post_json(Profile::Model, "https://api.fish.audio/v1/tts", &[("Authorization", &auth), ("model", model)], &body)
         .map_err(|e| format!("Couldn't reach Fish Audio ({}).", e.kind()))?;
-    if net::status(&r) != 200 {
-        return Err(format!("Fish Audio answered HTTP {}.", net::status(&r)));
+    let code = net::status(&r);
+    if code != 200 {
+        return Err(fish_error(code, &net::text(&mut r), model));
     }
     net::bytes(&mut r, 64 << 20).map(|b| (b, "audio/mpeg")).map_err(|e| e.to_string())
+}
+
+/// What went wrong with Fish Audio, in plain words, with Fish's own message when it sent one.
+fn fish_error(code: u16, body: &str, model: &str) -> String {
+    let theirs: String = serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| ["message", "detail", "error"].iter().find_map(|k| v[*k].as_str().map(String::from)))
+        .unwrap_or_else(|| body.trim().to_string())
+        .chars()
+        .take(200)
+        .collect();
+    let plain = match code {
+        402 if model.ends_with("-free") => format!("Fish Audio wants payment even for the free model {model} (HTTP 402): you may be over its fair-use limit. Wait a while, or add API credit on fish.audio."),
+        402 => format!("Fish Audio says the account has no API credit for the model {model} (HTTP 402). Pick a free model in Settings -> Voice, or add API credit on fish.audio (billed separately from the website plan)."),
+        401 | 403 => format!("Fish Audio didn't accept the key (HTTP {code}). Check it under Settings -> Brain & engine -> Keys."),
+        404 => "Fish Audio couldn't find that voice (HTTP 404). Check the Fish Audio voice ID in Settings -> Voice.".to_string(),
+        429 => "Fish Audio is limiting how fast you can ask (HTTP 429). Wait a moment and try again.".to_string(),
+        c if c >= 500 => format!("Fish Audio is having trouble on its side (HTTP {c}). Try again in a little while."),
+        c => format!("Fish Audio answered HTTP {c}."),
+    };
+    if theirs.is_empty() { plain } else { format!("{plain} (Fish Audio: {theirs})") }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fish_errors_are_explained() {
+        let e = fish_error(402, r#"{"status": 402, "message": "Insufficient balance"}"#, "s1");
+        assert!(e.contains("no API credit for the model s1") && e.contains("Pick a free model"), "{e}");
+        assert!(fish_error(402, "", "s2.1-pro-free").contains("fair-use"));
+        assert!(e.contains("(Fish Audio: Insufficient balance)"), "{e}");
+        assert!(fish_error(401, "", "s1").contains("didn't accept the key"));
+        assert!(!fish_error(401, "", "s1").contains("(Fish Audio:"));
+        assert!(fish_error(418, "teapot", "s1").ends_with("(Fish Audio: teapot)"));
+    }
 
     #[test]
     fn wav_round_trip_and_join() {

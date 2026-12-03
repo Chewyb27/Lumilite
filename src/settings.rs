@@ -33,7 +33,7 @@ pub fn defaults() -> Value {
         "workspace": "",
         "recent_workspaces": [],
         "voice": {"engine": "none", "reference": "", "design_prompt": "", "fish_reference_id": "",
-                  "fish_model": "s1", "autoplay": true, "fish_nc_ack": false},
+                  "fish_model": "s2.1-pro-free", "autoplay": true, "fish_nc_ack": false},
         "avatar": {"file": "", "enabled": false},
         "camera": {"orbit": true, "auto_return": true},
         "ui": {"sessions_open": true},

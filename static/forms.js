@@ -208,8 +208,23 @@ export function avatarForm(el, st) {
 }
 
 // ---------------------------------------------------------------- voice
+// Fish Audio's text-to-speech models, as its API names them (the "model" header). A voice made for one model may
+// not work, or cost money, on another.
+const FISH_MODELS = [
+  ["s2.1-pro-free", "S2.1 Pro (free)"],
+  ["s3-pro-free", "S3 Pro (free)"],
+  ["s3-pro", "S3 Pro (paid)"],
+  ["s2.1-pro", "S2.1 Pro (paid)"],
+  ["s2-pro", "S2 Pro (paid)"],
+  ["drama-3", "Drama 3 (paid)"],
+  ["s1", "S1 (paid, older)"],
+];
+const FISH_DEFAULT = "s2.1-pro-free";
+
 export function voiceForm(el, st) {
   const s = st.settings, v = s.voice;
+  const fishModel = v.fish_model || FISH_DEFAULT;
+  const fishOther = !FISH_MODELS.some(([id]) => id === fishModel);
   el.innerHTML = `
     <h3>${nm()}'s voice</h3>
     <p class="lead">Optional -- ${nm()} is fully themselves in text. Voices run only if you turn them on.</p>
@@ -253,10 +268,19 @@ export function voiceForm(el, st) {
       <label class="row"><input type="checkbox" class="nc" ${v.fish_nc_ack ? "checked" : ""}> I understand Fish Audio's
         voices are for non-commercial use only.</label>
       <label class="field"><span>Fish Audio voice (reference id)</span><input type="text" class="fish-id" value="${esc(v.fish_reference_id)}"></label>
-      <p class="hint">Your Fish Audio key goes in under Keys.</p>
+      <div class="grid2">
+        <label class="field"><span>Fish Audio model</span><select class="fish-model">
+          ${FISH_MODELS.map(([id, t]) => `<option value="${id}"${id === fishModel ? " selected" : ""}>${esc(t)}</option>`).join("")}
+          <option value="other"${fishOther ? " selected" : ""}>Other (type its name)…</option></select></label>
+        <label class="field fish-model-other" ${fishOther ? "" : "hidden"}><span>Model name, as Fish Audio's API spells it</span>
+          <input type="text" class="fish-model-name" value="${esc(fishOther ? fishModel : "")}" placeholder="e.g. s3-pro"></label>
+      </div>
+      <p class="hint">Use the model your voice was made for. The free models cost nothing within Fish Audio's fair-use
+        limits; the others use paid API credit. Your Fish Audio key goes in under Keys.</p>
       <div class="row" style="margin-top:10px"><button class="try">Hear ${nm()}</button><span class="hint try-msg"></span></div>
     </div>`;
   let engine = v.engine;
+  q(el, ".fish-model").addEventListener("change", (e) => { q(el, ".fish-model-other").hidden = e.target.value !== "other"; });
   qa(el, ".level").forEach((l) => l.addEventListener("click", () => {
     engine = l.dataset.e;
     qa(el, ".level").forEach((x) => x.classList.toggle("on", x === l));
@@ -407,7 +431,8 @@ export function voiceForm(el, st) {
   const form = {
     async save() {
       await saveSettings({ voice: { engine, design_prompt: q(el, ".design-prompt").value.trim(),
-        fish_reference_id: q(el, ".fish-id").value.trim(), fish_nc_ack: q(el, ".nc").checked } });
+        fish_reference_id: q(el, ".fish-id").value.trim(), fish_nc_ack: q(el, ".nc").checked,
+        fish_model: (q(el, ".fish-model").value === "other" ? q(el, ".fish-model-name").value.trim() : q(el, ".fish-model").value) || FISH_DEFAULT } });
     },
   };
   qa(el, ".try").forEach((b) => b.addEventListener("click", async () => {

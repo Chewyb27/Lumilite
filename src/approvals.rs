@@ -8,13 +8,19 @@
 //!   4. always-allow  -- an "ask" the user previously answered "always" for, scoped to the exact key
 //!
 //! An "ask" blocks the calling thread until the user answers in the UI (or ASK_TIMEOUT passes, which denies).
+//!
+//! Each ask is also reviewed by the companion's model (`review`): it writes, in plain words, what the action would
+//! actually do (`approval_explain`, on by default; the card shows at once and the words follow). In auto mode
+//! (`approval_mode: "auto"`) that review comes first and decides: an action that is routine, within what the user
+//! asked for, inside the workspace and easy to undo goes ahead without a card (the chat notes it); anything else, or a
+//! review that fails, asks as usual. Destructive commands (step 2) are never auto-approved.
 
 use crate::{events, settings, sys};
 use regex::{Regex, RegexBuilder};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::mpsc;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 pub const ASK_TIMEOUT: Duration = Duration::from_secs(600);
@@ -144,16 +150,15 @@ struct Pending {
     req: Value,
     answer: mpsc::Sender<String>,
     dangerous: bool,
+    /// The turn that asked (turns.rs), "" for none.
+    turn: String,
 }
-
-type Listener = Arc<dyn Fn(Value) + Send + Sync>;
 
 pub struct Manager {
     pending: Mutex<HashMap<String, Pending>>,
-    on_request: Mutex<Option<Listener>>,
 }
 
-pub static MANAGER: LazyLock<Manager> = LazyLock::new(|| Manager { pending: Mutex::new(HashMap::new()), on_request: Mutex::new(None) });
+pub static MANAGER: LazyLock<Manager> = LazyLock::new(|| Manager { pending: Mutex::new(HashMap::new()) });
 
 pub struct Gate<'a> {
     pub tool: &'a str,
@@ -165,10 +170,6 @@ pub struct Gate<'a> {
 }
 
 impl Manager {
-    pub fn set_listener(&self, f: Option<Listener>) {
-        *self.on_request.lock().unwrap() = f;
-    }
-
     /// Ok(()) when allowed, Err(Refused) otherwise. Blocks while asking.
     pub fn check(&self, g: &Gate) -> Result<(), Refused> {
         if !g.refuse.is_empty() {
@@ -192,15 +193,63 @@ impl Manager {
 
     fn ask(&self, g: &Gate, scoped: &str, dangerous: bool) -> Result<(), Refused> {
         let rid = sys::hex_id(12);
-        let req = json!({"id": rid, "tool": g.tool, "summary": g.summary.chars().take(300).collect::<String>(),
+        // the turn asking (it may not be the one the window shows): the question goes into that turn's log
+        let turn = crate::turns::current();
+        let (tid, character, conversation) = turn.as_ref().map(|t| (t.id.clone(), t.character.clone(), t.conversation.clone())).unwrap_or_default();
+        let mut req = json!({"id": rid, "tool": g.tool, "summary": g.summary.chars().take(300).collect::<String>(),
                          "detail": g.detail.chars().take(4000).collect::<String>(), "dangerous": dangerous,
-                         "can_always": !dangerous, "at": sys::now()});
+                         "can_always": !dangerous, "at": sys::now(), "turn": tid, "character": character, "conversation": conversation});
         let (tx, rx) = mpsc::channel();
-        self.pending.lock().unwrap().insert(rid.clone(), Pending { req: req.clone(), answer: tx, dangerous });
+        let st = settings::load();
+        let auto = turn.is_some() && st["approval_mode"] == "auto";
+        let explain = settings::b(&st, &["approval_explain"], true);
+        // auto mode: the review decides first (never for destructive actions, which always ask)
+        let mut reviewed = false;
+        if let (true, false, Some(t)) = (auto, dangerous, &turn) {
+            if let Some(r) = review(g, &st, &t.conversation) {
+                if r.allow {
+                    sys::log(&format!("approvals: auto-approved {} ({}): {}", g.tool, g.summary.chars().take(120).collect::<String>(), r.why));
+                    t.emit(json!({"type": "auto_approved", "tool": g.tool, "summary": req["summary"], "explain": r.explain, "why": r.why}));
+                    return Ok(());
+                }
+                req["explain"] = json!(r.explain);
+                req["risk"] = json!(r.risk);
+                req["auto_why"] = json!(r.why);
+                reviewed = true;
+            }
+        }
+        // otherwise the card shows now, and the plain-words explanation follows when the model has written it
+        let later = !reviewed && explain && turn.is_some();
+        if later {
+            req["explaining"] = json!(true);
+        }
+        self.pending.lock().unwrap().insert(rid.clone(), Pending { req: req.clone(), answer: tx, dangerous, turn: tid });
         events::emit("step", json!({"proc": "approvals"}));
-        let listener = self.on_request.lock().unwrap().clone();
-        if let Some(f) = listener {
-            f(req);
+        if let Some(t) = &turn {
+            let mut ev = req.clone();
+            ev["type"] = json!("approval");
+            t.emit(ev);
+        }
+        if later {
+            let (g2, st2, rid2) = (OwnedGate::from(g), st.clone(), rid.clone());
+            let conv = turn.as_ref().map(|t| t.conversation.clone()).unwrap_or_default();
+            crate::turns::spawn(move || {
+                let r = review(&g2.as_gate(), &st2, &conv);
+                let mut p = MANAGER.pending.lock().unwrap();
+                let Some(entry) = p.get_mut(&rid2) else { return }; // answered already
+                entry.req.as_object_mut().map(|o| o.remove("explaining"));
+                let mut ev = json!({"type": "approval_info", "id": rid2});
+                if let Some(r) = r {
+                    entry.req["explain"] = json!(r.explain);
+                    entry.req["risk"] = json!(r.risk);
+                    ev["explain"] = json!(r.explain);
+                    ev["risk"] = json!(r.risk);
+                }
+                drop(p);
+                if let Some(t) = crate::turns::current() {
+                    t.emit(ev);
+                }
+            });
         }
         let answer = rx.recv_timeout(ASK_TIMEOUT);
         self.pending.lock().unwrap().remove(&rid);
@@ -236,9 +285,117 @@ impl Manager {
         self.pending.lock().unwrap().values().map(|p| p.req.clone()).collect()
     }
 
-    pub fn cancel_all(&self) {
-        for p in self.pending.lock().unwrap().values() {
+    /// How many questions this turn has open.
+    pub fn waiting(&self, turn: &str) -> usize {
+        self.pending.lock().unwrap().values().filter(|p| p.turn == turn).count()
+    }
+
+    /// Deny what this turn is asking (it was stopped).
+    pub fn cancel_turn(&self, turn: &str) {
+        for p in self.pending.lock().unwrap().values().filter(|p| p.turn == turn) {
             let _ = p.answer.send("deny".into());
+        }
+    }
+}
+
+// ---------------------------------------------------------------- the review: what it does, and may it just go ahead
+pub struct Review {
+    pub explain: String,
+    pub risk: String,
+    pub allow: bool,
+    pub why: String,
+}
+
+/// A Gate that can go to another thread.
+struct OwnedGate {
+    tool: String,
+    summary: String,
+    detail: String,
+}
+impl OwnedGate {
+    fn from(g: &Gate) -> Self {
+        OwnedGate { tool: g.tool.into(), summary: g.summary.clone(), detail: g.detail.clone() }
+    }
+    fn as_gate(&self) -> Gate<'_> {
+        Gate { tool: &self.tool, summary: self.summary.clone(), detail: self.detail.clone(), key: String::new(), dangerous: false, refuse: String::new() }
+    }
+}
+
+const REVIEW_RULES: &str = "\
+Approve (verdict \"allow\") only when ALL of these hold:
+- it is plainly part of what the user asked for in their latest message (or a normal step towards it);
+- it stays inside the workspace folder;
+- it is routine coding work: reading, editing or creating project files, running the project's own build, tests, \
+linters or formatters, installing the dependencies the project already declares, local git commits;
+- it is easy to undo.
+Ask the user (verdict \"ask\") for anything else, including: deleting files or data; anything outside the workspace; \
+pushing, publishing, deploying, sending messages or uploading anything off this PC; downloading and running scripts \
+or installers; changing system settings, the registry, services, environment variables or permissions; anything \
+touching passwords, keys or tokens; commands whose effect you can't tell from the text; anything the user's message \
+does not cover. When unsure, ask.";
+
+fn review_prompt(g: &Gate, workspace: &str, request: &str) -> String {
+    format!(
+        "You are the safety reviewer for an AI coding assistant on the user's Windows PC. It wants to use a tool. \
+Explain to the user, in plain words a non-programmer can follow, what this would actually do, and decide whether it \
+can go ahead without asking.\n\n{REVIEW_RULES}\n\n\
+Workspace folder: {workspace}\n\
+The user's latest message:\n<<<\n{request}\n>>>\n\
+Tool: {tool}\nWhat it wants: {summary}\nDetails (command, or diff of the file change):\n<<<\n{detail}\n>>>\n\n\
+Answer with only this JSON, no other text:\n\
+{{\"explain\": \"1-3 short sentences: what this does, what it changes, and whether it can be undone\", \
+\"risk\": \"low|medium|high\", \"verdict\": \"allow|ask\", \"why\": \"one short sentence on the verdict\"}}",
+        tool = g.tool,
+        summary = g.summary.chars().take(300).collect::<String>(),
+        detail = g.detail.chars().take(3000).collect::<String>(),
+        request = request.chars().take(1500).collect::<String>(),
+    )
+}
+
+/// The model's answer, read leniently (thinking first, code fences, extra words around the JSON). None if unusable.
+fn parse_review(text: &str) -> Option<Review> {
+    let text = match text.rfind("</think>") {
+        Some(i) => &text[i + 8..],
+        None => text,
+    };
+    let (a, b) = (text.find('{')?, text.rfind('}')?);
+    let v: Value = serde_json::from_str(text.get(a..=b)?).ok()?;
+    let explain = v["explain"].as_str()?.trim().to_string();
+    if explain.is_empty() {
+        return None;
+    }
+    let risk = match v["risk"].as_str().unwrap_or("") {
+        r @ ("low" | "medium" | "high") => r.to_string(),
+        _ => "medium".into(),
+    };
+    // high risk always asks, whatever the verdict says
+    let allow = v["verdict"].as_str() == Some("allow") && risk != "high";
+    Some(Review { explain: explain.chars().take(600).collect(), risk, allow, why: v["why"].as_str().unwrap_or("").chars().take(300).collect() })
+}
+
+/// Ask the companion's model about one action (on the turn's thread, so it reads the turn's character).
+pub fn review(g: &Gate, st: &Value, conversation: &str) -> Option<Review> {
+    let request = crate::conversations::messages(conversation)
+        .iter()
+        .rev()
+        .find(|m| m["role"] == "user")
+        .and_then(|m| m["content"].as_str().map(String::from))
+        .unwrap_or_default();
+    let ws = crate::turns::current().map(|t| t.workspace.clone()).unwrap_or_else(|| settings::s(st, &["workspace"]).to_string());
+    let mut st = st.clone();
+    st["provider"]["reasoning"] = json!("off"); // a short, quick answer
+    let client = crate::llm::from_settings(&st);
+    match client.complete(&review_prompt(g, &ws, &request), 600, 0.0) {
+        Ok(t) => {
+            let r = parse_review(&t);
+            if r.is_none() {
+                sys::log(&format!("approvals: the review answer couldn't be read: {}", t.chars().take(200).collect::<String>()));
+            }
+            r
+        }
+        Err(e) => {
+            sys::log(&format!("approvals: the review failed: {}", e.message));
+            None
         }
     }
 }
@@ -246,6 +403,17 @@ impl Manager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_review() {
+        let r = parse_review("<think>hmm</think>```json\n{\"explain\": \"Runs the tests.\", \"risk\": \"low\", \"verdict\": \"allow\", \"why\": \"asked for\"}\n```").unwrap();
+        assert!(r.allow && r.explain == "Runs the tests." && r.risk == "low");
+        // high risk never goes ahead on its own; an odd risk word counts as medium
+        assert!(!parse_review(r#"{"explain": "x", "risk": "high", "verdict": "allow"}"#).unwrap().allow);
+        assert_eq!(parse_review(r#"{"explain": "x", "risk": "?", "verdict": "ask"}"#).unwrap().risk, "medium");
+        assert!(parse_review("no json here").is_none());
+        assert!(parse_review(r#"{"explain": "", "verdict": "allow"}"#).is_none());
+    }
 
     #[test]
     fn danger() {

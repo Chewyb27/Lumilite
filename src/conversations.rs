@@ -6,7 +6,7 @@
 //!                                     about the messages up to time `upto`, which the model then reads instead
 //!
 //! Every conversation remembers the folder it was working in; switching back to it restores that folder. A turn
-//! always writes to the conversation it started in, even if the user switches mid-turn. The single history of
+//! always writes to the conversation it started in, even if the user switches mid-turn (turns.rs). The single history of
 //! earlier versions becomes the first conversation (nothing is lost). Memories, notes and the personality are
 //! shared by all conversations: it is the same companion in each.
 
@@ -69,6 +69,10 @@ pub fn set_summary(id: &str, v: &Value) {
 }
 
 fn current_workspace() -> String {
+    // a turn keeps to its own folder, even if the window has since opened another conversation
+    if let Some(t) = crate::turns::current() {
+        return t.workspace.clone();
+    }
     settings::s(&settings::load(), &["workspace"]).to_string()
 }
 
@@ -114,6 +118,12 @@ pub fn list() -> Value {
     let mut items = ix["items"].as_array().cloned().unwrap_or_default();
     items.sort_by(|a, b| b["updated_at"].as_f64().unwrap_or(0.0).partial_cmp(&a["updated_at"].as_f64().unwrap_or(0.0)).unwrap_or(std::cmp::Ordering::Equal));
     json!({"active": ix["active"], "conversations": items})
+}
+
+/// A conversation's title ("" if there is no such conversation).
+pub fn title(id: &str) -> String {
+    let _g = LOCK.lock().unwrap();
+    read_index()["items"].as_array().and_then(|a| a.iter().find(|i| i["id"] == id)).and_then(|i| i["title"].as_str()).unwrap_or("").to_string()
 }
 
 pub fn messages(id: &str) -> Vec<Value> {

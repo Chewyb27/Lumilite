@@ -19,11 +19,11 @@
 use crate::approvals::MANAGER;
 use crate::llm::{self, Client, Delta, LlmError};
 use crate::settings::s;
-use crate::{conversations, events, hermes, mind_store, persona, settings, shots, tools, uploads, vision};
+use crate::{conversations, events, hermes, mind_store, paths, persona, settings, shots, tools, turns, uploads, vision};
 use regex::Regex;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 
 /// At most this many earlier messages go to the model (compaction normally keeps it far below).
@@ -45,8 +45,6 @@ Fix script errors and failed requests the result lists. If a dev server is neede
 (in the background, e.g. Start-Process) and screenshot its localhost address. For a 3D model or a render, save a \
 picture of it to an image file in the workspace and screenshot that file.";
 
-static TURN: Mutex<()> = Mutex::new(());
-pub static CANCEL: AtomicBool = AtomicBool::new(false);
 static SINCE_EVOLVE: AtomicUsize = AtomicUsize::new(0);
 
 pub type Emit = Arc<dyn Fn(Value) + Send + Sync>;
@@ -55,14 +53,15 @@ fn sys_log(line: &str) {
     crate::sys::log(line);
 }
 
-/// Is a turn running right now?
+/// Is a turn running in the conversation the window shows?
 pub fn busy() -> bool {
-    TURN.try_lock().is_err()
+    turns::running(&paths::window_character(), &conversations::active_id())
 }
 
-pub fn cancel() {
-    CANCEL.store(true, Ordering::Relaxed);
-    MANAGER.cancel_all();
+/// Stop a turn: its model call and tools stop at the next chance, and its open approvals are denied.
+pub fn cancel(turn: &turns::Turn) {
+    turn.cancel.store(true, Ordering::Relaxed);
+    MANAGER.cancel_turn(&turn.id);
 }
 
 /// The recent conversation. Each earlier reply carries a short note of the tools it used, so the model knows what it
@@ -159,9 +158,11 @@ pub fn context_info(conv: &str) -> Value {
 
 /// The Compact button: compact the active conversation now, whatever its size.
 pub fn compact_now() -> Result<Value, String> {
-    let _guard = TURN.try_lock().map_err(|_| "Wait for the reply to finish first.".to_string())?;
-    let st = settings::load();
     let conv = conversations::active_id();
+    if turns::running(&paths::active_character(), &conv) {
+        return Err("Wait for the reply to finish first.".into());
+    }
+    let st = settings::load();
     compact(&conv, &st, None, true)?;
     Ok(context_info(&conv))
 }
@@ -274,26 +275,16 @@ fn strip_think(t: &str) -> String {
     }
 }
 
-/// Run one turn, calling emit(event) as things happen. Returns the reply. One turn at a time.
-pub fn run_turn(text: &str, emit: Emit, attachments: &[String]) -> Result<String, String> {
-    let _guard = TURN.try_lock().map_err(|_| "Still working on the last message.".to_string())?;
-    CANCEL.store(false, Ordering::Relaxed);
-    let st = settings::load();
+/// Run one turn on this thread, which is working on `turn` (turns::enter): its events go to the turn's log, and it
+/// works for the turn's character, in its conversation and folder, whatever the window switches to meanwhile.
+/// Returns the reply.
+pub fn run_turn(text: &str, turn: &Arc<turns::Turn>, attachments: &[String]) -> Result<String, String> {
+    let t = turn.clone();
+    let emit: Emit = Arc::new(move |ev: Value| t.emit(ev));
+    let mut st = settings::load();
+    st["workspace"] = json!(turn.workspace);
     let started = Instant::now();
-    // the conversation this turn belongs to: its reply goes there even if the user switches mid-turn
-    let conv = conversations::active_id();
-    {
-        let e = emit.clone();
-        MANAGER.set_listener(Some(Arc::new(move |req: Value| {
-            let mut ev = json!({"type": "approval"});
-            if let Some(o) = req.as_object() {
-                for (k, v) in o {
-                    ev[k] = v.clone();
-                }
-            }
-            e(ev);
-        })));
-    }
+    let conv = turn.conversation.clone();
     events::emit("hear", json!({"source": "chat"}));
     let recalled = mind_store::recall(text, 6, true);
     let files: Vec<Value> = attachments.iter().take(uploads::MAX_FILES).filter_map(|i| uploads::describe(i)).collect();
@@ -329,11 +320,10 @@ pub fn run_turn(text: &str, emit: Emit, attachments: &[String]) -> Result<String
             })
             .collect::<Vec<_>>()
             .join("\n\n");
-        hermes::run(&text, &hist, &st, &recalled, &emit, &CANCEL).map(|(r, t, u)| (r, t, u, Value::Null))
+        hermes::run(&text, &hist, &st, &recalled, &emit, &turn.cancel).map(|(r, t, u)| (r, t, u, Value::Null))
     } else {
-        builtin(&text, &st, &recalled, &emit, &images, &conv)
+        builtin(&text, &st, &recalled, &emit, &images, &conv, &turn.cancel)
     };
-    MANAGER.set_listener(None);
     match result {
         Ok((reply, thought, used, mut stats)) => {
             let reasoning = stats.as_object_mut().and_then(|o| o.remove("_reasoning"));
@@ -347,7 +337,7 @@ pub fn run_turn(text: &str, emit: Emit, attachments: &[String]) -> Result<String
             stats["seconds"] = json!((started.elapsed().as_secs_f64() * 10.0).round() / 10.0);
             stats["tools"] = json!(used.as_array().map(|a| a.len()).unwrap_or(0));
             emit(json!({"type": "done", "reply": reply, "stats": stats}));
-            maybe_evolve(&st);
+            maybe_evolve(&st, &conv);
             Ok(reply)
         }
         Err(e) => {
@@ -652,7 +642,7 @@ impl LiveCode {
     }
 }
 
-fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Value], conv: &str) -> Result<TurnOut, String> {
+fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Value], conv: &str, cancel: &AtomicBool) -> Result<TurnOut, String> {
     let mut client = llm::from_settings(st);
     let main_model = client.model.clone();
     let ws = s(st, &["workspace"]).to_string();
@@ -792,7 +782,7 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
             let mut got: Option<llm::StreamOut> = None;
             let mut why = String::new();
             for c in tried {
-                match c.stream(&messages, tool_list, &mut on, &CANCEL) {
+                match c.stream(&messages, tool_list, &mut on, cancel) {
                     Ok(o) => {
                         client = c;
                         got = Some(o);
@@ -806,15 +796,15 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
                 Some(o) => o,
                 None => {
                     *messages.last_mut().unwrap() = json!({"role": "user", "content": format!("{text}{}", vision::could_not(images, &format!("no vision model could look at it ({why})")))});
-                    client.stream(&messages, tool_list, &mut on, &CANCEL).map_err(|e| e.message)?
+                    client.stream(&messages, tool_list, &mut on, cancel).map_err(|e| e.message)?
                 }
             }
         } else {
-            match client.stream(&messages, tool_list, &mut on, &CANCEL) {
+            match client.stream(&messages, tool_list, &mut on, cancel) {
                 Ok(o) => o,
                 Err(LlmError { status: Some(400), message }) if llm::has_images(&messages) => {
                     in_words(&mut messages, &message); // this model won't take pictures after all: carry on in words
-                    client.stream(&messages, tool_list, &mut on, &CANCEL).map_err(|e| e.message)?
+                    client.stream(&messages, tool_list, &mut on, cancel).map_err(|e| e.message)?
                 }
                 Err(e) => return Err(e.message),
             }
@@ -841,7 +831,7 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
         if !visible.is_empty() && !said_done {
             said.push(visible.clone());
         }
-        if out.finish == "cancelled" || CANCEL.load(Ordering::Relaxed) {
+        if out.finish == "cancelled" || cancel.load(Ordering::Relaxed) {
             said.push("(stopped)".into());
             hit_limit = false;
             break;
@@ -921,7 +911,7 @@ Write big files in parts: write_file the first part, then add the rest with edit
             shown.extend(new);
             emit(end);
             messages.push(json!({"role": "tool", "tool_call_id": c.id, "content": result}));
-            if CANCEL.load(Ordering::Relaxed) {
+            if cancel.load(Ordering::Relaxed) {
                 stopped = true;
                 break;
             }
@@ -956,7 +946,7 @@ In a few short sentences, tell your user what you did, what you checked, and wha
                     emit(json!({"type": "text", "text": clean}));
                 }
             }
-        }, &CANCEL);
+        }, cancel);
         let tail = ts.flush();
         if !tail.is_empty() {
             emit(json!({"type": "text", "text": tail}));
@@ -979,16 +969,16 @@ In a few short sentences, tell your user what you did, what you checked, and wha
 }
 
 // ---------------------------------------------------------------- reflection
-fn maybe_evolve(st: &Value) {
+fn maybe_evolve(st: &Value, conv: &str) {
     let n = SINCE_EVOLVE.fetch_add(1, Ordering::Relaxed) + 1;
     let every = st["evolve"]["every_turns"].as_u64().unwrap_or(8) as usize;
     if !settings::b(st, &["evolve", "enabled"], true) || n < every.max(1) {
         return;
     }
     SINCE_EVOLVE.store(0, Ordering::Relaxed);
-    let st = st.clone();
-    std::thread::spawn(move || {
-        let h = mind_store::history();
+    let (st, conv) = (st.clone(), conv.to_string());
+    crate::paths::spawn_pinned(move || {
+        let h = conversations::messages(&conv);
         let recent = h[h.len().saturating_sub(20)..].to_vec();
         let client = llm::from_settings(&st);
         persona::evolve(&st, &recent, |p| client.complete(p, 3000, 0.6).map_err(|e| e.message));

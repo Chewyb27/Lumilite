@@ -11,7 +11,7 @@
 use crate::settings::s;
 use crate::{
     agent, animations, approvals, characters, conversations, discord, events, git_ui, gitdrv, hermes, keystore, llm, local_models, local_plan, local_server, mind_store, mindviz, paths, persona, settings, shots, storage, sys, tools,
-    tts, update, uploads, voice,
+    tts, turns, update, uploads, voice,
 };
 use base64::Engine;
 use serde_json::{Value, json};
@@ -52,8 +52,8 @@ enum Out {
     Json(u16, Value),
     Bytes(u16, Vec<u8>, String),
     File(PathBuf, String),
-    /// A chat turn: answered as server-sent events by chat_stream.
-    Chat(String, Vec<String>),
+    /// A turn's events from this index on, as server-sent events (turn_stream).
+    Turn(std::sync::Arc<turns::Turn>, usize),
 }
 
 fn ok(v: Value) -> Out {
@@ -146,8 +146,8 @@ fn respond(req: Request, path: &str, out: Out) {
                 req.respond(r)
             }
         },
-        Out::Chat(text, ids) => {
-            chat_stream(req, text, ids);
+        Out::Turn(turn, from) => {
+            turn_stream(req, &turn, from);
             Ok(())
         }
     };
@@ -467,7 +467,20 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
             if text.chars().count() > 20000 {
                 return Err(bad("that message is too long"));
             }
-            Out::Chat(text, ids)
+            // the turn belongs to this character and conversation, and carries on if the window switches away
+            let character = paths::window_character();
+            let ws = s(&settings::load(), &["workspace"]).to_string();
+            let turn = turns::begin(&character, &conversations::active_id(), &ws).map_err(bad)?;
+            let t = turn.clone();
+            std::thread::spawn(move || {
+                turns::enter(Some(t.clone()));
+                if let Err(e) = agent::run_turn(&text, &t, &ids) {
+                    t.emit(json!({"type": "error", "message": e}));
+                }
+                t.finish();
+                turns::enter(None);
+            });
+            Out::Turn(turn, 0)
         }
         // ------------------------------------------------ file editing from the code panel
         // Saves what the user typed in the code view. Goes through the same tool pipeline as the companion's own
@@ -487,9 +500,23 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
             let (saved, msg) = tools::call("write_file", &json!({"path": rel, "content": content}), &mut ctx);
             if saved { ok(json!({"ok": true, "message": msg})) } else { bad(msg) }
         }
+        // Stop: the turn named, else the one in the conversation the window shows
         (Post, ["chat", "stop"]) => {
-            agent::cancel();
+            let b = read_json(req).unwrap_or(Value::Null);
+            let turn = match b["turn"].as_str().filter(|t| !t.is_empty()) {
+                Some(id) => turns::get(id),
+                None => turns::latest(&paths::window_character(), &conversations::active_id()),
+            };
+            if let Some(t) = turn.filter(|t| !t.done()) {
+                agent::cancel(&t);
+            }
             ok(json!({"ok": true}))
+        }
+        // ------------------------------------------------ turns running in the background (turns.rs)
+        (Get, ["turns"]) => ok(json!({"turns": turns_list()})),
+        (Get, ["turns", id, "stream"]) => {
+            let t = turns::get(id).ok_or_else(|| err(404, "that turn has ended"))?;
+            Out::Turn(t, q.get("from").and_then(|v| v.parse().ok()).unwrap_or(0))
         }
         (Get, ["history"]) => {
             let h = mind_store::history();
@@ -499,21 +526,22 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
         (Get, ["conversations"]) => {
             let mut l = conversations::list();
             l["busy"] = json!(agent::busy());
+            // every conversation of this character that is replying, and those waiting on an approval
+            let me = paths::window_character();
+            let mine: Vec<_> = turns::all().into_iter().filter(|t| t.character == me && !t.done()).collect();
+            l["running"] = json!(mine.iter().map(|t| t.conversation.clone()).collect::<Vec<_>>());
+            l["waiting"] = json!(mine.iter().filter(|t| approvals::MANAGER.waiting(&t.id) > 0).map(|t| t.conversation.clone()).collect::<Vec<_>>());
             ok(l)
         }
         // the chat's context meter, and its Compact button
         (Get, ["context"]) => ok(agent::context_info(&conversations::active_id())),
         (Post, ["context", "compact"]) => ok(agent::compact_now().map_err(bad)?),
         (Post, ["conversations"]) => {
-            if agent::busy() {
-                return Err(bad("Wait for the reply to finish (or press Stop) before starting a new conversation."));
-            }
+            // a reply still coming in the open conversation carries on there
             ok(json!({"conversation": conversations::create()}))
         }
         (Post, ["conversations", id, "activate"]) => {
-            if agent::busy() && *id != conversations::active_id() {
-                return Err(bad("Wait for the reply to finish (or press Stop) before switching conversations."));
-            }
+            // a turn running in the conversation left carries on in the background (turns.rs)
             let item = conversations::activate(id).ok_or_else(|| err(404, "no such conversation"))?;
             // back to the folder this conversation was working in, if it is still there
             let ws = item["workspace"].as_str().unwrap_or("");
@@ -527,12 +555,15 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
             ok(json!({"conversation": conversations::rename(id, b["title"].as_str().unwrap_or("")).map_err(bad)?}))
         }
         (Delete, ["conversations", id]) => {
-            if agent::busy() && *id == conversations::active_id() {
+            if turns::running(&paths::window_character(), id) {
                 return Err(bad("This conversation is still replying. Press Stop first."));
             }
             ok(conversations::delete(id).map_err(bad)?)
         }
         (Post, ["history", "clear"]) => {
+            if agent::busy() {
+                return Err(bad("This conversation is still replying. Press Stop first."));
+            }
             mind_store::clear_history();
             ok(json!({"ok": true}))
         }
@@ -642,13 +673,14 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
             ok(json!({"id": id, "list": characters::list()}))
         }
         (Post, ["characters", id, "activate"]) => {
-            if agent::busy() {
-                return Err(bad("Wait for the reply to finish (or press Stop) before switching."));
-            }
+            // her turns (and anyone else's) carry on in the background: each is pinned to its own character
             characters::activate(id).map_err(bad)?;
             ok(characters::list())
         }
         (Delete, ["characters", id]) => {
+            if turns::character_busy(id) {
+                return Err(bad("This character is still replying. Stop it first."));
+            }
             characters::delete(id).map_err(bad)?;
             ok(characters::list())
         }
@@ -839,8 +871,10 @@ fn provider_test() -> Value {
 }
 
 // ---------------------------------------------------------------- the chat stream (server-sent events)
-/// Answer a chat request with a stream: each event is written as its own HTTP chunk and flushed at once.
-pub fn chat_stream(req: Request, text: String, ids: Vec<String>) {
+/// Answer with a turn's events as server-sent events, from index `from` on: what has happened so far, then a `live`
+/// marker, then each new event as it comes, each as its own HTTP chunk, flushed at once. Ends when the turn does or
+/// the window stops listening (the turn carries on either way).
+fn turn_stream(req: Request, turn: &turns::Turn, from: usize) {
     let mut w = req.into_writer();
     let mut head = String::from("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n");
     for (k, v) in security_headers("/api/chat") {
@@ -850,27 +884,51 @@ pub fn chat_stream(req: Request, text: String, ids: Vec<String>) {
     if w.write_all(head.as_bytes()).and_then(|_| w.flush()).is_err() {
         return;
     }
-    let (tx, rx) = std::sync::mpsc::channel::<Value>();
-    let emit: agent::Emit = std::sync::Arc::new(move |ev: Value| {
-        let _ = tx.send(ev);
-    });
-    std::thread::spawn(move || {
-        if let Err(busy) = agent::run_turn(&text, emit.clone(), &ids) {
-            emit(json!({"type": "error", "message": busy}));
-        }
-    });
-    let mut alive = true;
-    for ev in rx {
-        if !alive {
-            continue; // the window went away: let the turn finish quietly
-        }
-        let data = format!("data: {ev}\n\n");
+    let mut send = |data: String| {
         let chunk = format!("{:x}\r\n{data}\r\n", data.len());
-        if w.write_all(chunk.as_bytes()).and_then(|_| w.flush()).is_err() {
-            alive = false;
+        w.write_all(chunk.as_bytes()).and_then(|_| w.flush()).is_ok()
+    };
+    let mut at = from;
+    let mut caught_up = false;
+    loop {
+        let (evs, done) = turn.events_from(at, std::time::Duration::from_secs(15));
+        at += evs.len();
+        let mut out: String = evs.iter().map(|e| format!("data: {e}\n\n")).collect();
+        if !caught_up {
+            caught_up = true;
+            out.push_str(&format!("data: {}\n\n", json!({"type": "live", "turn": turn.id, "at": at})));
+        }
+        // a quiet stretch (a long tool, an approval) still writes something, so a window that left is noticed
+        if out.is_empty() {
+            out = ": still working\n\n".into();
+        }
+        if !send(out) {
+            return;
+        }
+        if done {
+            let (rest, _) = turn.events_from(at, std::time::Duration::ZERO);
+            let tail: String = rest.iter().map(|e| format!("data: {e}\n\n")).collect();
+            if !tail.is_empty() && !send(tail) {
+                return;
+            }
+            break;
         }
     }
-    if alive {
-        let _ = w.write_all(b"0\r\n\r\n").and_then(|_| w.flush());
-    }
+    let _ = w.write_all(b"0\r\n\r\n").and_then(|_| w.flush());
+}
+
+/// Every turn running (or just ended), with whose it is, the conversation's title and whether it waits on you.
+fn turns_list() -> Vec<Value> {
+    let (me, conv) = (paths::window_character(), conversations::active_id());
+    turns::all()
+        .iter()
+        .map(|t| {
+            let mut v = t.info();
+            v["here"] = json!(t.character == me && t.conversation == conv); // the conversation the window shows
+            v["waiting"] = json!(approvals::MANAGER.waiting(&t.id));
+            v["title"] = json!(paths::with_character(&t.character, || conversations::title(&t.conversation)));
+            v["name"] = characters::read(&t.character)["name"].clone();
+            v
+        })
+        .collect()
 }

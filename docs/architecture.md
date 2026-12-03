@@ -78,7 +78,19 @@ in `<data>/task_times.json`.
 ## Conversations
 
 `conversations.rs`: an index (`<data>/mind/conversations/index.json`) and one file of messages per conversation. A
-turn writes to the conversation it started in. Each conversation remembers its folder; activating it restores that
+turn writes to the conversation it started in.
+
+**Turns in the background** (`turns.rs`): a turn belongs to the character and conversation it started in and runs on
+its own thread, pinned to that character (`paths::pin_character`: everything that reads `paths::active_character()`
+on that thread -- settings, the mind, conversations -- reads hers, whoever the window shows) and to its folder. Its
+events go into the turn's log; `POST /api/chat` and `GET /api/turns/<id>/stream?from=N` stream that log (what has
+happened so far, a `live` marker, then each event as it comes). So switching conversations or characters mid-turn
+only stops the window following: the turn carries on, and coming back replays it and follows it live again (the
+voice and the avatar react only to what happens after `live`). One turn per conversation; turns in different
+conversations, or of different characters, run side by side, each with its own Stop (`POST /api/chat/stop {turn}`)
+and its own approvals (each request carries its turn and goes into that turn's log). `GET /api/turns` lists them; the
+window polls it to keep the sidebar's dots and the character menu current and to say when one elsewhere finishes or
+is waiting for an OK. Each conversation remembers its folder; activating it restores that
 folder as the workspace. Memories, notes, thoughts and the personality are shared: it is one companion.
 
 ## The top bar and the agent's state
@@ -102,7 +114,7 @@ Her workspace folder and recent list are hers like her model (`CHAR_KEYS` + `SHA
 2026-11-28: `migrate_mika` moves that folder over once, and the general "Ember" palette became "Cinder" in the same pass.
 The avatars are made with `scripts/pack_avatar.py` (normal maps to 2K, meta: redistribution allowed, neutral names). Setup's Name stage shows the presets as cards plus "Create your own",
 which makes a blank character (removed again if a preset is picked while it is still unnamed). An install from before characters is moved into a character named after it. Switching
-(`POST /api/characters/<id>/activate`, refused mid-turn) reloads the window. Deleting moves the folder to
+(`POST /api/characters/<id>/activate`, fine mid-turn: see Turns in the background) reloads the window. Deleting moves the folder to
 `characters\.deleted`.
 
 ## Updates

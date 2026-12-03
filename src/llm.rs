@@ -448,7 +448,7 @@ impl Client {
     /// on the request; lines come back over the shared channel, tagged with this request's place in the race.
     fn spawn_request(&self, body: Value, images: bool, idx: usize, tx: std::sync::mpsc::Sender<(usize, Msg)>, stop: Arc<AtomicBool>) {
         let c = self.clone();
-        std::thread::spawn(move || {
+        crate::paths::spawn_pinned(move || {
             let mut r = match c.post(&body) {
                 Ok(r) => r,
                 Err(e) => {

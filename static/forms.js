@@ -964,6 +964,17 @@ export function approvalsForm(el, st) {
       <h3>Approvals</h3>
       <p class="lead">What ${nm()} can do without asking. <b>Ask</b> shows you a card with exactly what ${nm()} wants to do (a diff for
         file changes) and waits. Destructive commands always ask, whatever you set here.</p>
+      <label class="field"><span>When ${nm()} asks</span>
+        <select class="ap-mode">
+          <option value="ask"${s.approval_mode !== "auto" ? " selected" : ""}>Ask me every time</option>
+          <option value="auto"${s.approval_mode === "auto" ? " selected" : ""}>Auto: let routine, in-scope work go ahead</option>
+        </select>
+        <span class="hint">In <b>Auto</b>, ${nm()}'s model reviews each action first. Routine work you asked for, inside the
+          folder and easy to undo (editing project files, running its tests and builds), goes ahead and is noted in the chat.
+          Anything else still asks: deleting, anything outside the folder, pushing or uploading, installers, system changes,
+          or anything unclear. Destructive commands always ask.</span></label>
+      <label class="row"><input type="checkbox" class="ap-explain"${s.approval_explain !== false ? " checked" : ""}>
+        Explain each request in plain words <span class="hint">(${nm()}'s model writes what the action would actually do; one short extra request each time)</span></label>
       <table class="policies">${Object.entries(TOOL_INFO).map(([t, d]) => {
         const pol = s.approvals?.[t] || DEFAULTS[t];
         return `<tr><td><code>${t}</code></td><td class="hint">${d}</td><td><select data-t="${t}">
@@ -972,6 +983,12 @@ export function approvalsForm(el, st) {
       <h4>Always allowed</h4>
       <div class="list">${(s.always_allow || []).map((k) => `<div class="item"><code class="grow">${esc(k)}</code>
         <button class="danger" data-k="${esc(k)}">Forget</button></div>`).join("") || '<p class="hint">Nothing yet -- each "Always allow this" is remembered for exactly that tool and target.</p>'}</div>`;
+    el.querySelector(".ap-mode").addEventListener("change", async (e) => {
+      s = (await saveSettings({ approval_mode: e.target.value })).settings;
+    });
+    el.querySelector(".ap-explain").addEventListener("change", async (e) => {
+      s = (await saveSettings({ approval_explain: e.target.checked })).settings;
+    });
     qa(el, "select[data-t]").forEach((sel) => sel.addEventListener("change", async () => {
       s = (await saveSettings({ approvals: { ...(s.approvals || {}), [sel.dataset.t]: sel.value } })).settings;
     }));

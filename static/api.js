@@ -31,9 +31,9 @@ export async function api(path, { method = "GET", body, raw = false, signal } = 
 export const get = (p) => api(p);
 export const post = (p, body = {}) => api(p, { method: "POST", body });
 
-// POST that answers with server-sent events; calls onEvent for each one.
+// A request that answers with server-sent events (POST with a body, GET without); calls onEvent for each one.
 export async function stream(path, body, onEvent, signal) {
-  const r = await api(path, { method: "POST", body, raw: true, signal });
+  const r = await api(path, { method: body === undefined ? "GET" : "POST", body, raw: true, signal });
   if (!r.ok) {
     let msg = `HTTP ${r.status}`;
     try { const d = await r.json(); msg = d.detail || d.error || msg; } catch { /* */ }

@@ -18,6 +18,12 @@ use std::sync::{LazyLock, RwLock};
 static LOCATIONS: LazyLock<RwLock<Option<(PathBuf, PathBuf)>>> = LazyLock::new(|| RwLock::new(None));
 static ACTIVE: RwLock<Option<String>> = RwLock::new(None);
 
+thread_local! {
+    /// A character this thread works for, whoever is up in the window: a turn keeps going for its own character
+    /// when the user switches to another one (turns.rs).
+    static PINNED: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
 fn roaming() -> PathBuf {
     std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| home().join("AppData").join("Roaming"))
 }
@@ -111,8 +117,44 @@ fn active_file() -> PathBuf {
     data_dir().join("active_character")
 }
 
-/// The id of the character who is up ("" before characters::ensure has run on a new install).
+/// Make this thread work for one character (None: whoever is up). See PINNED.
+pub fn pin_character(id: Option<String>) {
+    PINNED.with(|p| *p.borrow_mut() = id);
+}
+
+pub fn pinned_character() -> Option<String> {
+    PINNED.with(|p| p.borrow().clone())
+}
+
+/// Run f as character `id` on this thread, then put things back.
+pub fn with_character<R>(id: &str, f: impl FnOnce() -> R) -> R {
+    let before = pinned_character();
+    pin_character(Some(id.to_string()));
+    let r = f();
+    pin_character(before);
+    r
+}
+
+/// std::thread::spawn, keeping this thread's pinned character in the new thread.
+pub fn spawn_pinned<F: FnOnce() + Send + 'static>(f: F) -> std::thread::JoinHandle<()> {
+    let pin = pinned_character();
+    std::thread::spawn(move || {
+        pin_character(pin);
+        f()
+    })
+}
+
+/// The id of the character this thread works for: the pinned one, else the one who is up in the window ("" before
+/// characters::ensure has run on a new install).
 pub fn active_character() -> String {
+    if let Some(p) = pinned_character() {
+        return p;
+    }
+    window_character()
+}
+
+/// The character who is up in the window, whatever this thread is pinned to.
+pub fn window_character() -> String {
     if let Some(a) = ACTIVE.read().unwrap().clone() {
         return a;
     }

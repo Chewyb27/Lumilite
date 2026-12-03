@@ -1,12 +1,13 @@
 // Conversations ("sessions"), in a collapsible sidebar on the left (as in Lumi): a new conversation, the list
 // grouped by when each was last used, a Select mode to delete several at once, a × on each row, and a double-click
-// (or F2) to rename. Each conversation remembers the folder it worked in; switching back restores it. The server
+// (or F2) to rename. Each conversation remembers the folder it worked in; switching back restores it. Switching
+// while one is replying is fine: it carries on, and its row keeps a dot until it's done. The server
 // keeps them (src/conversations.rs); this file only shows them.
 
 import { api, get, post, esc, toast } from "./api.js";
 
 const $ = (s) => document.querySelector(s);
-let opts = null, data = { active: "", conversations: [], busy: false };
+let opts = null, data = { active: "", conversations: [], busy: false, running: [], waiting: [] };
 let selecting = false;
 const selected = new Set();
 
@@ -46,7 +47,11 @@ function render() {
       last = g;
     }
     const row = document.createElement("div");
-    row.className = `sess-item${c.id === data.active ? " active" : ""}${c.id === data.active && data.busy ? " busy" : ""}`;
+    // a dot on every conversation replying (in the background too), amber when it waits for an approval
+    const running = (data.running || []).includes(c.id), waiting = (data.waiting || []).includes(c.id);
+    row.className = `sess-item${c.id === data.active ? " active" : ""}${running ? " busy" : ""}${waiting ? " waiting" : ""}`;
+    if (waiting) row.title = "Waiting for your OK";
+    else if (running) row.title = "Replying";
     row.setAttribute("role", "listitem");
     row.tabIndex = 0;
     row.dataset.id = c.id;
@@ -90,7 +95,7 @@ export async function refreshSessions() {
 
 async function open(id) {
   if (id === data.active) return;
-  if (opts.isBusy()) { toast("Wait for the reply to finish (or press Stop) before switching conversations."); return; }
+  // a reply still coming in this conversation carries on in the background; coming back shows it again
   try {
     await post(`/api/conversations/${encodeURIComponent(id)}/activate`);
     data.active = id;
@@ -100,7 +105,6 @@ async function open(id) {
 }
 
 async function create() {
-  if (opts.isBusy()) { toast("Wait for the reply to finish (or press Stop) first."); return; }
   try {
     await post("/api/conversations");
     await refreshSessions();
@@ -156,7 +160,7 @@ export function setSessionsOpen(open, save = true) {
   opts?.onResize?.();
 }
 
-/** opts: {isBusy(), onSwitch() (reload the chat and top bar), onResize(), open (bool)} */
+/** opts: {onSwitch() (reload the chat and top bar), onResize(), open (bool)} */
 export function initSessions(o) {
   opts = o;
   setSessionsOpen(o.open !== false, false);

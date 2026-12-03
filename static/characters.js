@@ -1,6 +1,7 @@
 // Characters (profiles): the menu on the name in the top bar, and Settings -> Characters. Each character has her own
 // memories, personality, conversations, look, avatar and voice (src/characters.rs); switching reloads the window
-// so everything (palette, avatar, mind map, chat) comes up as hers.
+// so everything (palette, avatar, mind map, chat) comes up as hers. A character's reply still coming carries on
+// when you switch away (src/turns.rs); the menu marks who is busy.
 
 import { api, get, post, esc, toast } from "./api.js";
 import * as palettes from "./palettes.js";
@@ -24,7 +25,7 @@ async function create(preset = "", name = "") {
   } catch (e) { toast(e.message, 8000); return null; }
 }
 
-/** The menu under the name in the top bar. opts: {isBusy(), state(), openSettings(tab)} */
+/** The menu under the name in the top bar. opts: {state(), openSettings(tab)} */
 export function initCharacterMenu(opts) {
   const who = document.querySelector(".who");
   const menu = document.createElement("div");
@@ -37,13 +38,20 @@ export function initCharacterMenu(opts) {
   who.tabIndex = 0;
   const close = () => { menu.hidden = true; };
   const open = async () => {
-    let list;
+    let list, turns = [];
     try { list = await get("/api/characters"); } catch (e) { toast(e.message); return; }
+    try { turns = (await get("/api/turns")).turns.filter((t) => !t.done); } catch { /* none */ }
+    const status = (id) => {
+      const mine = turns.filter((t) => t.character === id);
+      if (!mine.length) return "";
+      const w = mine.some((t) => t.waiting);
+      return `<span class="ch-busy${w ? " waiting" : ""}" title="${w ? "Waiting for your OK" : "Replying"}">●</span>`;
+    };
     const st = opts.state();
     menu.innerHTML = `${list.characters.map((c) => `
         <button class="ch-item${c.active ? " on" : ""}" data-id="${esc(c.id)}">${swatch(c, st)}
           <span class="ch-text"><b>${esc(c.name || c.id)}</b><span>${esc(c.tagline || (c.has_avatar ? "" : "no avatar yet"))}</span></span>
-          ${c.active ? '<span class="ch-tick">✓</span>' : ""}</button>`).join("")}
+          ${status(c.id)}${c.active ? '<span class="ch-tick">✓</span>' : ""}</button>`).join("")}
       <div class="ch-sep"></div>
       <button class="ch-act" data-a="new">+ New character…</button>
       <button class="ch-act" data-a="manage">Manage characters…</button>`;
@@ -54,7 +62,6 @@ export function initCharacterMenu(opts) {
     menu.querySelectorAll(".ch-item").forEach((b) => b.addEventListener("click", () => {
       close();
       if (b.classList.contains("on")) return;
-      if (opts.isBusy()) { toast("Wait for the reply to finish (or press Stop) before switching."); return; }
       switchTo(b.dataset.id);
     }));
     menu.querySelector('[data-a="new"]').addEventListener("click", async () => {

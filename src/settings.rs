@@ -30,6 +30,8 @@ pub fn defaults() -> Value {
         "git_level": "commit",
         "approvals": {},
         "always_allow": [],
+        "approval_mode": "ask",
+        "approval_explain": true,
         "workspace": "",
         "recent_workspaces": [],
         "voice": {"engine": "none", "reference": "", "design_prompt": "", "fish_reference_id": "",
@@ -185,6 +187,7 @@ fn validate(st: &Value) -> Result<(), String> {
             }
         }
     }
+    one_of(s(st, &["approval_mode"]), &["ask", "auto"], "approval_mode")?;
     one_of(s(st, &["vision", "native"]), &["auto", "yes", "no"], "vision.native")?;
     match st["vision"]["models"].as_array() {
         Some(m) if m.len() <= 6 && m.iter().all(|x| x.as_str().is_some_and(|s| !s.is_empty())) => {}

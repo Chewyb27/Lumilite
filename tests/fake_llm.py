@@ -7,6 +7,8 @@ Behaviour per request (decided from the conversation it is sent):
   * user asked to "search the web" -> web_search
   * otherwise / after a tool result -> a thought and a plain reply that mentions what came back
   * a reflection prompt ("personality sheet") -> JSON with a sheet, and a journal line
+  * an approval review ("safety reviewer") -> JSON: allow, unless it pushes or leaves the workspace
+  * "slowly" -> a plain reply streamed slowly (a turn still running when a test looks)
 
     python tests/fake_llm.py --port 8099
 """
@@ -42,6 +44,13 @@ def _plan(body: dict):
     if images and body.get("model") != "fake-vision":
         return {"status": 400, "error": "this model does not accept images"}
     asked = " ".join(_text(m.get("content")) for m in msgs if m.get("role") == "user").lower()
+    if "safety reviewer" in last_user:     # an approval's review (approvals.rs): risky things ask, the rest may go
+        action = last_user.split("Tool: ", 1)[-1].lower()    # not the rules, which mention pushing too
+        risky = "push" in action or "../" in action
+        return {"content": "<think>Checking.</think>" + json.dumps({
+            "explain": "Saves a short greeting to hello.txt in your project folder. You can delete the file to undo it.",
+            "risk": "high" if risky else "low", "verdict": "ask" if risky else "allow",
+            "why": "It's a risky step." if risky else "It's the small file you asked for."})}
     if "personality sheet" in last_user:   # first: the reflection prompt quotes earlier messages
         return {"content": json.dumps({"personality": "Opinions & stances:\n- Prefers small functions\nRunning bits:\n- Calls YAML 'the whitespace swamp'",
                                        "journal": "We wrote a hello file together."})}
@@ -55,6 +64,9 @@ def _plan(body: dict):
         if not tool_results:
             return {"content": "", "tool": ("read_file", {"path": "hello.txt"})}
         return {"content": f"It says: {tool_results[-1]['content'][:60]}"}
+    # takes its time (a turn that is still running when the test looks)
+    if "slowly" in cur and not tool_results:
+        return {"content": "Thinking about it slowly, step by step, so this takes a while.", "delay": 0.4}
     # answers a question, gets no nudge
     if "just chat" in cur:
         return {"content": "Sure -- what's on your mind?"}
@@ -143,6 +155,9 @@ class Handler(BaseHTTPRequestHandler):
         text = plan["content"]
         for i in range(0, len(text), 7):            # small chunks: exercises the thought stripper
             send({"choices": [{"delta": {"content": text[i:i + 7]}}]})
+            if plan.get("delay"):
+                import time
+                time.sleep(plan["delay"])
         if plan.get("tool"):
             name, args = plan["tool"]
             a = json.dumps(args)

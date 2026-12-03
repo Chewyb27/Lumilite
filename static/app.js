@@ -490,11 +490,39 @@ function colourDiff(text) {
     : l.startsWith("-") && !l.startsWith("---") ? `<span class="diff-del">${l}</span>` : l)).join("\n");
 }
 
+const RISK_WORDS = { low: "Low risk", medium: "Medium risk", high: "High risk" };
+// What the action would actually do, in plain words (the model's review, src/approvals.rs): shown when it arrives.
+function explainHtml(req) {
+  if (req.explain) {
+    return `${req.risk ? `<span class="risk ${esc(req.risk)}">${esc(RISK_WORDS[req.risk] || req.risk)}</span> ` : ""}${esc(req.explain)}`
+      + (req.auto_why ? `<div class="auto-why">Auto mode is asking you because: ${esc(req.auto_why)}</div>` : "");
+  }
+  return req.explaining ? '<span class="pending">Working out what this would do…</span>' : "";
+}
+function showApprovalInfo(ev) {
+  const el = log.querySelector(`.approval[data-id="${CSS.escape(ev.id || "")}"] .explain`);
+  if (!el) return;
+  el.innerHTML = explainHtml({ explain: ev.explain, risk: ev.risk });
+  el.hidden = !ev.explain;
+}
+// Auto mode let an action go ahead without asking: a one-line note in the chat says so (and why).
+function addAutoApproved(ev) {
+  const el = document.createElement("div");
+  el.className = "auto-ok";
+  el.innerHTML = `<b>Auto-approved</b> · ${esc(ev.summary || ev.tool)}${ev.explain ? `<div class="hint">${esc(ev.explain)}</div>` : ""}`;
+  el.title = ev.why || "";
+  log.appendChild(el);
+  if (nearBottom()) scrollDown();
+}
+
 function addApproval(req) {
   const el = document.createElement("div");
   el.className = `approval${req.dangerous ? " dangerous" : ""}`;
+  el.dataset.id = req.id;
+  const explain = explainHtml(req);
   el.innerHTML = `
     <h4>${req.dangerous ? `⚠ Destructive -- ${esc(aiName())} has to ask every time` : `${esc(aiName())} would like to`} · ${esc(req.tool)}</h4>
+    <div class="explain"${explain ? "" : " hidden"}>${explain}</div>
     <div class="what">${esc(req.summary)}</div>
     ${req.detail && req.detail !== req.summary ? `<pre>${colourDiff(req.detail)}</pre>` : ""}
     <div class="row">
@@ -541,22 +569,53 @@ function addError(message, text, files) {
 
 async function send(text, files = [], { retry = false } = {}) {
   if (busy || (!text.trim() && !files.length)) return;
-  busy = true;
-  $(".send").disabled = true;
-  $(".stop").hidden = false;
   if (!retry) addMsg("user", text, null, files);
   log.querySelector(".empty")?.remove();
-  setAgentState("thinking");
   setTimeout(refreshSessions, 400);      // the conversation's title and its "replying" dot
-  let bubble = null, said = "", failed = false, raf = 0;
+  await followTurn((onEvent, signal) => stream("/api/chat", { text, attachments: files.map((f) => f.id) }, onEvent, signal), { text, files });
+}
+
+// The window follows one turn at a time: the one in the conversation it shows. Leaving (another conversation, or
+// another character) only stops following; the turn carries on on the server (src/turns.rs), and coming back
+// replays what it has done so far, then follows it live again.
+let following = null, followGen = 0;
+function leaveTurn() {
+  followGen++;
+  controller?.abort();
+  controller = null;
+  following = null;
+  busy = false;
+  $(".send").disabled = false;
+  $(".stop").hidden = true;
+  setAgentState("idle");
+}
+
+/** open(onEvent, signal) streams the turn's events. replay: rejoining a turn that was already running (its events so
+ * far come first, then a "live" marker); pending: the approval ids still open (only those are shown again). */
+async function followTurn(open, { text = "", files = [], replay = false, pending = new Set() } = {}) {
+  const gen = ++followGen;
+  controller?.abort();      // following another one (the chat was reloaded): stop listening to it
+  busy = true;
+  following = { turn: null };
+  $(".send").disabled = true;
+  $(".stop").hidden = false;
+  setAgentState("thinking");
+  let bubble = null, said = "", failed = false, raf = 0, live = !replay;
   const tasks = turnTasks();
   const thinking = thinkingStream();
-  const voice = $(".speak").checked ? speechFeeder() : null;
+  let voice = live && $(".speak").checked ? speechFeeder() : null;
   const drawReply = () => { raf = 0; if (bubble) { const stick = nearBottom(); bubble.innerHTML = md(said); if (stick) scrollDown(); } };
   controller = new AbortController();
+  // the avatar reacts to what happens now, not to a replay
+  const room = { ripple: (k) => { if (live) app.room.ripple(k); }, react: (k) => { if (live) app.room.react(k); } };
   try {
-    await stream("/api/chat", { text, attachments: files.map((f) => f.id) }, (ev) => {
+    await open((ev) => {
+      if (gen !== followGen) return;      // left this turn
       switch (ev.type) {
+        case "live":          // caught up with what the turn has done so far: from here on it's happening now
+          following.turn = ev.turn;
+          if (!live) { live = true; voice = $(".speak").checked ? speechFeeder() : null; scrollDown(); }
+          break;
         case "phase":
           tasks.phase(ev);
           ctxMeter.live(ev.context_tokens);
@@ -594,7 +653,7 @@ async function send(text, files = [], { retry = false } = {}) {
             bubble = null; said = "";
             tasks.toolStart(ev);
             setAgentState("working", `Working · ${toolLabel(ev.name, ev.summary).label}`);
-            app.room.ripple("ripple");
+            room.ripple("ripple");
           } else {
             const el = tasks.toolEnd(ev);
             if (ev.image) {      // a screenshot the companion took: show it (fetched with the token, as <img src> can't send it)
@@ -613,10 +672,17 @@ async function send(text, files = [], { retry = false } = {}) {
           }
           break;
         case "approval":
+          if (!live && !pending.has(ev.id)) break;      // answered while the window was elsewhere
           tasks.waiting(ev);
           addApproval(ev);
           setAgentState("waiting");
-          app.room.react("notice");
+          room.react("notice");
+          break;
+        case "approval_info":
+          showApprovalInfo(ev);
+          break;
+        case "auto_approved":
+          addAutoApproved(ev);
           break;
         case "done":
           thinking.end();
@@ -625,8 +691,8 @@ async function send(text, files = [], { retry = false } = {}) {
           if (!bubble && ev.stats) bubble = [...log.querySelectorAll(".msg.ai")].pop();
           addStats(bubble, ev.stats);
           ctxMeter.live(ev.stats?.context_tokens, ev.stats?.context_limit);
-          app.room.ripple("done");
-          app.room.react("done");
+          room.ripple("done");
+          room.react("done");
           voice?.finish();
           break;
         case "error":
@@ -634,24 +700,31 @@ async function send(text, files = [], { retry = false } = {}) {
           tasks.end(false);
           addError(ev.message, text, files);
           failed = true;
-          app.room.react("error");
+          room.react("error");
           break;
       }
     }, controller.signal);
   } catch (e) {
+    if (gen !== followGen) return;
     tasks.end(false);
-    if (e.name !== "AbortError") { addError(e.message || String(e), text, files); failed = true; app.room.react("error"); }
+    if (e.name !== "AbortError") { addError(e.message || String(e), text, files); failed = true; room.react("error"); }
   } finally {
-    busy = false;
-    $(".send").disabled = false;
-    $(".stop").hidden = true;
-    setAgentState(failed ? "error" : "idle");
-    if (failed) setTimeout(() => { if (!busy) setAgentState("idle"); }, 6000);
-    refresh().catch(() => {});
-    ctxMeter.refresh();     // what the next message starts with (this turn's tool results aren't carried over)
-    refreshSessions();
-    mindPoll.nodesNow();
+    if (gen === followGen) finishFollow(failed);
   }
+}
+
+function finishFollow(failed) {
+  following = null;
+  controller = null;
+  busy = false;
+  $(".send").disabled = false;
+  $(".stop").hidden = true;
+  setAgentState(failed ? "error" : "idle");
+  if (failed) setTimeout(() => { if (!busy) setAgentState("idle"); }, 6000);
+  refresh().catch(() => {});
+  ctxMeter.refresh();     // what the next message starts with (this turn's tool results aren't carried over)
+  refreshSessions();
+  mindPoll.nodesNow();
 }
 
 async function loadHistory() {
@@ -680,8 +753,48 @@ async function loadHistory() {
       if (used || m.took) addStats(el, { tools: used, seconds: m.took });
     }
   }
-  // a turn still waiting on you (the window reloaded mid-turn): its approvals come back
-  try { for (const req of (await get("/api/approvals")).pending) addApproval(req); } catch { /* none */ }
+  // a turn still running in this conversation (the window switched away and back, or reloaded): rejoin it
+  let pending = [];
+  try { pending = (await get("/api/approvals")).pending; } catch { /* none */ }
+  for (const req of pending) if (!req.turn) addApproval(req);       // asked outside a turn (a save from the code panel)
+  await rejoinTurn(history, new Set(pending.map((r) => r.id)));
+}
+
+async function rejoinTurn(history, pending) {
+  let turn = null;
+  try { turn = (await get("/api/turns")).turns.find((t) => t.here); } catch { return; }
+  // one that has just ended counts only if its reply isn't in the history yet
+  if (!turn || (turn.done && history.at(-1)?.role !== "user")) return;
+  log.querySelector(".empty")?.remove();
+  const text = history.at(-1)?.role === "user" ? history.at(-1).content : "";
+  followTurn((onEvent, signal) => stream(`/api/turns/${encodeURIComponent(turn.id)}/stream`, undefined, onEvent, signal),
+    { text, replay: true, pending });
+}
+
+// ---------------------------------------------------------------- turns elsewhere
+// Turns in other conversations and of other characters run on while the window is away. Every few seconds: keep the
+// sidebar's dots current, and say when one finishes or starts waiting for an approval.
+function watchTurns() {
+  let seen = new Map(), first = true;
+  const tick = async () => {
+    let turns;
+    try { turns = (await get("/api/turns")).turns; } catch { return; }
+    let changed = seen.size !== turns.length;
+    for (const t of turns) {
+      const before = seen.get(t.id);
+      const where = `${t.name || "Your AI"} in "${t.title || "a conversation"}"`;
+      if (!first && !t.here) {
+        if (t.done && before && !before.done) toast(t.failed ? `${where} stopped with an error.` : `${where} has finished.`, 7000);
+        if (!t.done && t.waiting && !before?.waiting) toast(`${where} is waiting for your OK.`, 9000);
+      }
+      if (!before || before.done !== t.done || before.waiting !== t.waiting) changed = true;
+    }
+    seen = new Map(turns.map((t) => [t.id, t]));
+    first = false;
+    if (changed) refreshSessions();
+  };
+  tick();
+  setInterval(tick, 3000);
 }
 
 // ---------------------------------------------------------------- layout: focus + drag bars
@@ -761,10 +874,10 @@ async function start() {
   loadDurations();
   const st = await refresh();
   initSessions({
-    isBusy: () => busy,
     open: st.settings.ui?.sessions_open !== false,
     // another conversation: its messages, and the folder it worked in (the top bar), and the map's thoughts
-    onSwitch: async () => { await refresh(); await loadHistory(); mindPoll.nodesNow(); },
+    // a reply still coming in the conversation left carries on in the background
+    onSwitch: async () => { leaveTurn(); await refresh(); await loadHistory(); mindPoll.nodesNow(); },
     onResize: () => setTimeout(() => app.map?.resize(), 240),
   });
   applyLook(st.settings);
@@ -807,10 +920,11 @@ async function start() {
   $(".composer-input").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $(".composer").requestSubmit(); }
   });
-  $(".stop").addEventListener("click", () => post("/api/chat/stop").catch(() => {}));
+  $(".stop").addEventListener("click", () => post("/api/chat/stop", { turn: following?.turn || "" }).catch(() => {}));
   $(".ws").addEventListener("click", pickWorkspace);
   $(".settings-btn").addEventListener("click", () => openSettings());
-  initCharacterMenu({ isBusy: () => busy, state: () => app.state, openSettings: (t) => openSettings(t) });
+  initCharacterMenu({ state: () => app.state, openSettings: (t) => openSettings(t) });
+  watchTurns();
   $(".update-pill").addEventListener("click", () => openSettings("about"));
   // a newer build waiting? the top bar says so (checked a little after start, then every few hours)
   const checkUpdate = () => get("/api/update").then((u) => { $(".update-pill").hidden = !u.available; }).catch(() => {});

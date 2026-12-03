@@ -119,7 +119,8 @@ impl Gateway {
         let pending: Arc<Mutex<HashMap<u64, Sender<Value>>>> = Arc::default();
         let closed = Arc::new(AtomicBool::new(false));
         let (p2, c2, reply) = (pending.clone(), closed.clone(), out_tx.clone());
-        std::thread::spawn(move || {
+        // carries the turn, so the approvals Hermes asks for reach the turn that is running
+        crate::turns::spawn(move || {
             let mut said_ready = false;
             loop {
                 while let Ok(m) = out_rx.try_recv() {
@@ -150,7 +151,7 @@ impl Gateway {
                             }
                         } else if let Some(method) = msg["method"].as_str().and_then(|m| m.strip_prefix("srq-")) {
                             let (method, params, id, reply) = (method.to_string(), msg["params"].clone(), msg["id"].clone(), reply.clone());
-                            std::thread::spawn(move || {
+                            crate::turns::spawn(move || {
                                 let resp = match answer_request(&method, &params) {
                                     Ok(r) => json!({"jsonrpc": "2.0", "id": id, "result": r}),
                                     Err(e) => json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32603, "message": e.chars().take(200).collect::<String>()}}),

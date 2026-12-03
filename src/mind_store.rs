@@ -256,6 +256,13 @@ pub fn terms(text: &str) -> HashSet<String> {
 
 /// The memories and notes most related to `query` (word overlap; pinned memories always first). Emits one recall
 /// event per store, so the map lights the stars that were used.
+/// How often a node has been recalled before, as a small ranking bonus (same shape as the mind map's importance weight).
+fn recall_boost(node_id: &str) -> f64 {
+    let counts = events::recall_counts();
+    let times = counts.get(node_id).map(|x| x.0).unwrap_or(0) as f64;
+    0.5 * (times.ln_1p() / 20f64.ln_1p()).min(1.0)
+}
+
 pub fn recall(query: &str, limit: usize, include_secret: bool) -> Vec<Value> {
     let q = terms(query);
     let overlap = |t: &str| q.intersection(&terms(t)).count() as f64;
@@ -264,19 +271,21 @@ pub fn recall(query: &str, limit: usize, include_secret: bool) -> Vec<Value> {
         if bv(&m, "secret") && !include_secret {
             continue;
         }
-        let score = if bv(&m, "pinned") { 10.0 } else { 0.0 } + overlap(sv(&m, "text"));
+        let node = format!("mem:{}", sv(&m, "id"));
+        let score = if bv(&m, "pinned") { 10.0 } else { 0.0 } + overlap(sv(&m, "text")) + recall_boost(&node);
         if score > 0.0 {
-            out.push((score, json!({"node": format!("mem:{}", sv(&m, "id")), "store": "memory", "text": sv(&m, "text"), "secret": bv(&m, "secret")})));
+            out.push((score, json!({"node": node, "store": "memory", "text": sv(&m, "text"), "secret": bv(&m, "secret")})));
         }
     }
     for k in knowledge(true) {
         if bv(&k, "secret") && !include_secret {
             continue;
         }
+        let node = format!("kb:{}", sv(&k, "id"));
         let content = sv(&k, "content");
-        let score = 2.0 * overlap(sv(&k, "title")) + overlap(&cut(content, 2000));
+        let score = 2.0 * overlap(sv(&k, "title")) + overlap(&cut(content, 2000)) + recall_boost(&node);
         if score > 1.0 {
-            out.push((score, json!({"node": format!("kb:{}", sv(&k, "id")), "store": "kb", "title": sv(&k, "title"),
+            out.push((score, json!({"node": node, "store": "kb", "title": sv(&k, "title"),
                                     "text": cut(content, 1200), "secret": bv(&k, "secret")})));
         }
     }

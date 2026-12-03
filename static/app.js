@@ -48,10 +48,28 @@ export function setVoiceVolume(v, muted = voiceMuted) {
   localStorage.setItem("voiceMuted", voiceMuted ? "1" : "0");
   if (gainNode) gainNode.gain.value = getVoiceVolume();
 }
+// Each queued clip is {text, msg}: msg says which chat message it belongs to, so Skip can drop the rest of one
+// message (every clip of it, queued, being fetched, or still to be written) and carry on with the next message.
 const speakQueue = [];
-speakQueue.spoken = [];      // the text of each clip, in order, so the avatar can time gestures to it
-let speakBusy = false;
-function nextChunk() { const t = speakQueue.shift(); speakQueue.spoken.push(t); return t; }
+speakQueue.spoken = [];      // each clip being fetched, in order, so the avatar can time gestures to what it says
+let speakBusy = false, msgSeq = 0, playingSrc = null, playingMsg = null;
+const skippedMsgs = new Set();
+export const newSpeechMessage = () => ++msgSeq;
+function nextChunk() { const c = speakQueue.shift(); speakQueue.spoken.push(c); return c; }
+// Skip: stop the message being spoken now and drop what is left of it; the next message plays from its start.
+export function skipSpeechMessage() {
+  const m = playingMsg ?? speakQueue.spoken[0]?.msg ?? speakQueue[0]?.msg;
+  if (m == null) return;
+  skippedMsgs.add(m);
+  for (let i = speakQueue.length - 1; i >= 0; i--) if (speakQueue[i].msg === m) speakQueue.splice(i, 1);
+  if (playingMsg === m) { try { playingSrc?.stop(); } catch { /* already ended */ } }
+  voiceControls();
+}
+// The Skip button shows only while there is something to skip.
+function voiceControls() {
+  const b = document.querySelector(".voice-skip");
+  if (b) b.disabled = !(playingSrc || speakQueue.length || speakQueue.spoken.length);
+}
 // A reply is spoken a sentence or two at a time: the first sentence starts playing as soon as it is ready instead of
 // after the whole reply has been rendered, and the next piece is prepared while the current one plays.
 export function speechChunks(text, max = 240) {
@@ -68,17 +86,20 @@ const fetchSpeech = (text) => {
   p.catch(() => {});
   return p;
 };
-export async function speak(text) {
+/** msg: the chat message this text belongs to (newSpeechMessage()); each call is its own message if left out. */
+export async function speak(text, msg = newSpeechMessage()) {
+  if (skippedMsgs.has(msg)) return;          // the rest of a message that was skipped while it was still being written
   const clean = String(text || "").replace(/```[\s\S]*?```/g, " (code) ").replace(/[*_`#>]/g, "").trim();
   if (!clean) return;
-  speakQueue.push(...speechChunks(clean));
+  speakQueue.push(...speechChunks(clean).map((t) => ({ text: t, msg })));
+  voiceControls();
   if (speakBusy) return;
   speakBusy = true;
   // Keep a couple of clips fetching ahead of playback, so the voice never sits silent waiting for the
   // next clip to be generated -- including clips that arrive from a later message mid-stream.
   let inflight = [];
   const pump = () => {
-    while (inflight.length < 2 && speakQueue.length) inflight.push(fetchSpeech(nextChunk()));
+    while (inflight.length < 2 && speakQueue.length) inflight.push(fetchSpeech(nextChunk().text));
   };
   try {
     pump();
@@ -96,10 +117,15 @@ export async function speak(text) {
         break;
       }
       const audio = await r.arrayBuffer();
-      const said = speakQueue.spoken.shift() || "";
+      const clip = speakQueue.spoken.shift() || { text: "", msg: null };
       pump();
-      await playAudio(audio, said);
+      if (!skippedMsgs.has(clip.msg)) {
+        playingMsg = clip.msg;
+        await playAudio(audio, clip.text);
+        playingMsg = null;
+      }
       pump();
+      voiceControls();
     }
   } catch (e) {
     speakQueue.length = 0;
@@ -107,12 +133,14 @@ export async function speak(text) {
     toast(`The voice stopped: ${e.message || e}. Open Settings → Voice to check it.`, 12000);
   } finally {
     speakBusy = false;
+    playingMsg = null;
+    voiceControls();
   }
 }
 // Speaking while the reply streams in: each complete sentence goes to the voice as soon as it has arrived (code blocks
 // are skipped), so the first words play while the rest is still being written. finish() sends whatever is left.
 function speechFeeder() {
-  let buf = "", inCode = false, said = false;
+  let buf = "", inCode = false, said = false, msg = newSpeechMessage();
   const flush = (all) => {
     // drop fenced code: everything between ``` pairs
     let out = "";
@@ -128,13 +156,14 @@ function speechFeeder() {
     if (m > 0) {
       const piece = pendingSpeech.slice(0, m);
       pendingSpeech = pendingSpeech.slice(m);
-      if (piece.trim() && /\w/.test(piece)) { said = true; speak(piece); }
+      if (piece.trim() && /\w/.test(piece)) { said = true; speak(piece, msg); }
     }
   };
   let pendingSpeech = "";
   return {
     feed(t) { buf += t; flush(false); },
-    finish() { flush(true); return said; },
+    // the end of a chat bubble: what follows is the next message (Skip stops at its start)
+    finish() { flush(true); msg = newSpeechMessage(); return said; },
   };
 }
 // Voice setup runs in the background on the server; wherever the user is, say when it finishes or stops.
@@ -162,8 +191,16 @@ export async function playAudio(arrayBuffer, text = "") {
     src.buffer = buf;
     src.connect(analyser);
     speakingNow++;
+    playingSrc = src;
+    voiceControls();
     app.room?.speak(text, buf.duration);
-    src.onended = () => { speakingNow--; if (!speakingNow) app.room?.speak(null); done(); };
+    src.onended = () => {
+      speakingNow--;
+      if (playingSrc === src) playingSrc = null;
+      if (!speakingNow) app.room?.speak(null);
+      voiceControls();
+      done();
+    };
     src.start();
   });
 }
@@ -955,6 +992,8 @@ async function start() {
   paintMute();
   vol.addEventListener("input", () => { setVoiceVolume(parseFloat(vol.value)); if (voiceMuted && parseFloat(vol.value) > 0) setVoiceVolume(voiceVolume, false); paintMute(); });
   mute.addEventListener("click", () => { setVoiceVolume(voiceVolume, !voiceMuted); paintMute(); });
+  $(".voice-skip").addEventListener("click", skipSpeechMessage);
+  voiceControls();
   document.addEventListener("keydown", (e) => {
     if (e.key.toLowerCase() === "f" && !/input|textarea|select/i.test(document.activeElement.tagName)) setFocus(view !== "map");
   });

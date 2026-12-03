@@ -464,6 +464,8 @@ body.sessions-closed .sessions { margin-left: -236px; opacity: 0; pointer-events
 .voice-volume { width: 72px; accent-color: var(--accent, #7c6cff); cursor: pointer; }
 .voice-mute { font-size: 15px; line-height: 1; padding: 2px 4px; }
 .voice-mute[aria-pressed="true"] { opacity: 0.55; }
+.voice-skip { font-size: 14px; line-height: 1; padding: 2px 4px; }
+.voice-skip:disabled { opacity: 0.35; cursor: default; }
 
 .notes-view { flex: 1; min-height: 0; display: flex; padding: 8px; }
 .notes-view[hidden] { display: none; }

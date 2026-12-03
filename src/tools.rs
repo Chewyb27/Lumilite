@@ -26,10 +26,7 @@ pub enum PathErr {
     Tool(String),
 }
 
-enum Fail {
-    Refused(String),
-    Failed(String),
-}
+pub use crate::tool_trait::ToolError as Fail;
 impl From<PathErr> for Fail {
     fn from(e: PathErr) -> Self {
         match e {
@@ -556,7 +553,11 @@ pub fn summary(name: &str, a: &Value, ctx: &Ctx) -> String {
     if crate::mcp::is_mcp(name) {
         return crate::mcp::gate(name, a, &ctx.settings).map(|g| g.0).unwrap_or_else(|_| name.to_string());
     }
-    gate(name, a, ctx).map(|g| g.0).unwrap_or_else(|_| name.to_string())
+    crate::tool_trait::registry()
+        .get(name)
+        .and_then(|t| t.gate(a, ctx).ok())
+        .map(|g| g.0)
+        .unwrap_or_else(|| name.to_string())
 }
 
 /// A tool in another program (MCP): the same approvals as the built-in tools, then the server runs it.
@@ -582,18 +583,48 @@ pub fn call(name: &str, args: &Value, ctx: &mut Ctx) -> (bool, String) {
     if crate::mcp::is_mcp(name) {
         return call_mcp(name, args, ctx);
     }
-    if !NAMES.contains(&name) {
+    let Some(tool) = crate::tool_trait::registry().get(name).cloned() else {
         return (false, format!("There's no tool called {name}."));
-    }
+    };
     let res = (|| -> Result<String, Fail> {
-        let (summary, detail, key, dangerous, refuse) = gate(name, args, ctx)?;
+        let (summary, detail, key, dangerous, refuse) = tool.gate(args, ctx)?;
         MANAGER.check(&Gate { tool: name, summary, detail, key, dangerous, refuse }).map_err(|Refused(r)| Fail::Refused(r))?;
-        run_tool(name, args, ctx)
+        tool.call(args, ctx)
     })();
     match res {
         Ok(t) => (true, t),
         Err(Fail::Refused(r)) => (false, format!("Not done: {r}")),
         Err(Fail::Failed(f)) => (false, format!("Failed: {f}")),
+    }
+}
+
+/// A built-in tool: delegates to the same gate/run logic as before, so behaviour is unchanged.
+struct BuiltinTool {
+    name: &'static str,
+}
+
+impl crate::tool_trait::Tool for BuiltinTool {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    fn schema(&self) -> Value {
+        schema(self.name)
+    }
+
+    fn gate(&self, args: &Value, ctx: &Ctx) -> Result<(String, String, String, bool, String), Fail> {
+        gate(self.name, args, ctx)
+    }
+
+    fn call(&self, args: &Value, ctx: &mut Ctx) -> Result<String, Fail> {
+        run_tool(self.name, args, ctx)
+    }
+}
+
+/// Register all built-in tools in the registry. Called once by `tool_trait::registry()`.
+pub fn register_builtin_tools(reg: &mut crate::tool_trait::Registry) {
+    for name in NAMES {
+        reg.register(std::sync::Arc::new(BuiltinTool { name }));
     }
 }
 
@@ -664,8 +695,10 @@ the result says which start= to pass to read on. Read only as much as you need. 
     }
 }
 
+/// Schemas for the given tool names, in the order given. Kept for callers that need a subset.
+#[allow(dead_code)]
 pub fn schemas(names: &[&str]) -> Vec<Value> {
-    names.iter().map(|n| schema(n)).collect()
+    names.iter().filter_map(|n| crate::tool_trait::registry().get(n)).map(|t| t.schema()).collect()
 }
 
 #[cfg(test)]

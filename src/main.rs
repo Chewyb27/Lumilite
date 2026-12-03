@@ -45,6 +45,7 @@ mod vision;
 mod voice;
 mod websearch;
 mod zip;
+mod tool_trait;
 
 use std::sync::atomic::Ordering;
 

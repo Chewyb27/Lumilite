@@ -144,7 +144,7 @@ pub fn context_window(st: &Value) -> u64 {
 fn context_used(conv: &str, st: &Value) -> u64 {
     let ws = s(st, &["workspace"]).to_string();
     let system = persona::system_prompt(st, &ws, &[], false, true);
-    let tools = if ws.is_empty() { 0 } else { tools::schemas(tools::NAMES).iter().map(|t| t.to_string().len()).sum::<usize>() / 4 };
+    let tools = if ws.is_empty() { 0 } else { crate::tool_trait::registry().schemas().iter().map(|t| t.to_string().len()).sum::<usize>() / 4 };
     (system.len() / 4) as u64 + tools as u64 + approx_tokens(&past(conv))
 }
 
@@ -646,11 +646,11 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
     let mut client = llm::from_settings(st);
     let main_model = client.model.clone();
     let ws = s(st, &["workspace"]).to_string();
-    let mut names: Vec<&str> = if ws.is_empty() { vec!["remember", "recall", "read_upload", "web_search", "read_page"] } else { tools::NAMES.to_vec() };
-    if names.contains(&"screenshot") && shots::find_browser().is_none() {
-        names.retain(|n| *n != "screenshot");
+    let mut names: Vec<String> = if ws.is_empty() { vec!["remember".into(), "recall".into(), "read_upload".into(), "web_search".into(), "read_page".into()] } else { crate::tool_trait::registry().names() };
+    if names.iter().any(|n| n == "screenshot") && shots::find_browser().is_none() {
+        names.retain(|n| n != "screenshot");
     }
-    let mut schemas = tools::schemas(&names);
+    let mut schemas: Vec<Value> = names.iter().filter_map(|n| crate::tool_trait::registry().get(n)).map(|t| t.schema()).collect();
     // tools in other programs (Settings -> Connections); a server that isn't running is just left out this turn
     let connected = crate::mcp::offer(st);
     schemas.extend(connected.schemas);
@@ -661,7 +661,7 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
         // these models reason in their own template; a prompted <think> thought breaks them (see llm.rs)
         system = system.replace(persona::THOUGHTS_ADDENDUM, "");
     }
-    if names.contains(&"screenshot") {
+    if names.iter().any(|n| n == "screenshot") {
         system.push_str(SHOT_HINT);
     }
     system.push_str(&connected.prompt);

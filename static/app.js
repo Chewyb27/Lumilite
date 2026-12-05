@@ -1,6 +1,6 @@
 // Lumilite's window, left to right: the conversations, the chat, the avatar's room, and the mind map or the code
-// panel (both tall, so side by side). Setup runs first if the companion hasn't been made yet. The UI never needs a
-// pronoun for the companion: it says their name (any gender works).
+// panel (both tall, so side by side). The room can be switched off. Setup runs first if the companion hasn't been made
+// yet. The UI never needs a pronoun for the companion: it says their name (any gender works).
 
 import { marked } from "marked";
 import { api, get, post, stream, esc, toast, hasToken } from "./api.js";
@@ -215,6 +215,7 @@ export function applyLook(settings) {
   else app.room = createRoom($(".room-canvas"), { colors: palettes.roomColors(p), getAnalyser: liveAnalyser });
   app.room.configure({ camera: settings.camera, motion: settings.motion, performance: settings.performance });
   app.room.setLighting(settings.lighting);
+  app.room.setActive(roomOpen);
   const key = JSON.stringify(palettes.mindPalette(p));
   if (app.mapKey !== key) {
     app.map?.destroy();
@@ -233,6 +234,7 @@ async function loadAvatar(settings) {
   const on = !!(settings.avatar?.enabled && settings.avatar?.file);
   const key = on ? `${settings.avatar.file}|${settings.avatar.rev || ""}` : "";
   if (key === avatarKey) return;
+  if (on && !roomOpen) return;      // loaded when the room is switched on (setRoomOpen)
   avatarKey = key;
   if (!on) { app.room.removeAvatar(); return; }
   try {
@@ -848,6 +850,22 @@ function setView(v) {
   });
   app.map?.resize();
 }
+// The character's room, switched on or off with the top bar's Character button and remembered (settings ui.room_open).
+let roomOpen = true;
+function setRoomOpen(open, save = true) {
+  roomOpen = open;
+  $(".layout").classList.toggle("no-room", !open);
+  const b = $(".room-toggle");
+  b.setAttribute("aria-pressed", String(open));
+  b.title = open ? "Hide the character view" : "Show the character view";
+  $('.view-seg [data-view="split"]').title = open ? "Chat, avatar and the mind map or code side by side"
+    : "Chat and the mind map or code side by side";
+  $('.view-seg [data-view="chat"]').title = open ? "Chat and avatar only" : "Chat only";
+  app.room?.setActive(open);
+  app.map?.resize();
+  if (open && app.room && app.state) loadAvatar(app.state.settings);
+  if (save) post("/api/settings", { ui: { room_open: open } }).catch((e) => toast(`Couldn't save that: ${e.message || e}`));
+}
 const setFocus = (on) => setView(on ? "map" : "split");
 function dragBars() {
   const root = document.documentElement.style;
@@ -910,6 +928,7 @@ async function start() {
   dragBars();
   loadDurations();
   const st = await refresh();
+  setRoomOpen(st.settings.ui?.room_open !== false, false);     // before applyLook: a hidden room never starts drawing
   initSessions({
     open: st.settings.ui?.sessions_open !== false,
     // another conversation: its messages, and the folder it worked in (the top bar), and the map's thoughts
@@ -975,6 +994,11 @@ async function start() {
   }));
   $(".brain-pill").addEventListener("click", () => openSettings("brain"));
   document.querySelectorAll(".view-seg button").forEach((b) => b.addEventListener("click", () => setView(b.dataset.view)));
+  $(".room-toggle").addEventListener("click", () => {
+    // the Panel view has no room in it: there the button brings it into sight rather than switching it unseen
+    if (view === "map") { setView("split"); setRoomOpen(true); }
+    else setRoomOpen(!roomOpen);
+  });
   $(".speak").addEventListener("change", (e) => { ensureAudio(); post("/api/settings", { voice: { autoplay: e.target.checked } }).catch(() => {}); });
   $(".think").addEventListener("change", (e) => {
     const p = app.state?.settings?.provider || {}, local = LOCAL_KINDS.includes(p.kind);

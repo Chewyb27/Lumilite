@@ -13,7 +13,8 @@
 //   camera  an orbit camera: drag to go round, scroll (or pinch) to zoom, right-drag or Shift-drag to move the view,
 //           double-click to put it back; it can drift back to the front by itself after a while
 //   speed   renders at the display's rate while anything moves (voice, gestures, the camera, a ripple) and at a
-//           lower rate (Settings -> Avatar -> Smoothness) while nothing much is happening; nothing while hidden
+//           lower rate (Settings -> Avatar -> Smoothness) while nothing much is happening; nothing while hidden.
+//           Switched off with the top bar's Character button, the loop stops altogether (setActive)
 // Every colour comes from the palette (palettes.roomColors).
 
 import * as THREE from "three";
@@ -498,10 +499,10 @@ export function createRoom(canvas, { colors, getAnalyser }) {
   }
   new ResizeObserver(resize).observe(canvas);
 
-  let level = 0, stopped = false, lastRender = 0, shadowFlip = false;
+  let level = 0, stopped = false, shown = true, raf = 0, lastRender = 0, shadowFlip = false;
   function frame(now) {
-    if (stopped) return;
-    requestAnimationFrame(frame);
+    if (stopped || !shown) return;
+    raf = requestAnimationFrame(frame);
     if (document.hidden || !canvas.clientWidth) return;
     // full rate while anything moves; the idle rate otherwise (the avatar still breathes and blinks at 20-30 fps)
     const active = getAnalyser() || rippleColor || orbitMoving() || motion?.busy;
@@ -550,13 +551,28 @@ export function createRoom(canvas, { colors, getAnalyser }) {
     renderer.render(scene, camera);
   }
   resize();
-  requestAnimationFrame(frame);
+  raf = requestAnimationFrame(frame);
+
+  // The room switched off or back on. Off: no frames are scheduled at all; the model stays loaded.
+  function setActive(on) {
+    if (on === shown) return;
+    shown = on;
+    cancelAnimationFrame(raf);
+    // level: the mind map reads voiceLevel(), which would otherwise keep the last frame's
+    level = 0;
+    rippleColor = null;
+    gridUniforms.uRippleProgress.value = -1;
+    if (!on) return;
+    renderer.shadowMap.needsUpdate = true;
+    raf = requestAnimationFrame(frame);
+  }
 
   return {
     // idle | thinking | working | waiting | replying
     setState(s) { state = s; motion?.setState(s); },
     // what the voice is about to say and how long it lasts (null when it stops): gestures are timed to the words
-    speak(text, duration) { motion?.speak(text, duration); },
+    // (one-off gestures asked for while switched off are dropped, not saved up for later)
+    speak(text, duration) { if (shown || !text) motion?.speak(text, duration); },
     configure({ camera: cam = {}, motion: mot = {}, performance: perf = {} } = {}) {
       opts.orbit = cam.orbit !== false;
       opts.autoReturn = cam.auto_return !== false;
@@ -571,16 +587,16 @@ export function createRoom(canvas, { colors, getAnalyser }) {
     setLighting(l = {}) { lighting = { ...LIGHT_DEFAULTS, ...l }; applyLighting(); },
     // does this avatar have glowing eyes / lit trim for the glow sliders to change?
     glowFound: () => ({ ...glowFound }),
-    ripple(kind = "ripple") { rippleColor = (col[kind] || col.ripple).clone(); rippleStart = clock.elapsedTime; },
+    ripple(kind = "ripple") { if (!shown) return; rippleColor = (col[kind] || col.ripple).clone(); rippleStart = clock.elapsedTime; },
     // a one-off reaction from the avatar: "done" (a nod and a smile), "error" (a wince), "notice"
-    react(kind) { motion?.react(kind); },
+    react(kind) { if (shown) motion?.react(kind); },
     setColors(c) {
       col = read(c);
       applyLight();
       gridUniforms.uBaseColor.value.copy(col.idle);
       gridUniforms.uThinkingColor.value.copy(col.thinking);
     },
-    loadAvatar, removeAvatar, voiceLevel: () => level || voiceLevel(),
+    setActive, loadAvatar, removeAvatar, voiceLevel: () => level || voiceLevel(),
     destroy() { stopped = true; removeAvatar(); renderer.dispose(); },
   };
 }

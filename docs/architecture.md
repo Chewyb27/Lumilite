@@ -126,6 +126,8 @@ which makes a blank character (removed again if a preset is picked while it is s
 Left to right: conversations, chat, the avatar's room, and a panel that shows the mind map or the code (Mind | Code
 above it). The chat and the room sit side by side because both are tall. Drag bars between them; the top bar's
 All / Chat / Panel choose what shows.
+Its Character button switches the avatar's room off and on (settings `ui.room_open`): off, the space goes to the panel
+(in the Chat view, to the chat), the render loop stops, and an avatar not yet loaded waits until the room is shown.
 
 ## The model, its thinking, and speed
 

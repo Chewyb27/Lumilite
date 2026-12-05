@@ -38,7 +38,7 @@ pub fn defaults() -> Value {
                   "fish_model": "s2.1-pro-free", "autoplay": true, "fish_nc_ack": false},
         "avatar": {"file": "", "enabled": false},
         "camera": {"orbit": true, "auto_return": true},
-        "ui": {"sessions_open": true},
+        "ui": {"sessions_open": true, "room_open": true},
         "motion": {"energy": 0.55, "gestures": true, "idle_life": true},
         "performance": {"fps_idle": 30, "pixel_ratio": 1.5},
         "lighting": {"style": "room", "intensity": 1.5, "color": "#ffffff", "azimuth": 45, "elevation": 35, "ambient": 0.0,

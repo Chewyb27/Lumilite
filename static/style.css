@@ -68,9 +68,10 @@ code, pre { font-family: var(--mono); }
 .seg button { border: none; background: transparent; border-radius: 6px; padding: 0 11px; font-size: 12.5px; color: var(--muted); }
 .seg button:hover { color: var(--text); }
 .seg button.on { background: var(--accent-soft); color: var(--accent-ink); }
-.settings-btn { flex: none; }
+.settings-btn, .room-toggle { flex: none; }
+.room-toggle[aria-pressed="true"] { color: var(--accent-ink); border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
 @media (max-width: 1180px) { .topbar .pill-label { display: none; } }
-@media (max-width: 980px) { .ws-branch, .settings-btn .pill-value, .state-text { display: none !important; } .topbar { gap: 8px; } }
+@media (max-width: 980px) { .ws-branch, .settings-btn .pill-value, .room-toggle .pill-value, .state-text { display: none !important; } .topbar { gap: 8px; } }
 @media (max-width: 760px) { .git-pill .pill-value, .brain-pill .pill-value { display: none; } }
 
 /* ---- layout, left to right: conversations · chat · avatar · the mind map or the code (both tall panels side by side) */
@@ -82,6 +83,10 @@ code, pre { font-family: var(--mono); }
 .layout.focus .side, .layout.focus .room, .layout.focus .drag-a, .layout.focus .drag-h { display: none; }
 .layout.chat-only .work, .layout.chat-only .drag-h { display: none; }
 .layout.chat-only .room { flex: 1; width: auto; }
+/* the character view switched off: the panel takes its space; in the Chat view the chat does, as a centred column */
+.layout.no-room .room, .layout.no-room .drag-h, .layout.no-room.chat-only .drag-a { display: none; }
+.layout.no-room.chat-only .side { flex: 1; width: auto; }
+.layout.no-room.chat-only .log, .layout.no-room.chat-only .composer { padding-inline: max(14px, calc((100% - 900px) / 2)); }
 .drag-a, .drag-h { width: 6px; flex: none; cursor: col-resize; background: var(--panel); border-left: 1px solid var(--line); border-right: 1px solid var(--line); }
 .drag-a:hover, .drag-h:hover { background: var(--accent-soft); }
 .work-bar { flex: none; display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-bottom: 1px solid var(--line); background: var(--panel); }

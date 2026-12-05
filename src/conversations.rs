@@ -126,6 +126,25 @@ pub fn title(id: &str) -> String {
     read_index()["items"].as_array().and_then(|a| a.iter().find(|i| i["id"] == id)).and_then(|i| i["title"].as_str()).unwrap_or("").to_string()
 }
 
+/// One index item, or None.
+pub fn get_item(id: &str) -> Option<Value> {
+    let _g = LOCK.lock().unwrap();
+    read_index()["items"].as_array()?.iter().find(|i| i["id"] == id).cloned()
+}
+
+/// A conversation started by a delegation: it lives in the delegating character's list (so it shows in their
+/// sidebar, nested under the parent), marked with who delegated it and which character it was delegated to.
+pub fn create_delegated(title: &str, parent: &str, by: &str, character: &str) -> Value {
+    let _g = LOCK.lock().unwrap();
+    let mut ix = read_index();
+    let mut item = new_item(title);
+    item["named"] = json!(true);
+    item["delegated"] = json!({"parent": parent, "by": by, "character": character});
+    write_msgs(item["id"].as_str().unwrap(), &[]);
+    ix["items"].as_array_mut().unwrap().push(item.clone());
+    write_index(&ix);
+    item
+}
 pub fn messages(id: &str) -> Vec<Value> {
     read_msgs(id)
 }

@@ -133,6 +133,14 @@ mod window {
                 wb = wb.with_window_icon(Some(icon));
             }
         }
+        // open in the middle of the main screen: left to itself, Windows can put the window on a screen that is off
+        // or switched to another input, where Lumilite looks like it never opened
+        if let Some(m) = event_loop.primary_monitor() {
+            let (at, screen, scale) = (m.position(), m.size(), m.scale_factor());
+            let x = at.x + ((screen.width as f64 - 1440.0 * scale) / 2.0).max(0.0) as i32;
+            let y = at.y + ((screen.height as f64 - 900.0 * scale) / 2.0).max(0.0) as i32;
+            wb = wb.with_position(tao::dpi::PhysicalPosition::new(x, y));
+        }
         let window = wb.build(&event_loop).map_err(|e| e.to_string())?;
         // the window's own browser data (caches, storage) lives with the app's local data, never next to the exe
         let local = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);

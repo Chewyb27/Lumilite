@@ -253,6 +253,11 @@ export function voiceForm(el, st) {
       <div class="row" style="margin-top:10px"><button class="try">Hear ${nm()}</button><span class="hint try-msg"></span></div>
       <div class="row" style="margin-top:10px"><button class="fish-clip" ${v.reference ? "" : "disabled"}>Save a clip for Fish Audio</button>
         <span class="hint fish-clip-msg">${v.reference ? `About 40 seconds of ${nm()} reading in this voice, as a WAV file: upload it on Fish Audio's website to make a Fish Audio voice from it.` : "Design a voice and keep it first."}</span></div>
+        <div class="voice-history" hidden>
+          <h4>Previous voices</h4>
+          <p class="hint">Keeping a new voice no longer replaces the old one -- up to 5 earlier voices are kept here.</p>
+          <div class="history-list"></div>
+        </div>
      </div>
     </div>
     <div class="fish" ${v.engine === "fish" ? "" : "hidden"}>
@@ -414,8 +419,45 @@ export function voiceForm(el, st) {
     msg(`This is ${nm()}'s voice now. Replies will be spoken in it.`);
     q(el, ".fish-clip").disabled = false;
     q(el, ".fish-clip-msg").textContent = `About 40 seconds of ${app.state?.settings?.name || "your AI"} reading in this voice, as a WAV file: upload it on Fish Audio's website to make a Fish Audio voice from it.`;
+    await refreshHistory();
     await afterSettingsChange();
   });
+  // previous voices: list, play, switch back to, or delete one
+  const histBox = q(el, ".voice-history");
+  const histList = q(el, ".history-list");
+  const fmtDate = (ms) => ms ? new Date(ms).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "";
+  async function refreshHistory() {
+    let r;
+    try { r = await get("/api/voice/history"); } catch { histBox.hidden = true; return; }
+    const voices = r.voices || [];
+    histBox.hidden = voices.length === 0;
+    histList.innerHTML = voices.map((v) => `
+      <div class="history-item" data-id="${esc(v.id)}">
+        <button type="button" class="h-play" title="Listen">▶</button>
+        <span class="h-text"><b>${esc(fmtDate(v.created))}</b><span class="hint">${esc(v.prompt || "(no description saved)")}</span></span>
+        <button type="button" class="h-use">Use this</button>
+        <button type="button" class="danger h-del">Delete</button>
+      </div>`).join("");
+    qa(histList, ".history-item").forEach((row) => {
+      const id = row.dataset.id;
+      q(row, ".h-play").addEventListener("click", async () => {
+        const r = await api(`/api/voice/history/${encodeURIComponent(id)}`, { raw: true });
+        if (r.ok) playAudio(await r.arrayBuffer());
+      });
+      q(row, ".h-use").addEventListener("click", async () => {
+        await post(`/api/voice/history/${encodeURIComponent(id)}/use`);
+        msg("Switched back to that voice. Replies will be spoken in it.");
+        await refreshHistory();
+        await afterSettingsChange();
+      });
+      q(row, ".h-del").addEventListener("click", async () => {
+        if (!confirm("Delete this previous voice? This cannot be undone.")) return;
+        await api(`/api/voice/history/${encodeURIComponent(id)}`, { method: "DELETE" });
+        await refreshHistory();
+      });
+    });
+  }
+  refreshHistory();
   q(el, ".fish-clip").addEventListener("click", async (e) => {
     const b = e.target, note = q(el, ".fish-clip-msg"), was = note.textContent;
     b.disabled = true;

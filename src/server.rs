@@ -11,7 +11,7 @@
 use crate::settings::s;
 use crate::{
     agent, animations, approvals, characters, conversations, discord, events, git_ui, gitdrv, hermes, keystore, llm, local_models, local_plan, local_server, mind_store, mindviz, paths, persona, settings, shots, storage, sys, tools,
-    tts, turns, update, uploads, voice,
+    tts, turns, update, uploads, voice, voice_history,
 };
 use base64::Engine;
 use serde_json::{Value, json};
@@ -768,8 +768,24 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
             if !candidate().is_file() {
                 return Err(bad("Design a voice first."));
             }
+            voice_history::keep_current().map_err(|e| err(500, e))?;
             std::fs::rename(candidate(), paths::char_sub("voices").join("reference.wav")).map_err(|e| err(500, e.to_string()))?;
-            ok(json!({"settings": settings::update(&json!({"voice": {"reference": "reference.wav"}})).map_err(bad)?}))
+            let prompt = settings::load()["voice"]["design_prompt"].as_str().unwrap_or("").to_string();
+            voice_history::record_current(&prompt);
+            ok(json!({"settings": settings::update(&json!({"voice": {"reference": "reference.wav"}})).map_err(bad)?, "history": voice_history::list()}))
+        }
+        (Get, ["voice", "history"]) => ok(voice_history::list()),
+        (Get, ["voice", "history", id]) => match voice_history::path(id) {
+            Some(p) => Out::File(p, "audio/wav".into()),
+            None => return Err(err(404, "no such voice")),
+        },
+        (Post, ["voice", "history", id, "use"]) => {
+            voice_history::use_entry(id).map_err(bad)?;
+            ok(json!({"settings": settings::update(&json!({"voice": {"reference": "reference.wav"}})).map_err(bad)?, "history": voice_history::list()}))
+        }
+        (Delete, ["voice", "history", id]) => {
+            voice_history::delete(id).map_err(bad)?;
+            ok(voice_history::list())
         }
         // a longer clip in the designed voice to upload to Fish Audio as a voice reference: made, then saved where the
         // user picks (the window can't download files itself)

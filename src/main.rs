@@ -43,6 +43,7 @@ mod update;
 mod uploads;
 mod vision;
 mod voice;
+mod voice_history;
 mod websearch;
 mod zip;
 mod tool_trait;

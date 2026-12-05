@@ -205,6 +205,12 @@ pre.log-box { max-height: 220px; overflow: auto; font-size: 11.5px; background: 
 .meter.busy i { width: 30% !important; animation: bar-busy 1.4s ease-in-out infinite alternate; }
 @keyframes bar-busy { from { margin-left: 0; } to { margin-left: 70%; } }
 .vs a { color: var(--accent); }
+.voice-history { margin-top: 12px; }
+.history-list { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.history-item { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; }
+.history-item .h-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.history-item .h-text .hint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.history-item .h-play { min-width: 34px; }
 .howto { font-size: 13px; border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 10px 0; }
 .howto ol { margin: 6px 0 0; padding-left: 20px; } .howto li { margin: 3px 0; } .howto a { color: var(--accent); }
 .empty:not(:only-child) { display: none; }   /* the first-chat hint goes once there are messages */

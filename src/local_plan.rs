@@ -46,6 +46,9 @@ pub struct Model {
     pub top_p: f64,
     pub top_k: u32,
     pub presence: f64,
+    /// It is kept on disk and read on demand through memory-mapping, so it costs almost no memory.
+    /// A model with one must always be memory-mapped: lazy-loading the table depends on it.
+    pub extra: Option<(&'static str, u64, &'static str)>,
 }
 
 pub const CATALOG: &[Model] = &[
@@ -74,6 +77,7 @@ pub const CATALOG: &[Model] = &[
         top_p: 0.8,
         top_k: 20,
         presence: 1.5,
+        extra: None,
     },
     Model {
         id: "qwen36-35b-a3b",
@@ -100,6 +104,34 @@ pub const CATALOG: &[Model] = &[
         top_p: 0.8,
         top_k: 20,
         presence: 1.5,
+        extra: None,
+    },
+    Model {
+        id: "qwen4-35b-a3b",
+        name: "Qwen4 35B-A3B",
+        blurb: "The new one: 1M context, 256 experts, and an n-gram table it reads from disk, so it fits 32 GB PCs. Strongest at long documents and tools.",
+        repo: "unsloth/Qwen4-35B-A3B-GGUF",
+        file: "UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf",
+        bytes: 17_214_963_808,
+        sha256: "5dd9d1b30830d9573649aa1d2d2e5a6533e2f6c8eba27bd6e042c6a2adb50ecb",
+        api_name: "qwen4-35b-a3b",
+        gpu_mib: 16000.0,
+        host_mib: 500.0,
+        units: 40,
+        moe: true,
+        unit_mib: 355.0,
+        active: 0.034, // 8 of 256 experts + the shared one
+        ctx_fixed_mib: 70.0,
+        kv_kib_f16: 18.0,
+        compute_mib: 520.0,
+        host_compute_mib: 16.0,
+        max_ctx: 262144,
+        default_ctx: 65536,
+        temp: 0.7,
+        top_p: 0.8,
+        top_k: 20,
+        presence: 1.5,
+        extra: Some(("UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00002-of-00002.gguf", 11_520_258_240, "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4")),
     },
     Model {
         id: "qwen35-9b",
@@ -126,6 +158,7 @@ pub const CATALOG: &[Model] = &[
         top_p: 0.8,
         top_k: 20,
         presence: 1.5,
+        extra: None,
     },
     Model {
         id: "qwen35-4b",
@@ -152,6 +185,7 @@ pub const CATALOG: &[Model] = &[
         top_p: 0.8,
         top_k: 20,
         presence: 1.5,
+        extra: None,
     },
 ];
 
@@ -388,7 +422,7 @@ pub fn plan(cfg: &Config, hw: &Hw, own_vram: f64, own_ram: f64) -> Value {
                 modes.push(json!({"device": d, "fits": why.is_empty(), "why": why, "word": speed_word(tps), "bar": speed_bar(tps),
                                   "score": (tps * 10.0).round() / 10.0}));
             }
-            json!({"id": m.id, "name": m.name, "blurb": m.blurb, "download_gb": mib_gb(m.bytes as f64 / 1_048_576.0),
+            json!({"id": m.id, "name": m.name, "blurb": m.blurb, "download_gb": mib_gb((m.bytes + m.extra.map(|e| e.1).unwrap_or(0)) as f64 / 1_048_576.0),
                    "moe": m.moe, "units": m.units, "max_ctx": m.max_ctx, "default_ctx": m.default_ctx, "modes": modes})
         })
         .collect();
@@ -561,6 +595,16 @@ mod tests {
         assert!(card_gbs("NVIDIA Quadro Something", 8192.0) > 0.0);
         assert_eq!(ram_gbs(3000, 4), 48.0);
         assert_eq!(ram_gbs(3200, 1), 25.6);
+    }
+
+    #[test]
+    #[test]
+    fn qwen4_fits_on_this_pc() {
+        // 16 GiB weights + 10.7 GiB engram table that stays on disk, memory-mapped
+        let p = plan(&cfg("qwen4-35b-a3b", "split", 8192, "q4_0", 0, "cpu"), &pc(), 0.0, 0.0);
+        let q = p["options"].as_array().unwrap().iter().find(|o| o["id"] == "qwen4-35b-a3b").unwrap();
+        let fits = q["modes"].as_array().unwrap().iter().any(|m| m["fits"] == true);
+        assert!(fits, "qwen4 should fit on the 3060 Ti / 32 GB machine");
     }
 
     #[test]

@@ -19,7 +19,7 @@ Anything that wouldn't fit is greyed out with the reason, and the sliders stop w
 
 | Setting | What it changes |
 | --- | --- |
-| **Model** | Bonsai 2.5 27B (best on an 8 GB card), Qwen3.6 35B-A3B (a mixture of experts that can live in system memory), Qwen3.5 9B and 4B (smaller cards, or the processor). |
+| **Model** | Bonsai 2.5 27B (best on an 8 GB card), Qwen4 35B-A3B (the newest: a mixture of experts with a 1M context, whose 10.7 GB lookup table stays on the disk, so it fits in 32 GB of memory), Qwen3.6 35B-A3B (a mixture of experts that can live in system memory), Qwen3.5 9B and 4B (smaller cards, or the processor). |
 | **Graphics card / Card + memory / Processor** | Where the model runs. Card + memory keeps part of it in system memory: for Qwen3.6 that is its experts, which costs much less speed than it sounds. |
 | **Context** | How much of the conversation and files the model keeps in mind. 16K is a good start; your AI sends 4-6K with every message. |
 | **Context memory precision** | 4-bit lets the context grow furthest on the same card, at a slight cost in accuracy. |
@@ -135,7 +135,7 @@ the server does not need one.
 - Downloads Ollama models by name, with progress. A paused or failed download carries on from where it stopped.
 - Starts with the model's own reasoning switched off, because replies are many times faster: on the PC this was written
   on, one short reply went from 82 seconds to 3. Models that don't reason on their own are asked for a short private
-  thought in the prompt instead; models that do (Qwen3, GLM, DeepSeek and the like, which includes every model in the
+  thought in the prompt instead; models that do (Qwen3, Qwen4, GLM, DeepSeek and the like, which includes every model in the
   This PC list) get no thinking at all while it is off. Tick **think** under the chat (or Settings → Brain → Thinking
   before answering → On) to switch it on for harder coding work. On this PC it is on or off: llama.cpp has no levels.
   The model's reasoning shows in the chat as it streams, and it comes out of the same 8,192-token budget as the reply.

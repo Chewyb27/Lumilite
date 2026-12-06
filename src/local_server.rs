@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-const TAG: &str = "prism-b12232-f702476";
+const TAG: &str = "prism-b12303-ba8becb";
 
 struct Asset {
     name: &'static str,
@@ -28,15 +28,15 @@ struct Asset {
 
 /// Builds for each kind of PC: CUDA 13 needs an NVIDIA driver of 580 or newer, CUDA 12.4 one of 552 or newer.
 const CUDA13: &[Asset] = &[
-    Asset { name: "llama-prism-b12232-f702476-bin-win-cuda-13.3-x64.zip", bytes: 218_615_991, sha256: "20601cbf586ca4383b6c0cd9fc8020d24a45b5240da37b445bd01cf4676c5a6c" },
+    Asset { name: "llama-prism-b12303-ba8becb-bin-win-cuda-13.3-x64.zip", bytes: 224_460_694, sha256: "42839b464a59ad81faa21b239d4ca4ef2106ec342031d341a76c885dbe4e8915" },
     Asset { name: "cudart-llama-bin-win-cuda-13.3-x64.zip", bytes: 390_970_417, sha256: "1462a050eb4c684921ba51dcc4cc488a036674c3e73e9945ee705b854808d03e" },
 ];
 const CUDA12: &[Asset] = &[
-    Asset { name: "llama-prism-b12232-f702476-bin-win-cuda-12.4-x64.zip", bytes: 345_008_231, sha256: "b8fc8ed66a77b946792c03d388df1f935acd292d59c8568468ea38d1f457b499" },
+    Asset { name: "llama-prism-b12303-ba8becb-bin-win-cuda-12.4-x64.zip", bytes: 354_978_850, sha256: "bdb165beaef64b4361acf64e52e68c5f1d642e20d101aa49a88fcce57fa13151" },
     Asset { name: "cudart-llama-bin-win-cuda-12.4-x64.zip", bytes: 391_443_627, sha256: "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6" },
 ];
 const CPU: &[Asset] = &[
-    Asset { name: "llama-prism-b12232-f702476-bin-win-cpu-x64.zip", bytes: 21_709_114, sha256: "0d130c303efab5a3703695357ba92946024f97df91701616c56879fe7f50c022" },
+    Asset { name: "llama-prism-b12303-ba8becb-bin-win-cpu-x64.zip", bytes: 21_717_679, sha256: "495f37680dd4e462391a8ef7feddb1354b743f0eda028448dd56ca8c639b21c5" },
 ];
 
 pub fn root() -> PathBuf {
@@ -59,6 +59,10 @@ fn server_exe() -> PathBuf {
 fn model_path(m: &local_plan::Model) -> PathBuf {
     models_dir().join(m.file)
 }
+/// A model's second file (the engram table), if it has one.
+fn extra_path(m: &local_plan::Model) -> Option<PathBuf> {
+    m.extra.as_ref().map(|(name, _, _)| models_dir().join(name))
+}
 
 /// Which build suits this PC, from the NVIDIA driver's version ("cpu" with no NVIDIA card).
 pub fn build_for(driver: &str, has_gpu: bool) -> &'static str {
@@ -80,7 +84,11 @@ fn installed_build() -> String {
     std::fs::read_to_string(bin_dir().join(".build")).unwrap_or_default().trim().to_string()
 }
 pub fn model_installed(m: &local_plan::Model) -> bool {
-    model_path(m).metadata().map(|x| x.len() == m.bytes).unwrap_or(false)
+    let main = model_path(m).metadata().map(|x| x.len() == m.bytes).unwrap_or(false);
+    let extra = m.extra.as_ref().map(|&(_, bytes, _)| {
+        extra_path(m).and_then(|p| p.metadata().ok()).map(|x| x.len() == bytes).unwrap_or(false)
+    }).unwrap_or(true);
+    main && extra
 }
 
 // ---------------------------------------------------------------- hardware, as the estimate needs it
@@ -158,8 +166,9 @@ pub fn plan(cfg: &Config) -> Value {
             let m = local_plan::model(o["id"].as_str().unwrap_or("")).unwrap();
             // ready to start only when both the model and this PC's server build are here
             o["installed"] = json!(model_installed(m) && !need_build);
+            let total = (m.bytes + m.extra.as_ref().map(|&(_, b, _)| b).unwrap_or(0)) as f64;
             let extra = if need_build { build_mb } else { 0 } as f64 / 1024.0;
-            o["download_gb"] = json!(((if model_installed(m) { 0.0 } else { m.bytes as f64 / 1_073_741_824.0 } + extra) * 10.0).round() / 10.0);
+            o["download_gb"] = json!(((if model_installed(m) { 0.0 } else { total / 1_073_741_824.0 } + extra) * 10.0).round() / 10.0);
         }
     }
     p["build"] = json!({"kind": build, "installed": !need_build});
@@ -204,7 +213,7 @@ pub fn install(model_id: &str) -> Result<(), String> {
     let (_, build) = hardware();
     let need_build = installed_build() != format!("{build} {TAG}");
     let free = paths::free_bytes(&paths::components_dir());
-    let need: u64 = if model_installed(m) { 0 } else { m.bytes } + if need_build { assets(&build).iter().map(|a| a.bytes * 2).sum() } else { 0 };
+    let need: u64 = if model_installed(m) { 0 } else { m.bytes + m.extra.as_ref().map(|&(_, b, _)| b).unwrap_or(0) } + if need_build { assets(&build).iter().map(|a| a.bytes * 2).sum() } else { 0 };
     if free > 0 && free < need + 1_073_741_824 {
         return Err(format!("This needs about {:.1} GB of free disk space on the drive that holds voice and models, and it has {:.1} GB. Free some space or choose another folder in Settings -> Storage.",
                            (need + 1_073_741_824) as f64 / 1_073_741_824.0, free as f64 / 1_073_741_824.0));
@@ -214,7 +223,7 @@ pub fn install(model_id: &str) -> Result<(), String> {
     if need_build {
         steps.push(json!({"id": "server", "label": "The model server (llama.cpp)", "done": 0, "total": assets(&build).iter().map(|a| a.bytes).sum::<u64>()}));
     }
-    steps.push(json!({"id": "model", "label": m.name, "done": if model_installed(m) { m.bytes } else { 0 }, "total": m.bytes}));
+    steps.push(json!({"id": "model", "label": m.name, "done": if model_installed(m) { m.bytes + m.extra.as_ref().map(|&(_, b, _)| b).unwrap_or(0) } else { 0 }, "total": m.bytes + m.extra.as_ref().map(|&(_, b, _)| b).unwrap_or(0)}));
     *JOB.lock().unwrap() = json!({"state": "running", "model": m.id, "steps": steps, "error": ""});
     let id = m.id;
     std::thread::spawn(move || {
@@ -272,6 +281,13 @@ fn run_install(id: &str, build: &str, need_build: bool) -> Result<(), String> {
         let info = FileInfo { name: m.file.into(), size: m.bytes, sha256: Some(m.sha256.into()) };
         model_fetch::fetch(&url, &model_path(m), &info, &|n| set_done("model", n), &|l| log(l), &CANCEL)?;
         log(&format!("{} downloaded", m.file));
+        if let Some((name, bytes, sha)) = m.extra {
+            log(&format!("downloading {name}"));
+            let url = format!("https://huggingface.co/{}/resolve/main/{}", m.repo, name);
+            let info = FileInfo { name: name.into(), size: bytes, sha256: Some(sha.into()) };
+            model_fetch::fetch(&url, &extra_path(m).unwrap(), &info, &|n| set_done("model", m.bytes + n), &|l| log(l), &CANCEL)?;
+            log(&format!("{name} downloaded"));
+        }
     }
     Ok(())
 }
@@ -321,9 +337,11 @@ pub fn all_on_gpu(m: &local_plan::Model, cfg: &Config) -> bool {
 }
 
 /// Whether to load the model without memory-mapping it ("-lm none"), for a model-loading setting, whether every
-/// layer is on the card, and whether the server build knows the flag.
-pub fn no_mmap(load: &str, all_on_gpu: bool, supported: bool) -> bool {
-    supported
+/// layer is on the card, and whether the server build knows the flag. Never for a model with an engram table:
+/// lazy-loading it depends on memory-mapping.
+pub fn no_mmap(m: &local_plan::Model, load: &str, all_on_gpu: bool, supported: bool) -> bool {
+    m.extra.is_none()
+        && supported
         && match load {
             "low_ram" => true,
             "mmap" => false,
@@ -494,7 +512,7 @@ pub fn start(cfg: &Config) -> Result<(), String> {
     if cfg.load != "mmap" && !supported {
         log(&format!("{} doesn't know --load-mode: loading memory-mapped", bin.display()));
     }
-    let low = no_mmap(&cfg.load, all_on_gpu(m, &cfg), supported);
+    let low = no_mmap(m, &cfg.load, all_on_gpu(m, &cfg), supported);
     let _ = std::fs::create_dir_all(root());
     let l = Launch { exe: bin, model: m, model_file: model_path(m), cfg: cfg.clone(), port,
                      server_log: root().join("server.log"), setup_log: root().join("setup.log") };
@@ -674,7 +692,7 @@ mod tests {
                 for supported in [true, false] {
                     let c = cfg(dev, off, load);
                     assert_eq!(all_on_gpu(m, &c), full, "{} {dev} {off}", m.id);
-                    let low = no_mmap(load, all_on_gpu(m, &c), supported);
+                    let low = no_mmap(m, load, all_on_gpu(m, &c), supported);
                     let want = supported && (load == "low_ram" || (load == "auto" && full));
                     assert_eq!(low, want, "{} {dev} {off} {load} {supported}", m.id);
                     let a = args(m, &c, low);
@@ -799,7 +817,7 @@ mod tests {
         }
         for m in local_plan::CATALOG {
             assert_eq!(m.sha256.len(), 64, "{}", m.id);
-            assert!(m.api_name.contains("qwen3"), "{} must be recognised as a Qwen3 model by llm.rs", m.id);
+            assert!(m.api_name.contains("qwen3") || m.api_name.contains("qwen4"), "{} must be recognised as a native-thinking model by llm.rs", m.id);
         }
     }
 }

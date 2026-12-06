@@ -366,7 +366,7 @@ fn run_tool(name: &str, a: &Value, ctx: &mut Ctx) -> Result<String, Fail> {
             }
             let count = text.matches(old).count();
             if count == 0 {
-                return Err(Fail::Failed("old_text wasn't found. Read the file again and copy it exactly.".into()));
+                return Err(Fail::Failed("old_text wasn't found. Read just the lines you need (start_line/end_line) and copy old_text from them exactly.".into()));
             }
             let all = a_bool(a, "replace_all");
             if count > 1 && !all {
@@ -653,7 +653,7 @@ pub fn schema(name: &str) -> Value {
     let i = json!({"type": "integer"});
     let b = json!({"type": "boolean"});
     match name {
-        "read_file" => f(name, "Read a text file in the workspace, with line numbers.", json!({"path": s, "start_line": i, "end_line": i}), &["path"]),
+        "read_file" => f(name, "Read a text file in the workspace, with line numbers. Default reads 800 lines; prefer a narrow start_line/end_line range around what you need, so the result stays in context.", json!({"path": s, "start_line": i, "end_line": i}), &["path"]),
         "read_upload" => f(name, "Read a text file the user attached to the chat, by its id, with line numbers.", json!({"id": s, "start_line": i, "end_line": i}), &["id"]),
         "screenshot" => f(
             name,

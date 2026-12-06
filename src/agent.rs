@@ -30,6 +30,8 @@ use std::time::Instant;
 const HISTORY_MAX: usize = 200;
 /// The context window when nothing says otherwise (provider.context_window, or the local model's own context).
 pub const DEFAULT_WINDOW: u64 = 32_768;
+/// NIM's cloud models all take at least 128K of context; the default for NIM when no window is set.
+pub const NIM_WINDOW: u64 = 131_072;
 /// Compact before a turn once the conversation would fill this share of the window (percent)...
 const COMPACT_AT: u64 = 75;
 /// ...keeping about this share of it (percent) word for word, and at least KEEP_MIN messages.
@@ -126,12 +128,16 @@ fn approx_tokens(messages: &[Value]) -> u64 {
 // ---------------------------------------------------------------- context: how full it is, and compacting it
 
 /// The model's context window in tokens: provider.context_window when set, else the local model's context, else
-/// DEFAULT_WINDOW.
+/// NIM's 128K, else DEFAULT_WINDOW.
 pub fn context_window(st: &Value) -> u64 {
     if let Some(n) = st["provider"]["context_window"].as_u64().filter(|n| *n >= 2048) {
         return n;
     }
-    // a local server's own context setting only applies to that server; cloud models get DEFAULT_WINDOW
+    // NIM's cloud models all take at least 128K of context; give them the full window so trimming never bites
+    if s(st, &["provider", "kind"]) == "nim" {
+        return NIM_WINDOW;
+    }
+    // a local server's own context setting only applies to that server
     if settings::LOCAL_PROVIDERS.contains(&s(st, &["provider", "kind"])) {
         if let Some(c) = st["local"]["chat"]["ctx"].as_u64().filter(|c| *c >= 2048) {
             return c;
@@ -534,8 +540,10 @@ fn trim_context(messages: &mut [Value], budget: u64) -> bool {
         let Some(text) = messages[i]["content"].as_str() else { continue };
         let n = text.chars().count();
         if n > 1200 {
+            // keep both ends: the head shows what the result was, the tail often holds the summary or the error
             let head: String = text.chars().take(500).collect();
-            messages[i]["content"] = json!(format!("{head}\n... [cut to save room: {} more characters -- run the tool again if you need them]", n - 500));
+            let tail: String = text.chars().skip(n - 200).collect();
+            messages[i]["content"] = json!(format!("{head}\n{tail}\n... [cut to save room: {} more characters in the middle -- if you still need this, read just the part you're missing]", n - 700));
             cut = true;
         }
         if approx_tokens(messages) < budget * 7 / 10 {
@@ -647,6 +655,7 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
     let mut client = llm::from_settings(st);
     let main_model = client.model.clone();
     let ws = s(st, &["workspace"]).to_string();
+    let ws_for_budget = ws.clone();
     let mut names: Vec<String> = if ws.is_empty() { vec!["remember".into(), "recall".into(), "read_upload".into(), "web_search".into(), "read_page".into()] } else { crate::tool_trait::registry().names() };
     if names.iter().any(|n| n == "screenshot") && shots::find_browser().is_none() {
         names.retain(|n| n != "screenshot");
@@ -693,7 +702,15 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
     events::emit("step", json!({"step": "think"}));
     let max_rounds = st["agent"]["max_rounds"].as_u64().unwrap_or(DEFAULT_MAX_ROUNDS).clamp(4, 200) as usize;
     // tool results are cut down before the request outgrows the model's window (or the budget, if that is smaller)
-    let budget = st["agent"]["context_budget"].as_u64().unwrap_or(DEFAULT_CONTEXT_BUDGET).max(8_000).min(context_window(st) * 8 / 10).max(2_048);
+    // The system prompt and the tool schemas ride along on every request, so reserve them: the budget is what's left.
+    let fixed = (persona::system_prompt(st, &ws_for_budget, &[], false, true).len() / 4) as u64
+        + schemas.iter().map(|t| t.to_string().len()).sum::<usize>() as u64 / 4;
+    let budget = st["agent"]["context_budget"]
+        .as_u64()
+        .unwrap_or(DEFAULT_CONTEXT_BUDGET)
+        .max(8_000)
+        .min(context_window(st).saturating_sub(fixed) * 8 / 10)
+        .max(2_048);
     // keep going when a reply announces work and stops (only where there are tools to do the work with)
     let auto_continue = settings::b(st, &["agent", "auto_continue"], true) && !ctx.workspace.is_empty();
     let mut nudges = 0usize;
@@ -1037,11 +1054,11 @@ fn maybe_evolve(st: &Value, conv: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{KEEP_MIN, Stall, context_window, partial_json_str, split_for_compaction, stalled, strip_think, tool_note, trim_context, DEFAULT_WINDOW};
+    use super::{KEEP_MIN, NIM_WINDOW, Stall, context_window, partial_json_str, split_for_compaction, stalled, strip_think, tool_note, trim_context, DEFAULT_WINDOW};
 
     #[test]
     fn context_window_sources() {
-        assert_eq!(context_window(&json!({"provider": {"kind": "nim"}})), DEFAULT_WINDOW);
+        assert_eq!(context_window(&json!({"provider": {"kind": "nim"}})), NIM_WINDOW, "NIM always gets its full 128K window");
         assert_eq!(context_window(&json!({"provider": {"kind": "local"}, "local": {"chat": {"ctx": 16384}}})), 16384);
         assert_eq!(context_window(&json!({"provider": {"kind": "local", "context_window": 8192}, "local": {"chat": {"ctx": 16384}}})), 8192);
         assert_eq!(context_window(&json!({"provider": {"kind": "ollama", "context_window": 0}})), DEFAULT_WINDOW, "0 = automatic");

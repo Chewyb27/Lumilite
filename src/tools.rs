@@ -3,6 +3,15 @@
 //! Each tool has a schema (what the model sees), a gate (what the approval card says, or a hard refusal) and a
 //! runner (does it). `call` puts the three together and never fails: the model always gets a text result.
 
+/// Tools that only look and never change anything, so several of them can run at the same time. Anything not
+/// listed here (writes, commands, git changes, screenshots, tools in other programs) runs one at a time, in order.
+pub fn is_read_only(name: &str) -> bool {
+    matches!(
+        name,
+        "read_file" | "read_upload" | "list_dir" | "glob" | "search" | "git_status" | "git_diff" | "git_log" | "recall" | "web_search" | "read_page"
+    )
+}
+
 use crate::approvals::{self, Gate, MANAGER, Refused, level_rank};
 use crate::{gitdrv, mind_store, shots, sys, uploads};
 use regex::RegexBuilder;
@@ -14,6 +23,7 @@ const MAX_READ: usize = 200_000;
 const MAX_OUTPUT: usize = 12_000;
 const SKIP_DIRS: &[&str] = &[".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", ".mypy_cache", ".pytest_cache", ".idea", ".vs", "target", ".next"];
 
+#[derive(Clone)]
 pub struct Ctx {
     pub workspace: String,
     pub settings: Value,

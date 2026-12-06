@@ -29,6 +29,10 @@ impl std::fmt::Display for LlmError {
 }
 
 impl LlmError {
+    /// A hiccup worth another try: the provider was busy or broke, not us asking wrong.
+    pub fn is_transient(&self) -> bool {
+        matches!(self.status, Some(429 | 500..=599))
+    }
     pub fn new(m: impl Into<String>) -> Self {
         LlmError { message: m.into(), status: None }
     }
@@ -125,6 +129,15 @@ static SMALL_MAX: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    #[test]
+    fn only_provider_hiccups_are_transient() {
+        assert!(LlmError { message: "busy".into(), status: Some(429) }.is_transient());
+        assert!(LlmError { message: "down".into(), status: Some(503) }.is_transient());
+        assert!(!LlmError { message: "bad key".into(), status: Some(401) }.is_transient());
+        assert!(!LlmError { message: "bad ask".into(), status: Some(400) }.is_transient());
+        assert!(!LlmError::new("no status").is_transient());
+    }
     #[test]
     fn text_tool_calls_parse() {
         let (before, calls) = super::text_tool_calls("Let me look. <tool_call>read_file<arg_key>path</arg_key><arg_value>src/a.rs</arg_value><arg_key>start_line</arg_key><arg_value>3</arg_value></tool_call>");
@@ -315,6 +328,7 @@ impl Client {
         let mut next = 1usize;
         let mut last_start = Instant::now();
         let mut winner: Option<usize> = None;
+        let mut retries = 0u32;
         let mut out = StreamOut::default();
         let mut p = Parse::default();
         let drop_others = |racers: &mut [Racer], keep: usize| {
@@ -418,6 +432,17 @@ impl Client {
                     if racers.iter().any(|r| r.alive) {
                         continue; // another model is still in the race
                     }
+                    // everyone died before a word reached the screen: a busy-provider hiccup is worth one more race
+                    if e.is_transient() && retries < 3 && out.content.is_empty() {
+                        retries += 1;
+                        let wait = Duration::from_millis(500 * u64::from(retries));
+                        crate::sys::log(&format!("llm: all models failed ({}), retry {} in {:.1}s", e.message, retries, wait.as_secs_f64()));
+                        std::thread::sleep(wait);
+                        start(0, &mut racers, true, max_tokens);
+                        next = 1;
+                        last_start = Instant::now();
+                        continue;
+                    }
                     return Err(e);
                 }
             }
@@ -486,7 +511,27 @@ impl Client {
     /// One non-streamed answer to one user message; content is a string or a list of text / image_url parts.
     pub fn complete_parts(&self, content: Value, max_tokens: u32, temperature: f64) -> Result<String, LlmError> {
         let messages = vec![json!({"role": "user", "content": content})];
-        let mut r = self.post(&self.body(&messages, None, false, max_tokens, temperature))?;
+        let mut r = Err(LlmError::new("start"));
+        let mut st = 0u16;
+        for attempt in 0u32..3 {
+            let res = self.post(&self.body(&messages, None, false, max_tokens, temperature));
+            match res {
+                Ok(resp) => {
+                    st = net::status(&resp);
+                    let transient = st == 429 || (500..=599).contains(&st);
+                    r = Ok(resp);
+                    if !transient || attempt == 2 { break; }
+                    std::thread::sleep(Duration::from_millis(500 * (u64::from(attempt) + 1)));
+                }
+                Err(e) => {
+                    let transient = e.is_transient();
+                    r = Err(e);
+                    if !transient || attempt == 2 { break; }
+                    std::thread::sleep(Duration::from_millis(500 * (u64::from(attempt) + 1)));
+                }
+            }
+        }
+        let mut r = r?;
         let st = net::status(&r);
         let text = net::text(&mut r);
         if st >= 400 {

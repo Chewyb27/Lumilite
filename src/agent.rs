@@ -22,7 +22,7 @@ use crate::settings::s;
 use crate::{conversations, events, hermes, mind_store, paths, persona, settings, shots, tools, turns, uploads, vision};
 use regex::Regex;
 use serde_json::{Value, json};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 
@@ -322,7 +322,7 @@ pub fn run_turn(text: &str, turn: &Arc<turns::Turn>, attachments: &[String]) -> 
             .join("\n\n");
         hermes::run(&text, &hist, &st, &recalled, &emit, &turn.cancel).map(|(r, t, u)| (r, t, u, Value::Null))
     } else {
-        builtin(&text, &st, &recalled, &emit, &images, &conv, &turn.cancel)
+        builtin(&text, &st, &recalled, &emit, &images, &conv, turn)
     };
     match result {
         Ok((reply, thought, used, mut stats)) => {
@@ -642,7 +642,8 @@ impl LiveCode {
     }
 }
 
-fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Value], conv: &str, cancel: &AtomicBool) -> Result<TurnOut, String> {
+fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Value], conv: &str, turn: &Arc<turns::Turn>) -> Result<TurnOut, String> {
+    let cancel = &turn.cancel;
     let mut client = llm::from_settings(st);
     let main_model = client.model.clone();
     let ws = s(st, &["workspace"]).to_string();
@@ -855,29 +856,78 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
         messages.push(json!({"role": "assistant", "content": if out.content.is_empty() { Value::Null } else { json!(out.content) },
             "tool_calls": out.tool_calls.iter().map(|c| json!({"id": c.id, "type": "function", "function": {"name": c.name, "arguments": if c.arguments.is_empty() { "{}" } else { &c.arguments }}})).collect::<Vec<_>>()}));
         let mut stopped = false;
+        // A round made only of read-only calls (reads, searches, git status...) can run at the same time: they never
+        // change anything and share no state. Anything else -- writes, commands, MCP -- runs one at a time, in order,
+        // exactly as before. Results are kept in the model's order either way, and the bookkeeping below is unchanged.
+        let all_read_only = out.tool_calls.iter().all(|c| tools::is_read_only(&c.name));
+        let mut pre: std::collections::HashMap<String, (bool, String)> = std::collections::HashMap::new(); // call id -> result
+        if all_read_only && out.tool_calls.len() > 1 {
+            // start cards first, in order, so the UI shows them the way the model asked
+            for c in &out.tool_calls {
+                let args: Option<Value> = serde_json::from_str::<Value>(if c.arguments.trim().is_empty() { "{}" } else { &c.arguments }).ok().filter(Value::is_object);
+                let summary = args.as_ref().map(|a| tools::summary(&c.name, a, &ctx)).unwrap_or_else(|| c.name.clone());
+                emit(json!({"type": "tool", "phase": "start", "id": c.id, "name": c.name, "summary": summary}));
+            }
+            let handles: Vec<_> = out
+                .tool_calls
+                .iter()
+                .map(|c| {
+                    let (name, id, args) = (c.name.clone(), c.id.clone(), c.arguments.clone());
+                    let (mut ctx, wturn) = (ctx.clone(), turn.clone());
+                    std::thread::spawn(move || {
+                        turns::enter(Some(wturn)); // the worker needs the turn: approvals and paths are per-turn
+                        let args: Option<Value> = serde_json::from_str::<Value>(if args.trim().is_empty() { "{}" } else { &args }).ok().filter(Value::is_object);
+                        let r = match &args {
+                            Some(a) => {
+                                events::emit("tool", json!({"phase": "start", "name": name}));
+                                let t0 = Instant::now();
+                                let r = tools::call(&name, a, &mut ctx);
+                                events::emit("tool", json!({"phase": "end", "name": name, "ok": r.0, "ms": t0.elapsed().as_millis() as u64}));
+                                r
+                            }
+                            None => (false, "Failed: the arguments weren't valid JSON.".to_string()),
+                        };
+                        (id, r)
+                    })
+                })
+                .collect();
+            for h in handles {
+                if let Ok((id, r)) = h.join() {
+                    pre.insert(id, r);
+                }
+                // a crashed worker is reported by the loop below as a normal failure
+            }
+            turns::enter(Some(turn.clone()));
+        }
         for c in &out.tool_calls {
             let args: Option<Value> = serde_json::from_str::<Value>(if c.arguments.trim().is_empty() { "{}" } else { &c.arguments }).ok().filter(Value::is_object);
             let t0 = Instant::now();
             let mut summary = c.name.clone();
-            let (ok, mut result) = match &args {
-                None => {
-                    emit(json!({"type": "tool", "phase": "start", "id": c.id, "name": c.name, "summary": c.name}));
-                    if out.finish == "length" {
-                        (false, "Failed: your reply hit the output limit and this call was cut off before its arguments were complete, so nothing was done. \
+            let (ok, mut result) = if let Some(r) = pre.remove(&c.id) {
+                r // already ran in parallel
+            } else {
+                match &args {
+                    None => {
+                        emit(json!({"type": "tool", "phase": "start", "id": c.id, "name": c.name, "summary": c.name}));
+                        if out.finish == "length" {
+                            (false, "Failed: your reply hit the output limit and this call was cut off before its arguments were complete, so nothing was done. \
 Write big files in parts: write_file the first part, then add the rest with edit_file.".to_string())
-                    } else {
-                        (false, "Failed: the arguments weren't valid JSON.".to_string())
+                        } else {
+                            (false, "Failed: the arguments weren't valid JSON.".to_string())
+                        }
                     }
-                }
-                Some(a) => {
-                    summary = tools::summary(&c.name, a, &ctx);
-                    emit(json!({"type": "tool", "phase": "start", "id": c.id, "name": c.name, "summary": summary}));
-                    // the code panel shows the whole proposed change (also while it waits for your approval)
-                    LiveCode::default().feed(&c.name, &c.arguments, &ctx.workspace, emit);
-                    events::emit("tool", json!({"phase": "start", "name": c.name}));
-                    let r = tools::call(&c.name, a, &mut ctx);
-                    events::emit("tool", json!({"phase": "end", "name": c.name, "ok": r.0, "ms": t0.elapsed().as_millis() as u64}));
-                    r
+                    Some(a) => {
+                        summary = tools::summary(&c.name, a, &ctx);
+                        if !all_read_only || out.tool_calls.len() == 1 {
+                            emit(json!({"type": "tool", "phase": "start", "id": c.id, "name": c.name, "summary": summary}));
+                        }
+                        // the code panel shows the whole proposed change (also while it waits for your approval)
+                        LiveCode::default().feed(&c.name, &c.arguments, &ctx.workspace, emit);
+                        events::emit("tool", json!({"phase": "start", "name": c.name}));
+                        let r = tools::call(&c.name, a, &mut ctx);
+                        events::emit("tool", json!({"phase": "end", "name": c.name, "ok": r.0, "ms": t0.elapsed().as_millis() as u64}));
+                        r
+                    }
                 }
             };
             used.push(json!({"name": c.name, "ok": ok, "summary": summary}));

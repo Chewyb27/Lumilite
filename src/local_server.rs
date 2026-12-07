@@ -468,6 +468,7 @@ pub fn args(m: &local_plan::Model, cfg: &Config, no_mmap: bool) -> Vec<String> {
     push(&["-c", &cfg.ctx.to_string(), "-ctk", &cfg.cache, "-ctv", &cfg.cache, "-np", "1", "--jinja", "--alias", m.api_name]);
     push(&["--temp", &m.temp.to_string(), "--top-p", &m.top_p.to_string(), "--top-k", &m.top_k.to_string(), "--min-p", "0",
            "--presence-penalty", &m.presence.to_string()]);
+    push(m.overrides);
     match cfg.device.as_str() {
         "cpu" => push(&["--device", "none", "-ngl", "0"]),
         "split" if m.moe => push(&["-fa", "on", "-ngl", "999", "--n-cpu-moe", &cfg.offload.min(m.units).to_string()]),
@@ -667,7 +668,7 @@ mod tests {
         let bonsai = local_plan::model("bonsai25-27b").unwrap();
         let qwen = local_plan::model("qwen36-35b-a3b").unwrap();
         let cfg = |device: &str, off: u32| Config { model: "".into(), device: device.into(), ctx: 16384, cache: "q4_0".into(), offload: off,
-                                                     speech: "cpu".into(), margin: 400.0, load: "auto".into(), local_chat: true };
+                                                     speech: "cpu".into(), margin: 400.0, load: "auto".into(), local_chat: true, local_speech: true };
         let a = args(bonsai, &cfg("gpu", 0), false).join(" ");
         assert!(a.contains("-ngl 999") && a.contains("-c 16384") && a.contains("-ctk q4_0") && a.contains("-np 1") && a.contains("--min-p 0"));
         assert!(!a.contains("-lm"));
@@ -676,6 +677,11 @@ mod tests {
         assert!(args(bonsai, &cfg("cpu", 0), false).join(" ").contains("--device none"));
         assert!(args(bonsai, &cfg("gpu", 0), false).join(" ").contains(bonsai.api_name));
         assert!(args(bonsai, &cfg("gpu", 0), true).join(" ").ends_with("-ngl 999 -lm none"));
+        // the pinned Prism build needs the qwen4 pre-tokenizer pointed at qwen35 rules
+        let q4 = local_plan::model("qwen4-35b-a3b").unwrap();
+        let a = args(q4, &cfg("split", 30), false).join(" ");
+        assert!(a.contains("--override-kv tokenizer.ggml.pre=str:qwen35"), "{}", a);
+        assert!(!args(bonsai, &cfg("gpu", 0), false).join(" ").contains("override-kv"));
     }
 
     #[test]
@@ -683,7 +689,7 @@ mod tests {
         let bonsai = local_plan::model("bonsai25-27b").unwrap();
         let qwen = local_plan::model("qwen36-35b-a3b").unwrap();
         let cfg = |device: &str, off: u32, load: &str| Config { model: "".into(), device: device.into(), ctx: 4096, cache: "q4_0".into(), offload: off,
-                                                                 speech: "cpu".into(), margin: 400.0, load: load.into(), local_chat: true };
+                                                                 speech: "cpu".into(), margin: 400.0, load: load.into(), local_chat: true, local_speech: true };
         // every setting x full / partial / no offload x a build that knows --load-mode or not
         let setups = [(bonsai, "gpu", 0, true), (bonsai, "split", 0, true), (qwen, "split", 0, true),
                       (bonsai, "split", 4, false), (qwen, "split", 36, false), (bonsai, "cpu", 0, false)];
@@ -729,7 +735,7 @@ mod tests {
         let dir = exe.parent().unwrap();
         let m = local_plan::model("bonsai25-27b").unwrap();
         let cfg = Config { model: m.id.into(), device: "gpu".into(), ctx: 4096, cache: "q4_0".into(), offload: 0, speech: "cpu".into(),
-                           margin: 400.0, load: "auto".into(), local_chat: true };
+                           margin: 400.0, load: "auto".into(), local_chat: true, local_speech: true };
         Launch { exe: exe.into(), model: m, model_file: dir.join("model.gguf"), cfg, port: 1,
                  server_log: dir.join("server.log"), setup_log: dir.join("setup.log") }
     }

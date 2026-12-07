@@ -49,6 +49,8 @@ pub struct Model {
     /// It is kept on disk and read on demand through memory-mapping, so it costs almost no memory.
     /// A model with one must always be memory-mapped: lazy-loading the table depends on it.
     pub extra: Option<(&'static str, u64, &'static str)>,
+    /// Extra flags for llama-server, e.g. metadata overrides a pinned build needs.
+    pub overrides: &'static [&'static str],
 }
 
 pub const CATALOG: &[Model] = &[
@@ -78,6 +80,7 @@ pub const CATALOG: &[Model] = &[
         top_k: 20,
         presence: 1.5,
         extra: None,
+        overrides: &[],
     },
     Model {
         id: "qwen36-35b-a3b",
@@ -105,6 +108,7 @@ pub const CATALOG: &[Model] = &[
         top_k: 20,
         presence: 1.5,
         extra: None,
+        overrides: &[],
     },
     Model {
         id: "qwen4-35b-a3b",
@@ -132,6 +136,10 @@ pub const CATALOG: &[Model] = &[
         top_k: 20,
         presence: 1.5,
         extra: Some(("UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00002-of-00002.gguf", 11_520_258_240, "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4")),
+        // Prism b12303 knows the Qwen4 architecture but not its "qwen4" pre-tokenizer name.
+        // Mainline maps qwen4 to the qwen35 rules plus ignore_merges; until Prism catches up,
+        // point the tokenizer at the qwen35 rules it does know.
+        overrides: &["--override-kv", "tokenizer.ggml.pre=str:qwen35"],
     },
     Model {
         id: "qwen35-9b",
@@ -159,6 +167,7 @@ pub const CATALOG: &[Model] = &[
         top_k: 20,
         presence: 1.5,
         extra: None,
+        overrides: &[],
     },
     Model {
         id: "qwen35-4b",
@@ -186,6 +195,7 @@ pub const CATALOG: &[Model] = &[
         top_k: 20,
         presence: 1.5,
         extra: None,
+        overrides: &[],
     },
 ];
 
@@ -267,6 +277,8 @@ pub struct Config {
     pub load: String,
     /// Whether the brain actually runs here (provider.kind == "local"); a cloud brain leaves the card to speech.
     pub local_chat: bool,
+    /// Whether the speech engine really runs here (voice.engine == "chatterbox"); a cloud voice takes nothing.
+    pub local_speech: bool,
 }
 
 impl Config {
@@ -283,6 +295,7 @@ impl Config {
             margin: l["margin_mb"].as_f64().unwrap_or(DEFAULT_MARGIN_MIB),
             load: c["load"].as_str().unwrap_or("auto").into(),
             local_chat: st["provider"]["kind"].as_str() == Some("local"),
+            local_speech: st["voice"]["engine"].as_str() == Some("chatterbox"),
         }
     }
 }
@@ -371,7 +384,9 @@ pub fn plan(cfg: &Config, hw: &Hw, own_vram: f64, own_ram: f64) -> Value {
     let (cv, cr) = cost.as_ref().map(|c| (c.vram, c.ram)).unwrap_or((0.0, 0.0));
 
     // speech: "auto" takes the card when what's left there fits it, else the processor
-    let speech = match cfg.speech.as_str() {
+    // A cloud voice (Fish Audio) runs nothing on this PC: it takes nothing whatever its device setting says.
+    let want_speech = if cfg.local_speech { cfg.speech.as_str() } else { "off" };
+    let speech = match want_speech {
         "auto" if has_gpu && other_vram + cv + SPEECH_GPU_VRAM_MIB <= vram_limit => "gpu",
         "auto" => "cpu",
         "gpu" if !has_gpu => "cpu",
@@ -389,7 +404,7 @@ pub fn plan(cfg: &Config, hw: &Hw, own_vram: f64, own_ram: f64) -> Value {
 
     // the choices around this one: does each model fit at all, and how far can the sliders go
     // (speech on "auto" moves to the processor when a model needs the card, so it then costs memory, not the card)
-    let (sv_room, sr_room) = if cfg.speech == "auto" && has_gpu { (0.0, SPEECH_CPU_RAM_MIB) } else { (sv, sr) };
+    let (sv_room, sr_room) = if want_speech == "auto" && has_gpu { (0.0, SPEECH_CPU_RAM_MIB) } else { (sv, sr) };
     let room_v = vram_limit - other_vram - sv_room;
     let room_r = ram_limit - other_ram - sr_room;
     let options: Vec<Value> = CATALOG
@@ -474,7 +489,7 @@ mod tests {
              threads: 32, gpu_gbs: 448.0, ram_gbs: ram_gbs(3000, 4) }
     }
     fn cfg(model: &str, device: &str, ctx: u32, cache: &str, offload: u32, speech: &str) -> Config {
-        Config { model: model.into(), device: device.into(), ctx, cache: cache.into(), offload, speech: speech.into(), margin: DEFAULT_MARGIN_MIB, load: "auto".into(), local_chat: true }
+        Config { model: model.into(), device: device.into(), ctx, cache: cache.into(), offload, speech: speech.into(), margin: DEFAULT_MARGIN_MIB, load: "auto".into(), local_chat: true, local_speech: true }
     }
     fn near(got: f64, want: f64) {
         assert!((got - want).abs() <= want * 0.10, "estimate {got:.0} is more than 10% from measured {want:.0}");
@@ -598,13 +613,32 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn qwen4_fits_on_this_pc() {
         // 16 GiB weights + 10.7 GiB engram table that stays on disk, memory-mapped
         let p = plan(&cfg("qwen4-35b-a3b", "split", 8192, "q4_0", 0, "cpu"), &pc(), 0.0, 0.0);
         let q = p["options"].as_array().unwrap().iter().find(|o| o["id"] == "qwen4-35b-a3b").unwrap();
         let fits = q["modes"].as_array().unwrap().iter().any(|m| m["fits"] == true);
         assert!(fits, "qwen4 should fit on the 3060 Ti / 32 GB machine");
+    }
+
+    #[test]
+    fn cloud_voice_takes_nothing() {
+        // Fish Audio runs in the cloud: no reservation, whatever the saved speech device says
+        let mut c = cfg("bonsai25-27b", "gpu", 16384, "q4_0", 0, "cpu");
+        c.local_speech = false;
+        let p = plan(&c, &pc(), 0.0, 0.0);
+        assert_eq!(p["ram"]["parts"][2]["mib"].as_f64().unwrap(), 0.0);
+        assert_eq!(p["speech"]["device"], "off");
+        // and the freed room makes a setup fit that wouldn't otherwise: the model needs ~11.1 GB of memory,
+        // a busy PC leaves ~14.7 GB of room without the reservation but ~10.7 with it
+        let mut hw = pc();
+        hw.ram_used = 15_000.0;
+        let with = plan(&cfg("qwen36-35b-a3b", "split", 16384, "q8_0", 30, "cpu"), &hw, 0.0, 0.0);
+        let mut c2 = cfg("qwen36-35b-a3b", "split", 16384, "q8_0", 30, "cpu");
+        c2.local_speech = false;
+        let without = plan(&c2, &hw, 0.0, 0.0);
+        assert_eq!(with["fits"], false);
+        assert_eq!(without["fits"], true);
     }
 
     #[test]

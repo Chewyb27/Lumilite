@@ -75,7 +75,7 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
   function renderBars() {
     const colors = { other: "color-mix(in srgb, var(--muted) 55%, var(--panel-2))", chat: "var(--accent)", speech: "var(--accent-2)" };
     const hw = plan.hw;
-    const speechNote = !voiceOn ? "voice isn't set up" : plan.speech.device === "off" ? "" : (plan.speech.device === "gpu" ? "on the card" : "on the processor");
+    const speechNote = !voiceOn ? (st.settings.voice?.engine === "fish" ? "in the cloud: takes nothing on this PC" : "voice is off") : plan.speech.device === "off" ? "" : (plan.speech.device === "gpu" ? "on the card" : "on the processor");
     q(el, ".lc-bars").innerHTML = `
       ${hw.vram_gb ? stack(plan.vram, `Graphics memory <span class="hint">${esc(hw.gpu.replace(/^NVIDIA (GeForce )?/, ""))}, ${hw.vram_gb} GB</span>`, colors) : `<p class="hint">No NVIDIA graphics card found: everything runs on the processor.</p>`}
       ${stack(plan.ram, `Memory <span class="hint">${hw.ram_gb} GB</span>`, colors)}
@@ -178,7 +178,7 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
   function renderSpeech() {
     const box = q(el, ".lc-speech");
     if (!voiceOn) {
-      box.innerHTML = `<p class="hint">Voice isn't set up, so it takes nothing. Set it up in Settings → Voice; it then shows here.</p>`;
+      box.innerHTML = `<p class="hint">${st.settings.voice?.engine === "fish" ? "The voice runs in Fish Audio's cloud, so it takes nothing on this PC." : "Voice is off, so it takes nothing. Set it up in Settings → Voice; it then shows here."}</p>`;
       return;
     }
     const hasGpu = !!plan.hw.vram_gb;

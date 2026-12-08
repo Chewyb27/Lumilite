@@ -346,7 +346,12 @@ export function createAvatarAnimator({ THREE, vrm, camera, api }) {
         const amt = curlT * (thumb ? 0.22 : 0.5);
         nodes.forEach((n, i) => {
           n.quaternion.copy(rest[i]);
-          tmpE.set(thumb ? sgn * amt * 0.5 : 0, sgn * amt * (1 + i * 0.2), 0, "YXZ");
+          // in the normalized rig a finger curls toward the palm about z (+ on the right hand, - on the left, as
+          // Lumi's hand_pose.js); the thumb closes across the palm about y. Fingers used to turn about y as well,
+          // which swung them sideways away from the thumb instead of into a fist.
+          const k = amt * (1 + i * 0.2);
+          if (thumb) tmpE.set(sgn * amt * 0.5, sgn * k, 0, "YXZ");
+          else tmpE.set(0, 0, -sgn * k, "YXZ");
           tmpQ.setFromEuler(tmpE);
           n.quaternion.multiply(tmpQ);
         });

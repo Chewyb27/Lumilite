@@ -64,6 +64,13 @@ def _plan(body: dict):
         if not tool_results:
             return {"content": "", "tool": ("read_file", {"path": "hello.txt"})}
         return {"content": f"It says: {tool_results[-1]['content'][:60]}"}
+    # works on something slowly, then answers what the user added while it worked (tests/e2e_notes.py)
+    if "work then listen" in asked:
+        if "sent this while you were working" in last_user.lower():
+            return {"content": "Got your extra note: " + last_user.split("]", 1)[-1].strip()[:60]}
+        if not tool_results:
+            return {"content": "Starting on it, slowly.", "delay": 0.3, "tool": ("read_file", {"path": "hello.txt"})}
+        return {"content": "Read it, all done."}
     # takes its time (a turn that is still running when the test looks)
     if "slowly" in cur and not tool_results:
         return {"content": "Thinking about it slowly, step by step, so this takes a while.", "delay": 0.4}

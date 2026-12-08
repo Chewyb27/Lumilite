@@ -326,6 +326,7 @@ pub fn run_turn(text: &str, turn: &Arc<turns::Turn>, attachments: &[String]) -> 
     }
 
     let result = if s(&st, &["engine"]) == "hermes" {
+        turn.close_notes(); // Hermes runs the whole turn in one go: there is no step to take a message in at
         if !images.is_empty() {
             text.push_str(&vision::could_not(&images, "images can't be passed to Hermes yet. Switch to the built-in engine in Settings -> Brain to look at images."));
         }
@@ -344,6 +345,10 @@ pub fn run_turn(text: &str, turn: &Arc<turns::Turn>, attachments: &[String]) -> 
     } else {
         builtin(&text, &st, &recalled, &emit, &images, &conv, turn)
     };
+    // what the user sent mid-turn is saved before the reply it went into; what the model never saw goes back to them
+    for n in turn.close_notes() {
+        conversations::append(&conv, json!({"role": "user", "content": n}));
+    }
     match result {
         Ok((reply, thought, used, mut stats)) => {
             let reasoning = stats.as_object_mut().and_then(|o| o.remove("_reasoning"));
@@ -369,6 +374,21 @@ pub fn run_turn(text: &str, turn: &Arc<turns::Turn>, attachments: &[String]) -> 
             emit(json!({"type": "error", "message": e}));
             Ok(String::new())
         }
+    }
+}
+
+/// Messages the user sent while the turn was running, into the request: after the reply they interrupted (if it
+/// ended without tool calls, it has to go in first), marked so the model knows they came in mid-task.
+fn hear_notes(messages: &mut Vec<Value>, reply: Option<&str>, notes: Vec<String>) {
+    if notes.is_empty() {
+        return;
+    }
+    if let Some(r) = reply {
+        messages.push(json!({"role": "assistant", "content": if r.trim().is_empty() { "(no reply)" } else { r }}));
+    }
+    sys_log(&format!("agent: took in {} message(s) sent mid-turn", notes.len()));
+    for n in notes {
+        messages.push(json!({"role": "user", "content": format!("[Your user sent this while you were working. Take it into account, then carry on.]\n{n}")}));
     }
 }
 
@@ -878,6 +898,12 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
             break;
         }
         if out.tool_calls.is_empty() {
+            // the user said more while this was being written: answer that before anything else
+            let notes = turn.take_notes();
+            if !notes.is_empty() {
+                hear_notes(&mut messages, Some(&out.content), notes);
+                continue;
+            }
             // A reply without a tool call ends the turn -- unless it stopped short of what it said it would do.
             let stall = if auto_continue && nudges < NUDGES_MAX && !said_done { stalled(&visible, &out.finish, acted) } else { None };
             // one nudge per stall: if it still doesn't act after being told, it has its reasons (a cut-off may repeat)
@@ -888,6 +914,12 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
                 messages.push(json!({"role": "assistant", "content": content}));
                 messages.push(json!({"role": "user", "content": stall.nudge()}));
                 nudged = true;
+                continue;
+            }
+            // last look before stopping (closes the inbox, so a later message starts a turn of its own)
+            let notes = turn.take_or_close();
+            if !notes.is_empty() {
+                hear_notes(&mut messages, Some(&out.content), notes);
                 continue;
             }
             hit_limit = false;
@@ -1017,6 +1049,8 @@ Write big files in parts: write_file the first part, then add the rest with edit
             messages.push(show(&img, st, sees));
         }
         keep_latest_shots(&mut messages);
+        // anything the user sent meanwhile goes in now, after this round's results, so the next round sees it
+        hear_notes(&mut messages, None, turn.take_notes());
     }
     if hit_limit {
         // out of steps: one last reply without tools, so the user hears where things stand instead of silence

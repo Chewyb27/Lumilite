@@ -8,6 +8,10 @@
 //!
 //! One turn per conversation at a time; turns in different conversations (or of different characters) run side by
 //! side. A finished turn is kept for KEEP_DONE so a window that looks just as it ends still sees how it ended.
+//!
+//! The user can keep talking while a turn runs: what they send goes into the turn's inbox (add_note), and the agent
+//! loop takes it in at its next step (after a round's tool results, or just before it would stop). Once the loop
+//! is done it closes the inbox; anything sent after that starts a turn of its own.
 
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -24,6 +28,14 @@ struct Log {
     failed: bool,
 }
 
+/// Messages the user sent while the turn was running.
+#[derive(Default)]
+struct Inbox {
+    waiting: Vec<(String, String)>, // (id, text), not yet seen by the model
+    taken: Vec<String>,             // handed to the model, in order (saved to the conversation when the turn ends)
+    closed: bool,
+}
+
 pub struct Turn {
     pub id: String,
     pub character: String,
@@ -34,6 +46,7 @@ pub struct Turn {
     pub cancel: AtomicBool,
     log: Mutex<Log>,
     cv: Condvar,
+    inbox: Mutex<Inbox>,
 }
 
 static TURNS: LazyLock<Mutex<Vec<Arc<Turn>>>> = LazyLock::new(|| Mutex::new(vec![]));
@@ -71,6 +84,56 @@ impl Turn {
         (l.events.get(from..).map(<[Value]>::to_vec).unwrap_or_default(), l.ended.is_some())
     }
 
+    /// A message from the user for this turn while it runs. None once the turn has stopped taking them.
+    pub fn add_note(&self, text: &str) -> Option<String> {
+        let mut i = self.inbox.lock().unwrap();
+        if i.closed || self.done() {
+            return None;
+        }
+        let id = crate::sys::hex_id(8);
+        i.waiting.push((id.clone(), text.to_string()));
+        // emitted under the inbox lock, so "queued" always comes before its "taken" in the log
+        self.emit(json!({"type": "note", "phase": "queued", "id": id, "text": text}));
+        Some(id)
+    }
+
+    /// The messages waiting for the model, oldest first (and marked as taken).
+    pub fn take_notes(&self) -> Vec<String> {
+        let mut i = self.inbox.lock().unwrap();
+        let got: Vec<(String, String)> = std::mem::take(&mut i.waiting);
+        for (id, text) in &got {
+            self.emit(json!({"type": "note", "phase": "taken", "id": id}));
+            i.taken.push(text.clone());
+        }
+        got.into_iter().map(|(_, t)| t).collect()
+    }
+
+    /// The loop is about to stop: take what's waiting, or, with nothing waiting, close the inbox (atomically, so a
+    /// message can't slip in between the check and the close).
+    pub fn take_or_close(&self) -> Vec<String> {
+        {
+            let mut i = self.inbox.lock().unwrap();
+            if i.waiting.is_empty() {
+                i.closed = true;
+                return vec![];
+            }
+        }
+        self.take_notes()
+    }
+
+    /// No more messages for this turn. What was still waiting goes back to the window (it puts it in the composer);
+    /// returns what the model did take, to be saved with the turn.
+    pub fn close_notes(&self) -> Vec<String> {
+        let mut i = self.inbox.lock().unwrap();
+        i.closed = true;
+        let left = std::mem::take(&mut i.waiting);
+        if !left.is_empty() {
+            self.emit(json!({"type": "note", "phase": "dropped", "ids": left.iter().map(|(id, _)| id).collect::<Vec<_>>(),
+                             "text": left.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>().join("\n\n")}));
+        }
+        std::mem::take(&mut i.taken)
+    }
+
     /// For the window: which turn, where, and how it stands.
     pub fn info(&self) -> Value {
         let l = self.log.lock().unwrap();
@@ -99,6 +162,7 @@ pub fn begin(character: &str, conversation: &str, workspace: &str) -> Result<Arc
         cancel: AtomicBool::new(false),
         log: Mutex::default(),
         cv: Condvar::new(),
+        inbox: Mutex::default(),
     });
     list.push(t.clone());
     Ok(t)
@@ -172,6 +236,28 @@ mod tests {
         assert!(!running("t-char", "c1") && running("t-char", "c2"));
         assert!(begin("t-char", "c1", "").is_ok());
         b.finish();
+    }
+
+    #[test]
+    fn messages_sent_mid_turn() {
+        let t = begin("t-char3", "c1", "").unwrap();
+        assert!(t.add_note("also do X").is_some());
+        assert_eq!(t.take_notes(), vec!["also do X".to_string()]);
+        assert!(t.take_notes().is_empty());
+        t.add_note("and Y");
+        assert_eq!(t.take_or_close(), vec!["and Y".to_string()]); // something waiting: taken, inbox stays open
+        assert!(t.take_or_close().is_empty()); // nothing waiting: closed
+        assert!(t.add_note("too late").is_none());
+        assert_eq!(t.close_notes(), vec!["also do X".to_string(), "and Y".to_string()]);
+        let (evs, _) = t.events_from(0, Duration::ZERO);
+        assert_eq!(evs.iter().filter(|e| e["phase"] == "taken").count(), 2);
+        t.finish();
+        let u = begin("t-char3", "c2", "").unwrap();
+        u.add_note("left over");
+        assert!(u.close_notes().is_empty());
+        let (evs, _) = u.events_from(0, Duration::ZERO);
+        assert_eq!(evs.last().unwrap()["phase"], "dropped");
+        u.finish();
     }
 
     #[test]

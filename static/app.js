@@ -417,9 +417,13 @@ function addStats(el, stats) {
 // The model's own reasoning, Lumi-style: a quiet "thinking" block that fills as it streams; a pause of a few seconds
 // starts a new one, so separate bursts stay apart.
 const THINK_GAP_MS = 2500;
+// The little scroll box inside a thinking block follows the new text on its own, unless the user scrolled it
+// in the last few seconds (then it stays where they put it until they leave it alone again).
+const THINK_STICK_MS = 4000;
 function thinkingStream() {
-  let el = null, text = "", last = 0, raf = 0;
-  const draw = () => { raf = 0; if (el) { el.querySelector(".think-text").textContent = text; if (nearBottom()) scrollDown(); } };
+  let el = null, text = "", last = 0, raf = 0, box = null, boxTouched = 0;
+  const onScroll = () => { if (!box) return; boxTouched = box.scrollHeight - box.scrollTop - box.clientHeight > 2 ? Date.now() : 0; };
+  const draw = () => { raf = 0; if (el) { el.querySelector(".think-text").textContent = text; if (box && Date.now() - boxTouched > THINK_STICK_MS) box.scrollTop = box.scrollHeight; if (nearBottom()) scrollDown(); } };
   return {
     add(t) {
       const now = Date.now();
@@ -430,6 +434,9 @@ function thinkingStream() {
         el.open = true;
         el.innerHTML = `<summary>💭 Thinking</summary><div class="think-text"></div>`;
         log.appendChild(el);
+        box = el.querySelector(".think-text");
+        box.addEventListener("scroll", onScroll);
+        boxTouched = 0;
         text = "";
         if (stick) scrollDown();
       }
@@ -643,9 +650,54 @@ function leaveTurn() {
   controller = null;
   following = null;
   busy = false;
-  $(".send").disabled = false;
-  $(".stop").hidden = true;
+  composerBusy(false);
+  // messages that were to follow the turn stay with the conversation they were typed in: back to the composer
+  if (afterTurn.length) { restoreToComposer(afterTurn.map((n) => n.text).join("\n\n")); afterTurn.forEach((n) => n.el.remove()); afterTurn = []; }
   setAgentState("idle");
+}
+
+// While a turn runs the composer stays open: what is sent then goes to the running turn (POST /api/chat/add), shows as
+// a faded bubble, and moves into place when the model takes it in at its next step (turns.rs, agent.rs hear_notes).
+// If the turn is already wrapping up it can't take more, and the message is sent as the next one when it ends.
+let afterTurn = [];      // [{text, el}] to send once the turn ends
+const PLACEHOLDER = $(".composer-input").placeholder;
+function composerBusy(on) {
+  $(".stop").hidden = !on;
+  $(".composer-input").placeholder = on ? `Add to this -- ${aiName()} reads it at the next step (Enter to send)` : PLACEHOLDER;
+}
+function restoreToComposer(text) {
+  const ta = $(".composer-input");
+  ta.value = ta.value.trim() ? `${text}\n\n${ta.value}` : text;
+}
+function noteBubble(id, text) {
+  let el = id && log.querySelector(`.msg.user[data-note="${CSS.escape(id)}"]`);
+  // the stream can say "queued" before addNote's request has returned: take over the bubble it already drew
+  if (!el && id) {
+    el = [...log.querySelectorAll(".msg.user.queued:not([data-note])")].find((x) => x.dataset.pending === text);
+    if (el) el.dataset.note = id;
+  }
+  if (!el) {
+    el = addMsg("user", text);
+    el.classList.add("queued");
+    el.title = "Waiting for the next step";
+    if (id) el.dataset.note = id;
+  }
+  return el;
+}
+async function addNote(text) {
+  const el = noteBubble("", text);
+  el.dataset.pending = text;
+  try {
+    const r = await post("/api/chat/add", { turn: following?.turn || "", text });
+    if (r.queued) { el.dataset.note = r.id; return; }    // the stream's "note" events take it from here
+    if (busy) { el.title = "Sent when this reply ends"; afterTurn.push({ text, el }); return; }
+    el.remove();
+    send(text);                                           // ended in the meantime
+  } catch (e) {
+    el.remove();
+    restoreToComposer(text);
+    toast(e.message);
+  }
 }
 
 /** open(onEvent, signal) streams the turn's events. replay: rejoining a turn that was already running (its events so
@@ -655,8 +707,7 @@ async function followTurn(open, { text = "", files = [], replay = false, pending
   controller?.abort();      // following another one (the chat was reloaded): stop listening to it
   busy = true;
   following = { turn: null };
-  $(".send").disabled = true;
-  $(".stop").hidden = false;
+  composerBusy(true);
   setAgentState("thinking");
   let bubble = null, said = "", failed = false, raf = 0, live = !replay;
   const tasks = turnTasks();
@@ -739,6 +790,20 @@ async function followTurn(open, { text = "", files = [], replay = false, pending
         case "approval_info":
           showApprovalInfo(ev);
           break;
+        case "note":            // a message sent mid-turn (addNote): waiting, taken in by the model, or handed back
+          if (ev.phase === "queued") noteBubble(ev.id, ev.text);
+          else if (ev.phase === "taken") {
+            thinking.end();
+            if (raf) { cancelAnimationFrame(raf); drawReply(); }
+            voice?.finish();
+            bubble = null; said = "";                       // what it says next is a reply to this: a bubble of its own
+            const el = log.querySelector(`.msg.user[data-note="${CSS.escape(ev.id)}"]`);
+            if (el) { el.classList.remove("queued"); el.removeAttribute("title"); log.appendChild(el); scrollDown(); }
+          } else if (ev.phase === "dropped") {              // stopped before the model saw it
+            for (const id of ev.ids || []) log.querySelector(`.msg.user[data-note="${CSS.escape(id)}"]`)?.remove();
+            if (live) { restoreToComposer(ev.text); toast("Stopped before that was read -- it's back in the box."); }
+          }
+          break;
         case "auto_approved":
           addAutoApproved(ev);
           break;
@@ -775,14 +840,19 @@ function finishFollow(failed) {
   following = null;
   controller = null;
   busy = false;
-  $(".send").disabled = false;
-  $(".stop").hidden = true;
+  composerBusy(false);
   setAgentState(failed ? "error" : "idle");
   if (failed) setTimeout(() => { if (!busy) setAgentState("idle"); }, 6000);
   refresh().catch(() => {});
   ctxMeter.refresh();     // what the next message starts with (this turn's tool results aren't carried over)
   refreshSessions();
   mindPoll.nodesNow();
+  if (afterTurn.length) {     // sent while the turn was wrapping up: it's the next message now
+    const next = afterTurn;
+    afterTurn = [];
+    for (const n of next) { n.el.classList.remove("queued"); n.el.removeAttribute("title"); log.appendChild(n.el); }
+    send(next.map((n) => n.text).join("\n\n"), [], { retry: true });
+  }
 }
 
 async function loadHistory() {
@@ -985,7 +1055,14 @@ async function start() {
   $(".composer").addEventListener("submit", (e) => {
     e.preventDefault();
     const ta = $(".composer-input");
-    if (busy) return;                                          // keep what is typed and attached until the turn ends
+    if (busy) {                                                // goes to the running turn (addNote)
+      if (attachments.count) { toast("Files can go with your next message, once this reply is done."); return; }
+      if (!ta.value.trim()) return;
+      const text = ta.value.trim();
+      ta.value = "";
+      addNote(text);
+      return;
+    }
     if (attachments.busy) { toast("Still adding your file -- one moment."); return; }
     const text = ta.value;
     if (!text.trim() && !attachments.count) return;

@@ -520,6 +520,26 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
             let (saved, msg) = tools::call("write_file", &json!({"path": rel, "content": content}), &mut ctx);
             if saved { ok(json!({"ok": true, "message": msg})) } else { bad(msg) }
         }
+        // More from the user while a turn runs: it goes into the turn's inbox and the model takes it in at its next
+        // step (turns.rs). {"queued": false} when the turn has stopped taking messages: send it as a new one after.
+        (Post, ["chat", "add"]) => {
+            let b = read_json(req)?;
+            let text = b["text"].as_str().unwrap_or("").trim();
+            if text.is_empty() {
+                return Err(bad("say something"));
+            }
+            if text.chars().count() > 20000 {
+                return Err(bad("that message is too long"));
+            }
+            let turn = match b["turn"].as_str().filter(|t| !t.is_empty()) {
+                Some(id) => turns::get(id),
+                None => turns::latest(&paths::window_character(), &conversations::active_id()),
+            };
+            match turn.and_then(|t| t.add_note(text)) {
+                Some(id) => ok(json!({"queued": true, "id": id})),
+                None => ok(json!({"queued": false})),
+            }
+        }
         // Stop: the turn named, else the one in the conversation the window shows
         (Post, ["chat", "stop"]) => {
             let b = read_json(req).unwrap_or(Value::Null);

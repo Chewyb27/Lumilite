@@ -43,8 +43,8 @@ const SHOTS_KEPT: usize = 2;
 const SHOT_HINT: &str = "\n\n[CHECKING WHAT YOU MADE]\nYou can open a localhost page or a workspace HTML/SVG/image file with the screenshot \
 tool, click, type and press keys on it, and look at the result. After you change something people look at, check it before \
 you say it's done: take a screenshot, and when it's interactive, use actions to try it (click the button, then look). \
-Fix script errors and failed requests the result lists. If a dev server is needed, start it with run_command first \
-(in the background, e.g. Start-Process) and screenshot its localhost address. For a 3D model or a render, save a \
+Fix script errors and failed requests the result lists. If a dev server is needed, start it with run_command and \
+background: true (never Start-Process or a trailing &), then screenshot its localhost address. For a 3D model or a render, save a \
 picture of it to an image file in the workspace and screenshot that file.";
 
 static SINCE_EVOLVE: AtomicUsize = AtomicUsize::new(0);
@@ -82,7 +82,10 @@ fn past(conv: &str) -> Vec<Value> {
                 content.push_str("\n\n");
                 content.push_str(&note);
             }
-            json!({"role": m["role"], "content": content})
+            if m["partial"].is_string() {
+                content.push_str(INTERRUPTED_NOTE);
+            }
+            json!({"role": m["role"], "content": content.trim_start()})
     }));
     out
 }
@@ -93,9 +96,16 @@ fn since_summary(conv: &str, sum: &Value) -> Vec<Value> {
     conversations::messages(conv)
         .into_iter()
         .filter(|m| m["t"].as_f64().unwrap_or(0.0) > upto)
-        .filter(|m| matches!(m["role"].as_str(), Some("user" | "assistant")) && m["content"].as_str().is_some_and(|c| !c.is_empty()))
+        .filter(|m| {
+            matches!(m["role"].as_str(), Some("user" | "assistant"))
+                && (m["content"].as_str().is_some_and(|c| !c.is_empty()) || m["partial"].is_string() || m["tools"].as_array().is_some_and(|t| !t.is_empty()))
+        })
         .collect()
 }
+
+/// After a reply whose turn never finished (the app closed or crashed while it ran; see save_progress).
+const INTERRUPTED_NOTE: &str = "\n\n[This turn was cut off before it finished (Lumilite closed, or the turn crashed). The tools above are what got done; \
+one marked as still running may or may not have finished. Check only what you need to, then carry on.]";
 
 fn tool_note(used: &Value) -> Option<String> {
     let used = used.as_array().filter(|u| !u.is_empty())?;
@@ -105,7 +115,13 @@ fn tool_note(used: &Value) -> Option<String> {
         .map(|u| {
             let what = u["summary"].as_str().filter(|s| !s.is_empty()).or(u["name"].as_str()).unwrap_or("?");
             let what: String = what.chars().take(90).collect();
-            if u["ok"].as_bool() == Some(false) { format!("{what} (failed)") } else { what }
+            if u["running"].as_bool() == Some(true) {
+                format!("{what} (still running when the turn was cut off)")
+            } else if u["ok"].as_bool() == Some(false) {
+                format!("{what} (failed)")
+            } else {
+                what
+            }
         })
         .collect();
     let more = if used.len() > 30 { format!("; and {} more", used.len() - 30) } else { String::new() };
@@ -345,6 +361,8 @@ pub fn run_turn(text: &str, turn: &Arc<turns::Turn>, attachments: &[String]) -> 
     } else {
         builtin(&text, &st, &recalled, &emit, &images, &conv, turn)
     };
+    // the progress saved while the turn ran (builtin's save_progress) makes way for the finished reply
+    let progress = conversations::end_partial(&conv, &turn.id);
     // what the user sent mid-turn is saved before the reply it went into; what the model never saw goes back to them
     for n in turn.close_notes() {
         conversations::append(&conv, json!({"role": "user", "content": n}));
@@ -371,10 +389,28 @@ pub fn run_turn(text: &str, turn: &Arc<turns::Turn>, attachments: &[String]) -> 
             Ok(reply)
         }
         Err(e) => {
+            // keep what the turn got done before the error, so the next turn (and the chat) can see it
+            if let Some(mut p) = progress {
+                let so_far = p["content"].as_str().unwrap_or("").trim().to_string();
+                p["content"] = json!(format!("{so_far}{}(stopped by an error: {e})", if so_far.is_empty() { "" } else { "\n\n" }));
+                p["took"] = json!((started.elapsed().as_secs_f64() * 10.0).round() / 10.0);
+                conversations::append(&conv, p);
+            }
             emit(json!({"type": "error", "message": e}));
             Ok(String::new())
         }
     }
+}
+
+/// Save how far this turn has got (see conversations::set_partial): if the app closes or crashes mid-turn, the reply
+/// so far, the tools used (and the one running, if any) and the thinking are still there when it opens again.
+fn save_progress(conv: &str, turn: &turns::Turn, said: &[String], used: &[Value], running: Option<&str>, reasoning: &str, thought: &Option<String>) {
+    let mut tools = used.to_vec();
+    if let Some(r) = running {
+        tools.push(json!({"name": "", "summary": r, "running": true}));
+    }
+    let reasoning = if reasoning.is_empty() { Value::Null } else { json!(reasoning.chars().take(20_000).collect::<String>()) };
+    conversations::set_partial(conv, &turn.id, json!({"content": said.join("\n\n").trim(), "tools": tools, "reasoning": reasoning, "thought": thought}));
 }
 
 /// Messages the user sent while the turn was running, into the request: after the reply they interrupted (if it
@@ -995,6 +1031,10 @@ Write big files in parts: write_file the first part, then add the rest with edit
                         }
                         // the code panel shows the whole proposed change (also while it waits for your approval)
                         LiveCode::default().feed(&c.name, &c.arguments, &ctx.workspace, emit);
+                        if !tools::is_read_only(&c.name) {
+                            // a command or a change can take a while (or hang): note what is under way first
+                            save_progress(conv, turn, &said, &used, Some(&summary), &reasoning_all, &thought);
+                        }
                         events::emit("tool", json!({"phase": "start", "name": c.name}));
                         let r = tools::call(&c.name, a, &mut ctx);
                         events::emit("tool", json!({"phase": "end", "name": c.name, "ok": r.0, "ms": t0.elapsed().as_millis() as u64}));
@@ -1043,6 +1083,7 @@ Write big files in parts: write_file the first part, then add the rest with edit
             hit_limit = false;
             break;
         }
+        save_progress(conv, turn, &said, &used, None, &reasoning_all, &thought);
         // pictures taken this round go in after all the tool results, as the next messages
         let sees = client.model != main_model || vision::chat_model_sees(st);
         for img in shown.drain(..) {
@@ -1167,6 +1208,9 @@ mod tests {
         assert_eq!(n, "[tools used for this reply: read static/a.js; edit static/a.js (failed)]");
         assert!(tool_note(&json!([])).is_none());
         assert!(tool_note(&json!(null)).is_none());
+        // saved progress of a turn that was cut off: the step under way is marked as such
+        let n = tool_note(&json!([{"name": "", "summary": "run: npm run dev", "running": true}])).unwrap();
+        assert_eq!(n, "[tools used for this reply: run: npm run dev (still running when the turn was cut off)]");
     }
 
     #[test]

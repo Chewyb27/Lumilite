@@ -289,6 +289,9 @@ pre.log-box { max-height: 220px; overflow: auto; font-size: 11.5px; background: 
 .msg.ai[data-time]::after { text-align: left; }
 /* what a finished reply took: model, time, tools, context */
 .msg-stats { margin-top: 6px; padding-top: 5px; border-top: 1px dashed var(--line); font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.msg-interrupted { margin-top: 6px; font-size: 11px; color: var(--muted); }
+.msg-interrupted summary { cursor: pointer; }
+.msg-interrupted ul { margin: 4px 0 0; padding-left: 18px; }
 
 /* storage stage / tab */
 .folder-pick { display: grid; grid-template-columns: 1fr auto; gap: 6px 8px; align-items: center; margin: 6px 0 14px; }

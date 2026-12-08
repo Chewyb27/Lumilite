@@ -404,6 +404,21 @@ function statsLine(stats) {
   if (stats.context_tokens) bits.push(`~${stats.context_tokens >= 1000 ? `${(stats.context_tokens / 1000).toFixed(1)}k` : stats.context_tokens} tokens of context`);
   return bits.join(" · ");
 }
+// A reply whose turn never finished (the app closed mid-turn): say so, and list the steps it got through.
+function interruptedNote(el, tools) {
+  const d = document.createElement("details");
+  d.className = "msg-interrupted";
+  d.innerHTML = `<summary>⚠ Cut off: the app closed before this turn finished${tools.length ? ` (${tools.length} step${tools.length === 1 ? "" : "s"} done)` : ""}</summary><ul></ul>`;
+  const ul = d.querySelector("ul");
+  for (const t of tools) {
+    const li = document.createElement("li");
+    li.textContent = (t.summary || t.name || "?") + (t.running ? " (still running when it closed)" : t.ok === false ? " (failed)" : "");
+    ul.appendChild(li);
+  }
+  if (!tools.length) d.querySelector("summary").style.cursor = "default";
+  el.appendChild(d);
+}
+
 function addStats(el, stats) {
   const line = statsLine(stats);
   if (!el || !line) return;
@@ -876,9 +891,10 @@ async function loadHistory() {
         d.querySelector(".think-text").textContent = m.reasoning;
         log.appendChild(d);
       }
-      const el = addMsg("ai", m.content, m.thought, null, at);
+      const el = addMsg("ai", m.content || (m.interrupted ? "(nothing written yet)" : ""), m.thought, null, at);
       const used = (m.tools || []).length;
       if (used || m.took) addStats(el, { tools: used, seconds: m.took });
+      if (m.interrupted && el) interruptedNote(el, m.tools || []);
     }
   }
   // a turn still running in this conversation (the window switched away and back, or reloaded): rejoin it

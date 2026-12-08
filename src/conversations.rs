@@ -172,6 +172,47 @@ pub fn append(id: &str, mut entry: Value) {
     write_index(&ix);
 }
 
+/// Save how far a running turn has got: its reply so far, the tools it has used and its thinking, as an assistant
+/// message marked {"partial": <turn id>}. Each call replaces the last one. When the turn ends, end_partial takes it
+/// out before the finished reply goes in; if the app closes first, it stays, so the work isn't lost.
+pub fn set_partial(id: &str, turn: &str, mut entry: Value) {
+    entry["role"] = json!("assistant");
+    entry["partial"] = json!(turn);
+    if entry.get("t").and_then(Value::as_f64).is_none() {
+        entry["t"] = json!(sys::now());
+    }
+    let _g = LOCK.lock().unwrap();
+    let mut ix = read_index();
+    let Some(item) = ix["items"].as_array_mut().and_then(|a| a.iter_mut().find(|i| i["id"] == id)) else { return };
+    let mut msgs = read_msgs(id);
+    match msgs.iter_mut().rev().find(|m| m["partial"] == turn) {
+        Some(m) => *m = entry,
+        None => msgs.push(entry),
+    }
+    item["count"] = json!(msgs.len());
+    item["updated_at"] = json!(sys::now());
+    write_msgs(id, &msgs);
+    write_index(&ix);
+}
+
+/// Take a turn's saved progress out (it is about to be replaced by the finished reply). Returns it, if there was one.
+pub fn end_partial(id: &str, turn: &str) -> Option<Value> {
+    let _g = LOCK.lock().unwrap();
+    let mut ix = read_index();
+    let item = ix["items"].as_array_mut().and_then(|a| a.iter_mut().find(|i| i["id"] == id))?;
+    let mut msgs = read_msgs(id);
+    let at = msgs.iter().rposition(|m| m["partial"] == turn)?;
+    let mut gone = msgs.remove(at);
+    item["count"] = json!(msgs.len());
+    write_msgs(id, &msgs);
+    write_index(&ix);
+    if let Some(o) = gone.as_object_mut() {
+        o.remove("partial");
+        o.remove("running");
+    }
+    Some(gone)
+}
+
 pub fn clear(id: &str) {
     let _g = LOCK.lock().unwrap();
     let mut ix = read_index();

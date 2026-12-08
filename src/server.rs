@@ -559,7 +559,20 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
             Out::Turn(t, q.get("from").and_then(|v| v.parse().ok()).unwrap_or(0))
         }
         (Get, ["history"]) => {
-            let h = mind_store::history();
+            // a running turn's saved progress isn't shown: the window rejoins the turn itself. Progress left by a turn
+            // that never finished (the app closed mid-turn) is shown, marked as interrupted.
+            let h: Vec<Value> = mind_store::history()
+                .into_iter()
+                .filter_map(|mut m| {
+                    if let Some(t) = m["partial"].as_str() {
+                        if crate::turns::get(t).is_some_and(|t| !t.done()) {
+                            return None;
+                        }
+                        m["interrupted"] = json!(true);
+                    }
+                    Some(m)
+                })
+                .collect();
             ok(json!({"history": h[h.len().saturating_sub(200)..]}))
         }
         // ------------------------------------------------ conversations (the sidebar's sessions)

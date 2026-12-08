@@ -1,7 +1,7 @@
 // Settings: everything setup did, plus the rest. Changes save as you go (forms with fields save on Close / tab switch).
 
 import { get, post, esc, toast } from "./api.js";
-import { afterSettingsChange, ui } from "./app.js";
+import { afterSettingsChange, ui, app } from "./app.js";
 import * as f from "./forms.js";
 import { openSetup } from "./setup.js";
 import { charactersForm } from "./characters.js";
@@ -19,6 +19,8 @@ const TABS = [
   ["characters", "Characters", charactersForm],
   ["approvals", "Approvals", f.approvalsForm],
   ["connections", "Connections", connectionsForm],
+  // only on a PC with the link switched on (src/lumi_link.rs)
+  ["lumi", "Lumi", async (el, st) => (await import("./lumi_link.js")).lumiLinkForm(el, st)],
   ["work", "Work rules", f.workForm],
   ["git", "Git", f.gitForm],
   ["look", "Look", f.lookForm],
@@ -132,7 +134,7 @@ export async function openSettings(tab = "brain") {
   m.innerHTML = `
     <div class="sheet">
       <header><h2>Settings</h2><div class="spacer"></div><button class="icon x" title="Close (Esc)">✕</button></header>
-      <div class="body"><nav class="tabs">${TABS.map(([id, t]) => `<button data-id="${id}">${t}</button>`).join("")}</nav>
+      <div class="body"><nav class="tabs">${TABS.filter(([id]) => id !== "lumi" || app.state?.lumi_link).map(([id, t]) => `<button data-id="${id}">${t}</button>`).join("")}</nav>
         <div class="pane"></div></div>
     </div>`;
   m.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("click", async () => {

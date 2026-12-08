@@ -292,7 +292,21 @@ pub fn run_turn(text: &str, turn: &Arc<turns::Turn>, attachments: &[String]) -> 
     let started = Instant::now();
     let conv = turn.conversation.clone();
     events::emit("hear", json!({"source": "chat"}));
-    let recalled = mind_store::recall(text, 6, true);
+    let mut recalled = mind_store::recall(text, 6, true);
+    // Lumi (lumi_link.rs): her prompt and what she recalls come from her own server
+    let linked = crate::lumi_link::is_linked(&st);
+    let asked = text.to_string();
+    if linked {
+        match crate::lumi_link::context(&st, text) {
+            Ok((system, turn_ctx)) => {
+                st["_lumi"] = json!({"system": system});
+                if !turn_ctx.trim().is_empty() {
+                    recalled.push(json!({"store": "lumi", "title": "from your own mind", "text": turn_ctx}));
+                }
+            }
+            Err(e) => st["_lumi"] = json!({"system": format!("You are Lumi. Your own server can't be reached right now ({e}), so your memories aren't here this turn; say so if it matters.")}),
+        }
+    }
     let files: Vec<Value> = attachments.iter().take(uploads::MAX_FILES).filter_map(|i| uploads::describe(i)).collect();
     let mut text = format!("{text}{}", uploads::build_message_text(&files));
     let mut entry = json!({"role": "user", "content": text});
@@ -343,7 +357,12 @@ pub fn run_turn(text: &str, turn: &Arc<turns::Turn>, attachments: &[String]) -> 
             stats["seconds"] = json!((started.elapsed().as_secs_f64() * 10.0).round() / 10.0);
             stats["tools"] = json!(used.as_array().map(|a| a.len()).unwrap_or(0));
             emit(json!({"type": "done", "reply": reply, "stats": stats}));
-            maybe_evolve(&st, &conv);
+            if linked {
+                // her own server grows her personality from what was said; no second sheet here
+                crate::lumi_link::said(&st, &asked, &reply);
+            } else {
+                maybe_evolve(&st, &conv);
+            }
             Ok(reply)
         }
         Err(e) => {
@@ -659,6 +678,10 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
     let mut names: Vec<String> = if ws.is_empty() { vec!["remember".into(), "recall".into(), "read_upload".into(), "web_search".into(), "read_page".into()] } else { crate::tool_trait::registry().names() };
     if names.iter().any(|n| n == "screenshot") && shots::find_browser().is_none() {
         names.retain(|n| n != "screenshot");
+    }
+    if st["_lumi"].is_object() {
+        // Lumi's memory is at home: it grows from what's said (lumi_link::said), and her own tools read it
+        names.retain(|n| n != "remember" && n != "recall");
     }
     let mut schemas: Vec<Value> = names.iter().filter_map(|n| crate::tool_trait::registry().get(n)).map(|t| t.schema()).collect();
     // tools in other programs (Settings -> Connections); a server that isn't running is just left out this turn

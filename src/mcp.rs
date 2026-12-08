@@ -55,6 +55,10 @@ pub struct ServerCfg {
     pub url: String,
     pub read_only: Vec<String>,
     pub hint: String,
+    /// Extra request headers (a server's own passcode); never from the settings page.
+    pub headers: Vec<(String, String)>,
+    /// Offer only these of its tools (empty: all of them).
+    pub only: Vec<String>,
 }
 
 /// A server id as it can appear in a tool name: letters, digits, '-' and '_' only.
@@ -81,7 +85,13 @@ pub fn configured(st: &Value) -> Vec<ServerCfg> {
             url: e["url"].as_str().unwrap_or("").trim().to_string(),
             read_only: e["read_only"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default(),
             hint: e["hint"].as_str().unwrap_or("").to_string(),
+            headers: vec![],
+            only: vec![],
         });
+    }
+    if let Some(cfg) = crate::lumi_link::mcp_server(st) {
+        out.retain(|s| s.id != cfg.id);
+        out.push(cfg);
     }
     out
 }
@@ -154,11 +164,12 @@ pub struct Http {
     url: String,
     session: Option<String>,
     protocol: Option<String>,
+    headers: Vec<(String, String)>,
 }
 
 impl Http {
-    pub fn new(url: &str) -> Self {
-        Http { url: url.to_string(), session: None, protocol: None }
+    pub fn new(url: &str, headers: &[(String, String)]) -> Self {
+        Http { url: url.to_string(), session: None, protocol: None, headers: headers.to_vec() }
     }
 
     fn post(&mut self, msg: &Value, long: bool) -> Result<net::Response, McpError> {
@@ -170,6 +181,9 @@ impl Http {
         }
         if !protocol.is_empty() {
             h.push(("MCP-Protocol-Version", &protocol));
+        }
+        for (k, v) in &self.headers {
+            h.push((k, v));
         }
         let p = if long { Profile::Model } else { Profile::Normal };
         let r = net::post_json(p, &self.url, &h, msg).map_err(|e| match e {
@@ -307,7 +321,7 @@ impl Session {
 
 fn connect(cfg: &ServerCfg) -> Result<Session, McpError> {
     let transport: Box<dyn Transport> = match cfg.transport.as_str() {
-        "http" => Box::new(Http::new(&cfg.url)),
+        "http" => Box::new(Http::new(&cfg.url, &cfg.headers)),
         other => return Err(McpError::Protocol(format!("the '{other}' transport isn't supported yet"))),
     };
     let mut s = Session { url: cfg.url.clone(), transport, next_id: 0, instructions: String::new(), tools: vec![], tools_at: None };
@@ -427,6 +441,9 @@ pub fn offer(st: &Value) -> Offer {
             Ok((tools, instructions)) => {
                 for t in &tools {
                     let Some(name) = t["name"].as_str() else { continue };
+                    if !cfg.only.is_empty() && !cfg.only.iter().any(|o| o == name) {
+                        continue;
+                    }
                     let mut params = t["inputSchema"].clone();
                     if !params.is_object() {
                         params = json!({"type": "object", "properties": {}});

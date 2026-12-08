@@ -249,6 +249,22 @@ async function loadAvatar(settings) {
   }
 }
 
+// Lumi (lumi_link.js): only when this PC has the link switched on and she's the active character
+let lumiLink = null, lumiLinkLoading = null;
+async function syncLumiLink(st) {
+  let on = !!st.lumi_link?.character && st.lumi_link.active;
+  if (on && !lumiLink) {
+    lumiLinkLoading ||= import("./lumi_link.js").then((m) => m.createLumiLink());
+    lumiLink = await lumiLinkLoading;
+  }
+  if (!lumiLink) return;
+  on = !!app.state?.lumi_link?.active;     // the newest state wins if another refresh came in meanwhile
+  if (on) lumiLink.start(() => afterSettingsChange());
+  else lumiLink.stop();
+  app.room?.setMotionWrap(on ? lumiLink.wrap : null);
+}
+app.lumiLink = () => lumiLink;
+
 // ---------------------------------------------------------------- the mind map's feeds
 const mindPoll = (() => {
   let timers = [], cursor = null;
@@ -308,6 +324,7 @@ function showNotes() {
 export async function refresh() {
   const st = await get("/api/state");
   app.state = st;
+  syncLumiLink(st);
   showNotes();
   const s = st.settings, name = aiName();
   $(".ai-name").textContent = s.name || "Lumilite";
@@ -937,6 +954,7 @@ async function start() {
     onResize: () => setTimeout(() => app.map?.resize(), 240),
   });
   applyLook(st.settings);
+  syncLumiLink(st);
   loadAvatar(st.settings);
   app.code = createCodeView($(".code-view"), {
     onActivity: (f) => {

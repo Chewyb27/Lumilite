@@ -24,6 +24,7 @@ mod llm;
 mod local_models;
 mod local_plan;
 mod local_server;
+mod lumi_link;
 mod mcp;
 mod mind_store;
 mod mindviz;

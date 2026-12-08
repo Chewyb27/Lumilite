@@ -54,6 +54,8 @@ enum Out {
     File(PathBuf, String),
     /// A turn's events from this index on, as server-sent events (turn_stream).
     Turn(std::sync::Arc<turns::Turn>, usize),
+    /// Lumi's body as it moves (lumi_link.rs)
+    LumiPose,
 }
 
 fn ok(v: Value) -> Out {
@@ -148,6 +150,10 @@ fn respond(req: Request, path: &str, out: Out) {
         },
         Out::Turn(turn, from) => {
             turn_stream(req, &turn, from);
+            Ok(())
+        }
+        Out::LumiPose => {
+            crate::lumi_link::pose_stream(req, &security_headers(path));
             Ok(())
         }
     };
@@ -277,6 +283,20 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
             ok(json!({"keys": keystore::status()}))
         }
         (Post, ["provider", "test"]) => ok(provider_test()),
+        // ------------------------------------------------ Lumi (lumi_link.rs; dormant without its switch)
+        (_, ["lumi-link", ..]) if !crate::lumi_link::enabled() => return Err(err(404, "not found")),
+        (Get, ["lumi-link"]) => ok(crate::lumi_link::status(&settings::load())),
+        (Post, ["lumi-link"]) => {
+            let b = read_json(req)?;
+            let id = crate::lumi_link::setup(b["url"].as_str().unwrap_or(""), b["passcode"].as_str().unwrap_or("")).map_err(bad)?;
+            let fetched = crate::lumi_link::refresh_avatar(&id);
+            ok(json!({"character": id, "avatar": fetched.as_ref().map(|_| "ok").unwrap_or_else(|e| e.as_str()), "list": characters::list()}))
+        }
+        (Post, ["lumi-link", "avatar"]) => {
+            let id = paths::active_character();
+            ok(json!({"changed": crate::lumi_link::refresh_avatar(&id).map_err(bad)?}))
+        }
+        (Get, ["lumi-link", "pose"]) => Out::LumiPose,
         // ------------------------------------------------ connections to other programs (mcp.rs)
         (Get, ["mcp"]) => ok(crate::mcp::status(&settings::load())),
         // ------------------------------------------------ storage (where things go)
@@ -847,6 +867,7 @@ pub fn state() -> Value {
         "storage": {"chosen": paths::locations_chosen(), "data": paths::data_dir(), "components": paths::components_dir()},
         "windowed": WINDOWED.load(Ordering::Relaxed),
         "native": true,
+        "lumi_link": crate::lumi_link::status(&st),
     })
 }
 

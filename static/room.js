@@ -196,6 +196,12 @@ export function createRoom(canvas, { colors, getAnalyser }) {
 
   // ---- the avatar (optional)
   let vrm = null, motion = null, bodyHeight = 1.5, motionCfg = null, disposeVRM = null;
+  // something that takes over the avatar's motion (Lumi's own body, lumi_link.js): wrap(base) -> an animator
+  let motionWrap = null, baseMotion = null;
+  function wrapMotion() {
+    if (!baseMotion) return;
+    motion = motionWrap ? motionWrap({ THREE, vrm, motion: baseMotion }) : baseMotion;
+  }
   async function loadAvatar(blobUrl) {
     removeAvatar();
     shadeOrig.clear();
@@ -220,9 +226,10 @@ export function createRoom(canvas, { colors, getAnalyser }) {
     const headBone = vrm.humanoid.getNormalizedBoneNode("head");
     bodyHeight = headBone ? headBone.getWorldPosition(new THREE.Vector3()).y + 0.17 : 1.5;
     if (vrm.lookAt) vrm.lookAt.target = camera;
-    motion = createAvatarAnimator({ THREE, vrm, camera, api });
-    motion.setState(state);
-    if (motionCfg) motion.configure(motionCfg);
+    baseMotion = createAvatarAnimator({ THREE, vrm, camera, api });
+    baseMotion.setState(state);
+    if (motionCfg) baseMotion.configure(motionCfg);
+    wrapMotion();
     applyLighting();
     frameCamera();
   }
@@ -325,6 +332,7 @@ export function createRoom(canvas, { colors, getAnalyser }) {
   function removeAvatar() {
     motion?.dispose();
     motion = null;
+    baseMotion = null;
     shadow.visible = false;
     if (!vrm) return;
     scene.remove(vrm.scene);
@@ -596,6 +604,7 @@ export function createRoom(canvas, { colors, getAnalyser }) {
       gridUniforms.uBaseColor.value.copy(col.idle);
       gridUniforms.uThinkingColor.value.copy(col.thinking);
     },
+    setMotionWrap(fn) { if (fn === motionWrap) return; motionWrap = fn; if (vrm) vrm.scene.visible = true; wrapMotion(); },
     setActive, loadAvatar, removeAvatar, voiceLevel: () => level || voiceLevel(),
     destroy() { stopped = true; removeAvatar(); renderer.dispose(); },
   };

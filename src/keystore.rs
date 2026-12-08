@@ -28,7 +28,7 @@ fn fake() -> bool {
 }
 
 fn check(name: &str) -> Result<(), String> {
-    if NAMES.contains(&name) || (name.starts_with(MEMORY_PREFIX) && name.len() < 64) {
+    if NAMES.contains(&name) || (name.starts_with(MEMORY_PREFIX) && name.len() < 64) || (name == crate::lumi_link::SECRET && crate::lumi_link::enabled()) {
         Ok(())
     } else {
         Err(format!("unknown secret name: {name}"))

@@ -327,7 +327,9 @@ pub fn work_rules(st: &Value) -> Option<String> {
 
 /// The whole system prompt for one turn. for_discord: nothing secret, no workspace, nothing about who the user is.
 pub fn system_prompt(st: &Value, workspace: &str, recalled: &[Value], for_discord: bool, with_tools: bool) -> String {
-    let mut parts = vec![base_prompt(st), identity(st, for_discord)];
+    // Lumi (lumi_link.rs): her own prompt from her server replaces who she is and what she knows; never on Discord
+    let linked = if for_discord { None } else { st["_lumi"]["system"].as_str() };
+    let mut parts = vec![linked.map(String::from).unwrap_or_else(|| base_prompt(st)), identity(st, for_discord)];
     if with_tools && !for_discord {
         parts.push(WORK_PROMPT.replace("{git_level}", &git_level_words(s(st, &["git_level"]))));
     }
@@ -343,14 +345,14 @@ pub fn system_prompt(st: &Value, workspace: &str, recalled: &[Value], for_discor
         parts.push("Your replies are spoken aloud: keep them short, and keep code and long lists for when they're really needed.".into());
     }
     let mut known = vec![];
-    let sheet = {
+    let sheet = if linked.is_some() { String::new() } else {
         let sh = load_sheet();
         if sh.is_empty() { s(st, &["personality_seed"]).trim().to_string() } else { sh }
     };
     if !sheet.is_empty() {
         known.push(format!("Your personality (stay consistent with it):\n{}", sheet.chars().take(PERSONALITY_MAX_CHARS).collect::<String>()));
     }
-    let mems: Vec<Value> = mind_store::memories(true).into_iter().filter(|m| !(for_discord && m["secret"].as_bool().unwrap_or(false))).collect();
+    let mems: Vec<Value> = (if linked.is_some() { vec![] } else { mind_store::memories(true) }).into_iter().filter(|m| !(for_discord && m["secret"].as_bool().unwrap_or(false))).collect();
     if !mems.is_empty() {
         let tail = &mems[mems.len().saturating_sub(40)..];
         known.push(format!("Standing facts:\n{}", tail.iter().map(|m| format!("- {}", m["text"].as_str().unwrap_or(""))).collect::<Vec<_>>().join("\n")));

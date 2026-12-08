@@ -749,6 +749,9 @@ async function followTurn(open, { text = "", files = [], replay = false, pending
           following.turn = ev.turn;
           if (!live) { live = true; voice = $(".speak").checked ? speechFeeder() : null; scrollDown(); }
           break;
+        case "rate":
+          ctxMeter.speed(ev.tps, ev.final, ev.exact);
+          break;
         case "phase":
           tasks.phase(ev);
           ctxMeter.live(ev.context_tokens);

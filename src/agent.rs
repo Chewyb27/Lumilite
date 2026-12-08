@@ -49,6 +49,54 @@ picture of it to an image file in the workspace and screenshot that file.";
 
 static SINCE_EVOLVE: AtomicUsize = AtomicUsize::new(0);
 
+/// How fast the model is writing, for the speed shown by the chat box: tokens over the last couple of seconds (and
+/// the average for the whole answer). A local llama.cpp server sends one token per chunk; for other providers a token
+/// is counted as about 4 characters.
+struct Speed {
+    one_per_chunk: bool,
+    start: Option<Instant>,
+    total: f64,
+    window: std::collections::VecDeque<(Instant, f64)>,
+    shown: Option<Instant>,
+}
+
+impl Speed {
+    const WINDOW: std::time::Duration = std::time::Duration::from_secs(2);
+    const EVERY: std::time::Duration = std::time::Duration::from_millis(500);
+
+    fn new(one_per_chunk: bool) -> Self {
+        Speed { one_per_chunk, start: None, total: 0.0, window: Default::default(), shown: None }
+    }
+
+    /// A chunk of `chars` characters arrived. Returns the current speed when it's time to show it again.
+    fn add(&mut self, chars: usize) -> Option<f64> {
+        let now = Instant::now();
+        let tokens = if self.one_per_chunk { 1.0 } else { (chars as f64 / 4.0).max(1.0) };
+        self.start.get_or_insert(now);
+        self.total += tokens;
+        self.window.push_back((now, tokens));
+        while self.window.front().is_some_and(|(t, _)| now - *t > Self::WINDOW) {
+            self.window.pop_front();
+        }
+        if self.shown.is_some_and(|s| now - s < Self::EVERY) {
+            return None;
+        }
+        let span = (now - self.window.front()?.0).as_secs_f64();
+        if span < 0.3 {
+            return None;
+        }
+        self.shown = Some(now);
+        // the first chunk in the window marks its start, so it isn't counted in the rate
+        Some((self.window.iter().map(|(_, n)| n).sum::<f64>() - self.window.front()?.1) / span)
+    }
+
+    /// The average over the whole answer, once it is long enough to mean something.
+    fn average(&self) -> Option<f64> {
+        let secs = self.start?.elapsed().as_secs_f64();
+        (secs >= 0.3 && self.total >= 4.0).then(|| (self.total - 1.0) / secs)
+    }
+}
+
 pub type Emit = Arc<dyn Fn(Value) + Send + Sync>;
 
 fn sys_log(line: &str) {
@@ -785,6 +833,7 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
     let mut rounds = 0usize;
     let mut reasoning_all = String::new();
     let mut answered = client.model.clone();
+    let mut last_tps: Option<f64> = None;
     events::emit("step", json!({"step": "think"}));
     let max_rounds = st["agent"]["max_rounds"].as_u64().unwrap_or(DEFAULT_MAX_ROUNDS).clamp(4, 200) as usize;
     // tool results are cut down before the request outgrows the model's window (or the budget, if that is smaller)
@@ -821,7 +870,13 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
         }
         emit(json!({"type": "phase", "phase": "reading", "why": if after_nudge { "continue" } else if round == 0 { "message" } else { "result" },
                     "model": client.model, "context_tokens": approx_tokens(&messages)}));
+        let mut speed = Speed::new(crate::local_models::is_local(&client.kind));
         let mut on = |d: Delta| match d {
+            Delta::Output(chars) => {
+                if let Some(tps) = speed.add(chars) {
+                    emit(json!({"type": "rate", "tps": (tps * 10.0).round() / 10.0}));
+                }
+            }
             Delta::Text(chunk) => {
                 let clean = ts.feed(chunk);
                 if clean.is_empty() {
@@ -913,6 +968,11 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
                 Err(e) => return Err(e.message),
             }
         };
+        // this answer's speed: the server's own measurement when it gives one (llama.cpp), else what was counted
+        if let Some(tps) = out.tokens_per_s.or_else(|| speed.average()) {
+            last_tps = Some((tps * 10.0).round() / 10.0);
+            emit(json!({"type": "rate", "tps": last_tps, "final": true, "exact": out.tokens_per_s.is_some()}));
+        }
         if !out.model.is_empty() {
             answered = out.model.clone();
         }
@@ -1133,7 +1193,7 @@ In a few short sentences, tell your user what you did, what you checked, and wha
         }
     }
     let mut stats = json!({"model": answered, "rounds": rounds, "context_tokens": approx_tokens(&messages), "reply_tokens": out_chars / 4,
-                           "context_limit": context_window(st)});
+                           "context_limit": context_window(st), "tokens_per_s": last_tps});
     if !reasoning_all.is_empty() {
         stats["_reasoning"] = json!(reasoning_all.chars().take(20_000).collect::<String>());
     }

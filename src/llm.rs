@@ -60,6 +60,8 @@ pub struct StreamOut {
     pub reasoning: String,
     /// The model that answered (a backup when the chosen one was slow or busy).
     pub model: String,
+    /// Generation speed the server measured itself, in tokens per second (llama.cpp sends it in its last chunk).
+    pub tokens_per_s: Option<f64>,
 }
 
 /// One request in a race between the chosen model and its backups.
@@ -110,6 +112,9 @@ pub enum Delta<'a> {
     ToolArgs(&'a str, &'a str),
     /// The chosen model was slow or busy: this backup model is being asked instead (and why).
     Switched(&'a str, &'a str),
+    /// One streamed chunk of output arrived (text, reasoning or tool-call arguments): its size in characters. For
+    /// measuring speed; a llama.cpp server sends one token per chunk.
+    Output(usize),
 }
 
 /// Messages this short are small talk: thinking about them gains nothing (Lumi measured GLM 5.3 Flash on NIM:
@@ -596,6 +601,15 @@ impl Parse {
     fn feed(&mut self, chunk: &Value, out: &mut StreamOut, on: &mut dyn FnMut(Delta)) {
         if chunk.get("usage").is_some_and(|u| u.is_object()) {
             out.usage = Some(chunk["usage"].clone());
+        }
+        if let Some(tps) = chunk["timings"]["predicted_per_second"].as_f64().filter(|v| v.is_finite() && *v > 0.0) {
+            out.tokens_per_s = Some(tps);
+        }
+        if carries_output(chunk) {
+            let d = &chunk["choices"][0]["delta"];
+            let s = |v: &Value| v.as_str().map(str::len).unwrap_or(0);
+            let args: usize = d["tool_calls"].as_array().map(|a| a.iter().map(|tc| s(&tc["function"]["arguments"]).max(1)).sum()).unwrap_or(0);
+            on(Delta::Output(s(&d["content"]) + s(&d["reasoning_content"]).max(s(&d["reasoning"])) + args));
         }
         let choice = &chunk["choices"][0];
         let delta = &choice["delta"];

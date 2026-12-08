@@ -44,8 +44,23 @@ export function createContextMeter(root, { isBusy }) {
     draw();
   });
 
+  // How fast the model writes, in tokens per second: live while it streams, then the last answer's average
+  // (agent.rs Speed, "rate" events; exact when the local server measured it itself).
+  const speedEl = root.querySelector(".ctx-speed");
+  function speed(tps, final = false, exact = false) {
+    if (!speedEl || !(tps > 0)) return;
+    const n = tps >= 100 ? Math.round(tps) : tps.toFixed(1);
+    speedEl.hidden = false;
+    speedEl.textContent = `${n} tok/s`;
+    speedEl.classList.toggle("live", !final);
+    speedEl.title = final
+      ? `The last answer came at ${n} tokens per second${exact ? " (measured by the model server)" : " (estimated from what streamed in)"}.`
+      : `Writing at about ${n} tokens per second right now.`;
+  }
+
   return {
     refresh,
+    speed,
     // during a turn: the request's size as it grows (tool results included)
     live(tokens, limit) {
       if (limit) info.limit = limit;

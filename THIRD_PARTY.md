@@ -48,6 +48,13 @@ are only for Linux builds of wry and are not compiled into the Windows app.
 | chatterbox-tts (Resemble AI) | MIT (code **and** weights) | Default local voice; runs in its own venv with PyTorch (BSD-3-Clause) |
 | qwen-tts + Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign (Alibaba Qwen) | Apache-2.0 (code **and** weights) | Voice design: turns the user's written description into the one sample Chatterbox clones; its own venv |
 
+## Downloaded only when the user asks (the code tab's "Get ..." button), into the components folder
+
+| Component | License | Note |
+| --- | --- | --- |
+| clangd 23.1.0 (LLVM, github.com/clangd/clangd) | Apache-2.0 WITH LLVM-exception | C/C++ errors and semantic colours (src/lsp.rs). Pinned release, checked against its SHA-256 before it is unpacked |
+| rust-analyzer 2026-12-07 (github.com/rust-lang/rust-analyzer) | MIT OR Apache-2.0 | Rust errors and semantic colours. Pinned release, SHA-256 checked |
+
 ## Downloaded only when the user asks (Settings -> This PC), into the folder they chose
 
 | Component | License | Note |

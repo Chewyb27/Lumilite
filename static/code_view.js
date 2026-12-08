@@ -76,6 +76,19 @@ const THEME = CM.EditorView.theme({
   ".cm-panels": { backgroundColor: "var(--panel-2)", color: "var(--text)", borderColor: "var(--line)" },
   ".cm-foldPlaceholder": { backgroundColor: "var(--panel-2)", border: "1px solid var(--line)", color: "var(--muted)" },
   ".cm-ue-type": { color: "#4ec9b0" },
+  // what the language server says a name is wins over the grammar's guess (the inner spans are the grammar's)
+  ".cm-st-type, .cm-st-type *, .cm-st-ns, .cm-st-ns *": { color: "#4ec9b0 !important" },
+  ".cm-st-fn, .cm-st-fn *": { color: "#dcdcaa !important" },
+  ".cm-st-macro, .cm-st-macro *": { color: "#569cd6 !important" },
+  ".cm-st-param, .cm-st-param *, .cm-st-var, .cm-st-var *, .cm-st-prop, .cm-st-prop *": { color: "#9cdcfe !important" },
+  ".cm-st-const, .cm-st-const *": { color: "#4fc1ff !important" },
+  ".cm-st-lt, .cm-st-lt *": { color: "#569cd6 !important", fontStyle: "italic" },
+  ".cm-lintRange-error": { backgroundImage: "none", textDecoration: "underline wavy #f14c4c", textUnderlineOffset: "3px", textDecorationSkipInk: "none" },
+  ".cm-lintRange-warning": { backgroundImage: "none", textDecoration: "underline wavy #cca700", textUnderlineOffset: "3px", textDecorationSkipInk: "none" },
+  ".cm-lintRange-info, .cm-lintRange-hint": { backgroundImage: "none", textDecoration: "underline dotted #3794ff", textUnderlineOffset: "3px" },
+  ".cm-tooltip": { backgroundColor: "var(--panel-2)", color: "var(--text)", border: "1px solid var(--line)" },
+  ".cm-tooltip-lint": { fontFamily: "var(--mono)", fontSize: "12px", maxWidth: "640px", whiteSpace: "pre-wrap" },
+  ".cm-gutter-lint": { width: "12px" },
   ".cv-add": { backgroundColor: "color-mix(in srgb, var(--ok) 14%, transparent)" },
   ".cv-del": { backgroundColor: "color-mix(in srgb, var(--danger) 12%, transparent)", opacity: ".75", whiteSpace: "pre",
     textDecoration: "line-through", textDecorationColor: "color-mix(in srgb, var(--danger) 60%, transparent)", padding: "0 6px 0 4px" },
@@ -118,6 +131,41 @@ function markDecos(doc, m) {
   }
   return CM.Decoration.set(b, true);
 }
+// ---------------------------------------------------------------- what each name is, from the language server (lsp.rs)
+// Semantic tokens colour a name by what it is (a type, a function, a macro), which the grammar alone can't know: in
+// C++ `FVector Pos` and `Foo Bar` look the same to a parser.
+const setSem = CM.StateEffect.define();
+const SEM_CLASS = {
+  type: "type", class: "type", struct: "type", enum: "type", interface: "type", typeParameter: "type", concept: "type",
+  builtinType: "type", typeAlias: "type", union: "type", trait: "type",
+  function: "fn", method: "fn", macro: "macro", parameter: "param", variable: "var", property: "prop",
+  enumMember: "const", const: "const", static: "var", constParameter: "param", selfTypeKeyword: "type", namespace: "ns", lifetime: "lt",
+};
+const semField = CM.StateField.define({
+  create: () => CM.Decoration.none,
+  update(deco, tr) {
+    for (const e of tr.effects) if (e.is(setSem)) return e.value;
+    return deco.map(tr.changes);
+  },
+  provide: (f) => CM.EditorView.decorations.from(f),
+});
+// a 0-based line and UTF-16 character as a position in the document (clamped to what exists)
+function posAt(doc, line, ch) {
+  if (line + 1 > doc.lines) return doc.length;
+  const l = doc.line(line + 1);
+  return Math.min(l.to, l.from + ch);
+}
+function semDecos(doc, { types, data }) {
+  const out = [];
+  for (let i = 0; i + 3 < data.length; i += 4) {
+    const cls = SEM_CLASS[types[data[i + 3]]];
+    if (!cls) continue;
+    const from = posAt(doc, data[i], data[i + 1]), to = Math.min(doc.length, from + data[i + 2]);
+    if (to > from) out.push(CM.Decoration.mark({ class: `cm-st-${cls}` }).range(from, to));
+  }
+  return CM.Decoration.set(out, true);
+}
+
 const markField = CM.StateField.define({
   create: () => CM.Decoration.none,
   update(deco, tr) {
@@ -131,7 +179,7 @@ const markField = CM.StateField.define({
 export function createCodeView(el, { onActivity } = {}) {
   el.innerHTML = `
     <div class="cv-tabs" role="tablist"></div>
-    <div class="cv-head"><span class="cv-path">Nothing open</span><span class="cv-state"></span>
+    <div class="cv-head"><span class="cv-path">Nothing open</span><span class="cv-state"></span><span class="cv-lsp" hidden></span>
         <span class="cv-actions">
           <button class="cv-btn cv-open" title="Open a file from the project (Ctrl+P)">Open…</button>
           <button class="cv-btn cv-restore" title="Your unsaved edits were replaced by your AI's change: put them back" hidden>Restore my edits</button>
@@ -143,7 +191,7 @@ export function createCodeView(el, { onActivity } = {}) {
     <div class="cv-quick" hidden><input class="cv-quick-in" placeholder="Type part of a file name…" spellcheck="false"><ul class="cv-quick-list"></ul></div>
     <div class="cv-body"><div class="cv-empty">${esc(EMPTY)}</div><div class="cv-cm" hidden></div></div>`;
   const $ = (s) => el.querySelector(s);
-  const tabsEl = $(".cv-tabs"), pathEl = $(".cv-path"), stateEl = $(".cv-state"), emptyEl = $(".cv-empty"), host = $(".cv-cm");
+  const tabsEl = $(".cv-tabs"), pathEl = $(".cv-path"), stateEl = $(".cv-state"), lspEl = $(".cv-lsp"), emptyEl = $(".cv-empty"), host = $(".cv-cm");
   const btn = { open: $(".cv-open"), restore: $(".cv-restore"), undo: $(".cv-undo"), redo: $(".cv-redo"), revert: $(".cv-revert"), save: $(".cv-save") };
   const files = new Map();      // path -> {path, base, st (EditorState), label, live, tool, stash}
   let current = null, frame = 0;
@@ -158,7 +206,7 @@ export function createCodeView(el, { onActivity } = {}) {
         CM.lineNumbers(), CM.highlightActiveLineGutter(), CM.highlightSpecialChars(), CM.foldGutter(), CM.drawSelection(),
         CM.history(), CM.indentOnInput(), CM.bracketMatching(), CM.closeBrackets(), CM.highlightActiveLine(),
         CM.highlightSelectionMatches(), CM.rectangularSelection(), CM.crosshairCursor(),
-        CM.syntaxHighlighting(SYNTAX), THEME, markField,
+        CM.syntaxHighlighting(SYNTAX), THEME, markField, semField, CM.lintGutter(),
         CM.keymap.of([
           { key: "Mod-s", preventDefault: true, run: () => { save(); return true; } },
           ...CM.closeBracketsKeymap, ...CM.defaultKeymap, ...CM.searchKeymap, ...CM.historyKeymap, ...CM.foldKeymap, CM.indentWithTab,
@@ -166,7 +214,7 @@ export function createCodeView(el, { onActivity } = {}) {
         lang.of(CM.languageFor(f.path) || []),
         CM.indentUnit.of(indentOf(text)), CM.EditorState.tabSize.of(4),
         ro.of([CM.EditorState.readOnly.of(false), CM.EditorView.editable.of(true)]),
-        CM.EditorView.updateListener.of((u) => { if (u.docChanged && f === files.get(current)) buttons(); }),
+        CM.EditorView.updateListener.of((u) => { if (u.docChanged && f === files.get(current)) { buttons(); lspSoon(f); } }),
       ],
     });
   }
@@ -225,12 +273,13 @@ export function createCodeView(el, { onActivity } = {}) {
     const f = files.get(path);
     emptyEl.hidden = !!f;
     host.hidden = !f;
-    if (!f) { pathEl.textContent = "Nothing open"; stateEl.textContent = ""; tabs(); buttons(); return; }
+    if (!f) { pathEl.textContent = "Nothing open"; stateEl.textContent = ""; lspEl.hidden = true; tabs(); buttons(); return; }
     if (was !== path) view.setState(f.st);
     pathEl.textContent = f.path;
     tabs();
     buttons();
     if (scroll != null) reveal(scroll);
+    if (was !== path) { lspChip(f); lspSoon(f, 0); }
   }
 
   // scroll a line (0-based) into view, or the end of the file
@@ -246,6 +295,7 @@ export function createCodeView(el, { onActivity } = {}) {
     if (dirty(f) && !confirm(`${path} has edits that aren't saved. Close it anyway?`)) return;
     const keys = [...files.keys()];
     files.delete(path);
+    lspClose(f);
     if (current === path) {
       current = null;
       const next = keys[keys.indexOf(path) + 1] ?? keys[keys.indexOf(path) - 1];
@@ -256,19 +306,152 @@ export function createCodeView(el, { onActivity } = {}) {
   function file(path) {
     let f = files.get(path);
     if (!f) {
-      f = { path, base: "", eol: "\n", label: "", live: false, tool: null, stash: null };
+      f = { path, base: "", eol: "\n", label: "", live: false, tool: null, stash: null, lsp: null };
       f.st = newState(f, "");
       files.set(path, f);
       // too many tabs: close the oldest one that has nothing unsaved (never the one showing)
       for (const [p, o] of files) {
         if (files.size <= MAX_TABS) break;
-        if (p !== current && p !== path && !dirty(o)) files.delete(p);
+        if (p !== current && p !== path && !dirty(o)) { files.delete(p); lspClose(o); }
       }
     }
     return f;
   }
 
   buttons();
+
+  // ---------------------------------------------------------------- the language server: errors and what names are
+  // The whole text goes to the server half a second after you stop typing (the first sync also says whether there is
+  // a server for the file at all); its errors and token kinds come back by polling: once a second, only for the file
+  // showing, only while the code tab is on screen. What comes back is only used if the text is still what was sent:
+  // anything older describes a document that no longer exists, and the next sync brings fresh ones.
+  // f.lsp: the server's state for the file (lsp.rs state_for) plus sent (the text it has), ver, seq, tokVer, counts
+  const QUIET = new Set(["none", "off"]);
+  const autoStarts = {}; // server -> times started without being asked: a server that keeps dying waits for Restart
+  function lspSoon(f, wait = 500) {
+    if (!f || f.live || (f.lsp && QUIET.has(f.lsp.state))) return;
+    clearTimeout(f.lspTimer);
+    f.lspTimer = setTimeout(() => lspSync(f), wait);
+  }
+  async function lspSync(f) {
+    if (!files.has(f.path) || f.live) return;
+    const text = textOf(f);
+    if (f.lsp?.sent === text && f.lsp.state === "ready") return;
+    try {
+      const st = await post("/api/lsp/sync", { path: f.path, text });
+      f.lsp = { ...(f.lsp || {}), ...st };
+      if (["ready", "starting", "stopped"].includes(st.state)) { f.lsp.sent = text; f.lsp.ver = (f.lsp.ver || 0) + 1; f.lsp.syncedAt = Date.now(); }
+    } catch { /* the next change tries again */ }
+    if (f.path === current) lspChip(f);
+  }
+  function lspClose(f) {
+    clearTimeout(f.lspTimer);
+    if (f.lsp && !QUIET.has(f.lsp.state)) post("/api/lsp/close", { path: f.path }).catch(() => {});
+  }
+
+  const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+  function lspChip(f) {
+    const l = f?.lsp;
+    if (!l || QUIET.has(l.state)) { lspEl.hidden = true; return; }
+    lspEl.hidden = false;
+    let text = "", title = l.message || "", action = "";
+    const c = l.counts;
+    switch (l.state) {
+      case "missing": text = `No error checking for ${l.what} yet`; action = `<button class="cv-btn cv-lsp-go" data-do="install">Get ${esc(l.name)}</button>`; break;
+      case "installing": text = `Getting ${l.name}… ${l.progress ?? 0}%`; break;
+      case "failed": text = `${l.name} didn't install`; action = `<button class="cv-btn cv-lsp-go" data-do="install">Try again</button>`; break;
+      case "needs_setup":
+        if (l.db_job?.state === "running") { text = "Unreal's build tool is writing the compile commands… (a minute or two)"; break; }
+        text = l.db_job?.state === "failed" ? "Unreal's build tool couldn't write the compile commands" : "Unreal project: clangd needs its compile commands";
+        title = l.db_job?.error || l.message;
+        action = `<button class="cv-btn cv-lsp-go" data-do="unreal">${l.db_job?.state === "failed" ? "Try again" : "Make them"}</button>`;
+        break;
+      case "starting": text = `${l.name} starting…`; break;
+      case "stopped":
+        text = (autoStarts[l.server] || 0) > 3 ? `${l.name} keeps stopping` : `${l.name} starting…`;
+        if ((autoStarts[l.server] || 0) > 3) { title = `Its log is in Lumilite's components folder: lsp\\${l.server}.log`; action = `<button class="cv-btn cv-lsp-go" data-do="restart">Restart</button>`; }
+        break;
+      case "ready": {
+        const busy = l.message && l.message !== "ready" ? ` · ${l.message}` : "";
+        text = !c ? `${l.name} · checking…${busy}` : c.error || c.warning
+          ? [c.error && plural(c.error, "error"), c.warning && plural(c.warning, "warning")].filter(Boolean).join(", ") + busy
+          : `No problems${busy}`;
+        title = `${l.name} checks this file as you type.${c?.error || c?.warning ? " Hover an underline to read it." : ""}`;
+        action = `<button class="cv-btn cv-lsp-go cv-lsp-small" data-do="restart" title="Restart ${esc(l.name)}">↻</button>`;
+        break;
+      }
+      default: text = l.message || l.state;
+    }
+    lspEl.className = `cv-lsp ${l.state}${c?.error && l.state === "ready" ? " has-errors" : c?.warning && l.state === "ready" ? " has-warnings" : ""}`;
+    lspEl.title = title;
+    lspEl.innerHTML = `<span class="cv-lsp-text">${esc(text)}</span>${action}`;
+  }
+  lspEl.addEventListener("click", async (e) => {
+    const b = e.target.closest(".cv-lsp-go");
+    const f = files.get(current);
+    if (!b || !f?.lsp) return;
+    b.disabled = true;
+    try {
+      if (b.dataset.do === "install") await post("/api/lsp/install", { id: f.lsp.server });
+      else if (b.dataset.do === "unreal") await post("/api/lsp/unreal-db", {});
+      else if (b.dataset.do === "restart") {
+        await post("/api/lsp/restart", { id: f.lsp.server });
+        autoStarts[f.lsp.server] = 0;
+        for (const o of files.values()) if (o.lsp?.server === f.lsp.server) Object.assign(o.lsp, { sent: null, seq: 0, counts: null });
+      }
+    } catch (err) { toast(err.message, 8000); }
+    await lspPoll(true);
+  });
+
+  let polling = false;
+  async function lspPoll(force = false) {
+    const f = files.get(current);
+    if (polling || !f?.lsp || QUIET.has(f.lsp.state) || f.live || (force !== true && el.offsetParent === null)) return;
+    polling = true;
+    try {
+      const l = f.lsp;
+      const st = await get(`/api/lsp/state?path=${encodeURIComponent(f.path)}`);
+      const statusChanged = l.state === "ready" && st.message !== l.message;
+      Object.assign(l, st);
+      if (st.state === "stopped") {
+        // installed, set up, or it stopped: start it again (a few times, then it waits for Restart)
+        if ((autoStarts[l.server] = (autoStarts[l.server] || 0) + 1) <= 3) { l.sent = null; await lspSync(f); }
+        lspChip(f);
+        return;
+      }
+      if (st.state !== "ready") { if (st.state === "starting" && l.sent !== textOf(f)) lspSync(f); lspChip(f); return; }
+      const text = textOf(f);
+      if (l.sent !== text) { lspSoon(f); lspChip(f); return; }
+      const d = await get(`/api/lsp/diagnostics?path=${encodeURIComponent(f.path)}`);
+      if (d.seq !== l.seq && l.sent === textOf(f)) {
+        l.seq = d.seq;
+        const doc = stOf(f).doc;
+        const diags = d.items.map((x) => {
+          const from = posAt(doc, x.line, x.ch);
+          let to = posAt(doc, x.end_line, x.end_ch);
+          if (to <= from) to = Math.min(doc.lineAt(from).to, from + 1);
+          return { from, to: Math.max(from, to), severity: x.severity, message: x.message, source: x.code ? `${x.source} ${x.code}` : x.source };
+        });
+        l.counts = { error: diags.filter((x) => x.severity === "error").length, warning: diags.filter((x) => x.severity === "warning").length };
+        apply(f, CM.setDiagnostics(stOf(f), diags));
+        l.tokVer = -1; // the errors changed: the server knows more now, so ask again what each name is
+      }
+      // what each name is, once the server has had the text a moment (or has finished loading the project since)
+      if ((l.tokVer !== l.ver || statusChanged) && Date.now() - (l.syncedAt || 0) > 700) {
+        const ver = l.ver;
+        try {
+          const t = await get(`/api/lsp/tokens?path=${encodeURIComponent(f.path)}`);
+          if (l.ver === ver && l.sent === textOf(f)) {
+            if (t.data?.length) apply(f, { effects: setSem.of(semDecos(stOf(f).doc, t)) });
+            l.tokVer = ver;
+          }
+        } catch { /* still loading: next time */ }
+      }
+      lspChip(f);
+    } catch { /* the server is restarting, or Lumilite is: next time */ }
+    finally { polling = false; }
+  }
+  setInterval(lspPoll, 1000);
 
   // ---------------------------------------------------------------- saving and the buttons
   async function save() {

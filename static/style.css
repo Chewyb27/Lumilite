@@ -372,6 +372,15 @@ body.sessions-closed .sessions { margin-left: -236px; opacity: 0; pointer-events
 .cv-save { background: var(--accent); color: var(--bg); border-color: var(--accent); }
 .cv-restore { border-color: var(--warm); color: var(--warm); }
 .cv-state.dirty { color: var(--warm); }
+/* the language server's chip: errors, or what's needed to have them */
+.cv-lsp { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); white-space: nowrap; min-width: 0; }
+.cv-lsp-text { overflow: hidden; text-overflow: ellipsis; }
+.cv-lsp.has-errors .cv-lsp-text { color: #f14c4c; }
+.cv-lsp.has-warnings .cv-lsp-text { color: #cca700; }
+.cv-lsp.missing .cv-lsp-text, .cv-lsp.needs_setup .cv-lsp-text, .cv-lsp.failed .cv-lsp-text { color: var(--warm); }
+.cv-lsp.installing .cv-lsp-text, .cv-lsp.starting .cv-lsp-text { animation: state-pulse 1.4s ease-in-out infinite; }
+.cv-lsp-small { padding: 0 6px; opacity: .55; }
+.cv-lsp-small:hover { opacity: 1; }
 .cv-tab { display: inline-flex; gap: 6px; align-items: center; }
 .cv-tab.dirty span::after { content: " ●"; color: var(--warm); }
 .cv-x { font-style: normal; opacity: 0; padding: 0 2px; border-radius: 4px; }

@@ -10,7 +10,7 @@
 
 use crate::settings::s;
 use crate::{
-    agent, animations, approvals, characters, checkpoints, conversations, discord, events, git_ui, gitdrv, hermes, keystore, llm, local_models, local_plan, local_server, mind_store, mindviz, paths, persona, settings, shots, storage, sys, tools,
+    agent, animations, approvals, characters, checkpoints, conversations, discord, events, git_ui, gitdrv, hermes, keystore, llm, local_models, local_plan, local_server, lsp, mind_store, mindviz, paths, persona, settings, shots, storage, sys, tools,
     tts, turns, update, uploads, voice, voice_history,
 };
 use base64::Engine;
@@ -523,6 +523,34 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
             let ws = s(&settings::load(), &["workspace"]).to_string();
             ok(json!({"files": tools::workspace_files(&ws, 20_000)}))
         }
+        // ------------------------------------------------ language servers: errors and type colours (lsp.rs)
+        (Get, ["lsp", "state"]) => ok(lsp::state_for(q.get("path").map(String::as_str).unwrap_or(""))),
+        (Get, ["lsp", "status"]) => ok(lsp::status()),
+        (Get, ["lsp", "diagnostics"]) => ok(lsp::diagnostics(q.get("path").map(String::as_str).unwrap_or(""))),
+        (Get, ["lsp", "tokens"]) => ok(lsp::tokens(q.get("path").map(String::as_str).unwrap_or("")).map_err(bad)?),
+        (Post, ["lsp", "sync"]) => {
+            let b = read_json(req)?;
+            ok(lsp::sync(b["path"].as_str().unwrap_or(""), b["text"].as_str().unwrap_or("")))
+        }
+        (Post, ["lsp", "close"]) => {
+            let b = read_json(req)?;
+            lsp::close(b["path"].as_str().unwrap_or(""));
+            ok(json!({"ok": true}))
+        }
+        (Post, ["lsp", "install"]) => {
+            let b = read_json(req)?;
+            lsp::install(b["id"].as_str().unwrap_or("")).map_err(bad)?;
+            ok(json!({"ok": true}))
+        }
+        (Post, ["lsp", "restart"]) => {
+            let b = read_json(req)?;
+            lsp::restart(b["id"].as_str().unwrap_or(""));
+            ok(json!({"ok": true}))
+        }
+        (Post, ["lsp", "unreal-db"]) => {
+            lsp::unreal_compile_db().map_err(bad)?;
+            ok(json!({"ok": true}))
+        }
         // ------------------------------------------------ file editing from the code panel
         // Saves what the user typed in the code tab: their own edit, so no approval card (tools::save_from_editor
         // still keeps it inside the workspace and out of .git).
@@ -537,6 +565,7 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
                 return Err(bad("no workspace is open"));
             }
             tools::save_from_editor(&ws, rel, content).map_err(bad)?;
+            lsp::saved(rel);
             ok(json!({"ok": true, "message": format!("Saved {rel}.")}))
         }
         // More from the user while a turn runs: it goes into the turn's inbox and the model takes it in at its next

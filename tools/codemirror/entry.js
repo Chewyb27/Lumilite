@@ -9,6 +9,7 @@ export { searchKeymap, highlightSelectionMatches, openSearchPanel } from "@codem
 export { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 export { syntaxHighlighting, HighlightStyle, bracketMatching, foldGutter, foldKeymap, indentOnInput, indentUnit } from "@codemirror/language";
 export { tags } from "@lezer/highlight";
+export { setDiagnostics, lintGutter, forEachDiagnostic } from "@codemirror/lint";
 
 import { StreamLanguage, syntaxTree } from "@codemirror/language";
 import { EditorView, ViewPlugin, MatchDecorator, Decoration } from "@codemirror/view";

@@ -25,6 +25,7 @@ mod llm;
 mod local_models;
 mod local_plan;
 mod local_server;
+mod lsp;
 mod lumi_link;
 mod mcp;
 mod mind_store;
@@ -110,6 +111,7 @@ fn main() {
     discord::stop();
     voice::shutdown();
     local_server::shutdown();
+    lsp::shutdown();
 }
 
 mod window {

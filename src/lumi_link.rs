@@ -86,6 +86,27 @@ pub fn said(st: &Value, user: &str, reply: &str) {
     });
 }
 
+// ---------------------------------------------------------------- her mind map
+
+/// Her real mind map while she's the active character: GET /api/mind/<what> from her server (the same shapes
+/// mindviz.rs serves, so the map draws it as it is). None when the active character isn't her.
+pub fn mind(st: &Value, what: &str, query: &str) -> Option<Result<Value, String>> {
+    if !is_linked(st) || !matches!(what, "nodes" | "graph" | "events") {
+        return None;
+    }
+    let url = base(st)?;
+    let code = passcode();
+    let q = if query.is_empty() { String::new() } else { format!("?{query}") };
+    Some(
+        net::get(net::Profile::Normal, &format!("{url}/api/mind/{what}{q}"), &headers(&code))
+            .map_err(|e| e.to_string())
+            .and_then(|mut r| match net::status(&r) {
+                200 => net::json(&mut r).ok_or_else(|| "her server answered with something that isn't JSON".to_string()),
+                s => Err(format!("her server answered {s}")),
+            }),
+    )
+}
+
 // ---------------------------------------------------------------- her tools
 
 /// Her own tools (memory, knowledge base, journal, body...) from her MCP server; only the ones that make sense here.

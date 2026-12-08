@@ -250,7 +250,7 @@ async function loadAvatar(settings) {
 }
 
 // Lumi (lumi_link.js): only when this PC has the link switched on and she's the active character
-let lumiLink = null, lumiLinkLoading = null;
+let lumiLink = null, lumiLinkLoading = null, lumiMapOn = false;
 async function syncLumiLink(st) {
   let on = !!st.lumi_link?.character && st.lumi_link.active;
   if (on && !lumiLink) {
@@ -259,6 +259,8 @@ async function syncLumiLink(st) {
   }
   if (!lumiLink) return;
   on = !!app.state?.lumi_link?.active;     // the newest state wins if another refresh came in meanwhile
+  // her mind map comes from her own server (its own event numbers): start the map's feeds over when that changes
+  if (on !== lumiMapOn) { lumiMapOn = on; if (app.map) mindPoll.restart(); }
   if (on) lumiLink.start(() => afterSettingsChange());
   else lumiLink.stop();
   app.room?.setMotionWrap(on ? lumiLink.wrap : null);

@@ -601,6 +601,15 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
             ok(json!({"ok": approvals::MANAGER.answer(rid, b["choice"].as_str().unwrap_or("")).map_err(bad)?}))
         }
         // ------------------------------------------------ the mind map
+        // Lumi's own map comes from her server while she's the active character (lumi_link.rs)
+        (Get, ["mind", what @ ("nodes" | "graph" | "events")]) if crate::lumi_link::is_linked(&settings::load()) => {
+            let since = q.get("since").map(|v| format!("since={}", v.parse::<u64>().unwrap_or(0))).unwrap_or_default();
+            match crate::lumi_link::mind(&settings::load(), what, &since) {
+                Some(Ok(v)) => ok(v),
+                Some(Err(e)) => err(502, e),
+                None => err(404, "not found"),
+            }
+        }
         (Get, ["mind", "nodes"]) => ok(mindviz::nodes()),
         (Get, ["mind", "graph"]) => ok(mindviz::graph()),
         (Get, ["mind", "events"]) => ok(events::since(q.get("since").and_then(|v| v.parse().ok()).unwrap_or(0), 200)),

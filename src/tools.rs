@@ -442,6 +442,7 @@ fn run_tool(name: &str, a: &Value, ctx: &mut Ctx) -> Result<String, Fail> {
                 std::fs::create_dir_all(parent)?;
             }
             let existed = p.exists();
+            crate::checkpoints::before_change(&ws, &rel_of(&ws, &p), &p);
             std::fs::write(&p, content)?;
             Ok(format!("{} {rel} ({} characters).", if existed { "Overwrote" } else { "Created" }, content.chars().count()))
         }
@@ -464,6 +465,7 @@ fn run_tool(name: &str, a: &Value, ctx: &mut Ctx) -> Result<String, Fail> {
             if count > 1 && !all {
                 return Err(Fail::Failed(format!("old_text appears {count} times; add more context or set replace_all.")));
             }
+            crate::checkpoints::before_change(&ws, &rel_of(&ws, &p), &p);
             std::fs::write(&p, if all { text.replace(old, new) } else { text.replacen(old, new, 1) })?;
             let n = if all { count } else { 1 };
             Ok(format!("Edited {rel} ({n} replacement{}).", if n > 1 { "s" } else { "" }))
@@ -474,6 +476,7 @@ fn run_tool(name: &str, a: &Value, ctx: &mut Ctx) -> Result<String, Fail> {
             if !p.is_file() {
                 return Err(Fail::Failed(format!("{rel} isn't a file.")));
             }
+            crate::checkpoints::before_change(&ws, &rel_of(&ws, &p), &p);
             std::fs::remove_file(&p)?;
             Ok(format!("Deleted {rel}."))
         }
@@ -495,7 +498,14 @@ fn run_tool(name: &str, a: &Value, ctx: &mut Ctx) -> Result<String, Fail> {
             if a_bool(a, "background") {
                 return run_background(c);
             }
-            let o = sys::run_capture(c, Duration::from_secs(timeout))?;
+            // Stop ends the command at once (it used to run on, unseen, until it finished or timed out)
+            let o = match crate::turns::current() {
+                Some(t) => sys::run_capture_until(c, Duration::from_secs(timeout), &t.cancel)?,
+                None => sys::run_capture(c, Duration::from_secs(timeout))?,
+            };
+            if o.cancelled {
+                return Ok(clip(&format!("(stopped: your user pressed Stop, so the command was ended)\n{}", o.stdout.trim()), MAX_OUTPUT));
+            }
             let mut out = o.stdout;
             if !o.stderr.trim().is_empty() {
                 out.push_str("\n[stderr]\n");

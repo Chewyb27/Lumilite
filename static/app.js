@@ -7,6 +7,7 @@ import { api, get, post, stream, esc, toast, hasToken } from "./api.js";
 import { createMindMap } from "./mind_map.js";
 import { createRoom } from "./room.js";
 import { createCodeView } from "./code_view.js";
+import { renderChanges } from "./changes_card.js";
 import { openGit } from "./git_panel.js";
 import { initCharacterMenu } from "./characters.js";
 import * as palettes from "./palettes.js";
@@ -404,6 +405,14 @@ function statsLine(stats) {
   if (stats.context_tokens) bits.push(`~${stats.context_tokens >= 1000 ? `${(stats.context_tokens / 1000).toFixed(1)}k` : stats.context_tokens} tokens of context`);
   return bits.join(" · ");
 }
+// The files a reply changed, with Undo (changes_card.js); opening one shows it in the code tab.
+function showChanges(el, id) {
+  renderChanges(el, id, {
+    onOpen: (p) => { setPanel("code"); app.code?.open(p); },
+    onReverted: (paths) => app.code?.refresh(paths),
+  });
+}
+
 // A reply whose turn never finished (the app closed mid-turn): say so, and list the steps it got through.
 function interruptedNote(el, tools) {
   const d = document.createElement("details");
@@ -828,6 +837,7 @@ async function followTurn(open, { text = "", files = [], replay = false, pending
           tasks.end(true);
           if (!bubble && ev.stats) bubble = [...log.querySelectorAll(".msg.ai")].pop();
           addStats(bubble, ev.stats);
+          if (ev.stats?.checkpoint) showChanges(bubble, ev.stats.checkpoint);
           ctxMeter.live(ev.stats?.context_tokens, ev.stats?.context_limit);
           room.ripple("done");
           room.react("done");
@@ -895,6 +905,7 @@ async function loadHistory() {
       const used = (m.tools || []).length;
       if (used || m.took) addStats(el, { tools: used, seconds: m.took });
       if (m.interrupted && el) interruptedNote(el, m.tools || []);
+      if (m.checkpoint && el) showChanges(el, m.checkpoint);
     }
   }
   // a turn still running in this conversation (the window switched away and back, or reloaded): rejoin it

@@ -4,6 +4,7 @@
 use std::io::Read;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -30,6 +31,8 @@ pub struct Output {
     /// The command ended, but something it started is still running and still holds its output open (a server
     /// started in the background, say). What it printed up to then is in stdout/stderr.
     pub left_running: bool,
+    /// Ended because the cancel flag was raised (the user pressed Stop).
+    pub cancelled: bool,
 }
 
 /// How long to keep reading output after the process itself has ended. Anything it started in the background
@@ -56,13 +59,18 @@ fn pipe_reader(mut r: impl Read + Send + 'static) -> (Arc<Mutex<Vec<u8>>>, mpsc:
 
 /// Run to completion (or until `timeout`), capturing stdout and stderr as text. stdin is closed.
 /// Returns soon after the process ends even when a process it started keeps the output pipes open.
-pub fn run_capture(mut cmd: Command, timeout: Duration) -> std::io::Result<Output> {
+pub fn run_capture(cmd: Command, timeout: Duration) -> std::io::Result<Output> {
+    run_capture_until(cmd, timeout, &AtomicBool::new(false))
+}
+
+/// run_capture that also ends the process (and everything it started) as soon as `cancel` is raised.
+pub fn run_capture_until(mut cmd: Command, timeout: Duration, cancel: &AtomicBool) -> std::io::Result<Output> {
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn()?;
     let (b1, r1) = pipe_reader(child.stdout.take().unwrap());
     let (b2, r2) = pipe_reader(child.stderr.take().unwrap());
     let start = Instant::now();
-    let mut timed_out = false;
+    let (mut timed_out, mut cancelled) = (false, false);
     let code = loop {
         if let Some(st) = child.try_wait()? {
             break st.code();
@@ -73,12 +81,18 @@ pub fn run_capture(mut cmd: Command, timeout: Duration) -> std::io::Result<Outpu
             let _ = child.wait();
             break None;
         }
+        if cancel.load(Ordering::Relaxed) {
+            cancelled = true;
+            kill_tree(&mut child);
+            let _ = child.wait();
+            break None;
+        }
         std::thread::sleep(Duration::from_millis(25));
     };
     let until = Instant::now() + PIPE_GRACE;
     let closed = [r1, r2].iter().all(|r| r.recv_timeout(until.saturating_duration_since(Instant::now())).is_ok());
     let text = |b: &Arc<Mutex<Vec<u8>>>| String::from_utf8_lossy(&b.lock().unwrap()).into_owned();
-    Ok(Output { code, stdout: text(&b1), stderr: text(&b2), timed_out, left_running: !closed })
+    Ok(Output { code, stdout: text(&b1), stderr: text(&b2), timed_out, left_running: !closed, cancelled })
 }
 
 /// Start a command that is meant to keep running (a dev server, a watcher), with its output going to `log`.
@@ -360,6 +374,23 @@ mod tests {
         assert!(!o.timed_out);
         assert!(o.stdout.contains("finished"), "{}", o.stdout);
         assert!(o.left_running);
+    }
+
+    #[test]
+    fn cancel_ends_a_running_command() {
+        let flag = std::sync::Arc::new(AtomicBool::new(false));
+        let f2 = flag.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            f2.store(true, Ordering::Relaxed);
+        });
+        let mut c = command("cmd");
+        c.args(["/c", "echo started & ping -n 30 127.0.0.1 >nul"]);
+        let t = Instant::now();
+        let o = run_capture_until(c, Duration::from_secs(60), &flag).unwrap();
+        assert!(t.elapsed() < Duration::from_secs(6), "took {:?}", t.elapsed());
+        assert!(o.cancelled && !o.timed_out);
+        assert!(o.stdout.contains("started"));
     }
 
     #[test]

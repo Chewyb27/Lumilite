@@ -385,8 +385,29 @@ export function createCodeView(el, { onActivity } = {}) {
     if (p.f.path === current) reveal(p.f.tool === "write_file" ? "end" : p.mark ? p.mark.from : 0);
   }
 
+  // files changed on disk from outside the editor (an Undo in the chat): reload the open ones you haven't edited
+  async function refresh(paths) {
+    const same = (a, b) => a.replace(/\\/g, "/").toLowerCase() === b.replace(/\\/g, "/").toLowerCase();
+    for (const p of paths || []) {
+      const f = [...files.values()].find((x) => same(x.path, p));
+      if (!f || f.live || dirty(f)) continue;
+      try {
+        const c = (await get(`/api/file?path=${encodeURIComponent(f.path)}`)).content;
+        f.eol = eolOf(c);
+        setText(f, norm(c));
+        f.base = norm(c);
+        f.label = "put back";
+      } catch {
+        f.label = "deleted";
+      }
+      mark(f, null);
+    }
+    if (current) { tabs(); buttons(); }
+  }
+
   return {
     open,
+    refresh,
     event(ev) {
       if (!ev.path) return;
       const existed = files.has(ev.path);

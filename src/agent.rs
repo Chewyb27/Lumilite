@@ -374,9 +374,12 @@ pub fn run_turn(text: &str, turn: &Arc<turns::Turn>, attachments: &[String]) -> 
                 mind_store::add_thought(t, "reply");
                 emit(json!({"type": "thought", "text": t}));
             }
+            // the files this turn changed can be reviewed and put back from the chat (checkpoints.rs)
+            let checkpoint = if crate::checkpoints::exists(&turn.id) { json!(turn.id) } else { Value::Null };
             conversations::append(&conv, json!({"role": "assistant", "content": reply, "thought": thought, "tools": used, "reasoning": reasoning,
-                                              "took": (started.elapsed().as_secs_f64() * 10.0).round() / 10.0}));
+                                              "took": (started.elapsed().as_secs_f64() * 10.0).round() / 10.0, "checkpoint": checkpoint}));
             let mut stats = if stats.is_object() { stats } else { json!({}) };
+            stats["checkpoint"] = checkpoint;
             stats["seconds"] = json!((started.elapsed().as_secs_f64() * 10.0).round() / 10.0);
             stats["tools"] = json!(used.as_array().map(|a| a.len()).unwrap_or(0));
             emit(json!({"type": "done", "reply": reply, "stats": stats}));
@@ -394,6 +397,9 @@ pub fn run_turn(text: &str, turn: &Arc<turns::Turn>, attachments: &[String]) -> 
                 let so_far = p["content"].as_str().unwrap_or("").trim().to_string();
                 p["content"] = json!(format!("{so_far}{}(stopped by an error: {e})", if so_far.is_empty() { "" } else { "\n\n" }));
                 p["took"] = json!((started.elapsed().as_secs_f64() * 10.0).round() / 10.0);
+                if crate::checkpoints::exists(&turn.id) {
+                    p["checkpoint"] = json!(turn.id);
+                }
                 conversations::append(&conv, p);
             }
             emit(json!({"type": "error", "message": e}));
@@ -410,7 +416,8 @@ fn save_progress(conv: &str, turn: &turns::Turn, said: &[String], used: &[Value]
         tools.push(json!({"name": "", "summary": r, "running": true}));
     }
     let reasoning = if reasoning.is_empty() { Value::Null } else { json!(reasoning.chars().take(20_000).collect::<String>()) };
-    conversations::set_partial(conv, &turn.id, json!({"content": said.join("\n\n").trim(), "tools": tools, "reasoning": reasoning, "thought": thought}));
+    let checkpoint = if crate::checkpoints::exists(&turn.id) { json!(turn.id) } else { Value::Null };
+    conversations::set_partial(conv, &turn.id, json!({"content": said.join("\n\n").trim(), "tools": tools, "reasoning": reasoning, "thought": thought, "checkpoint": checkpoint}));
 }
 
 /// Messages the user sent while the turn was running, into the request: after the reply they interrupted (if it

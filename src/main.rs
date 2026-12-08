@@ -12,6 +12,7 @@ mod agent;
 mod animations;
 mod approvals;
 mod characters;
+mod checkpoints;
 mod conversations;
 mod discord;
 mod events;

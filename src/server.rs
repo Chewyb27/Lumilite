@@ -10,7 +10,7 @@
 
 use crate::settings::s;
 use crate::{
-    agent, animations, approvals, characters, conversations, discord, events, git_ui, gitdrv, hermes, keystore, llm, local_models, local_plan, local_server, mind_store, mindviz, paths, persona, settings, shots, storage, sys, tools,
+    agent, animations, approvals, characters, checkpoints, conversations, discord, events, git_ui, gitdrv, hermes, keystore, llm, local_models, local_plan, local_server, mind_store, mindviz, paths, persona, settings, shots, storage, sys, tools,
     tts, turns, update, uploads, voice, voice_history,
 };
 use base64::Engine;
@@ -501,6 +501,16 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
                 turns::enter(None);
             });
             Out::Turn(turn, 0)
+        }
+        // ------------------------------------------------ checkpoints: what a turn changed, and putting it back
+        (Get, ["checkpoints", id]) => ok(checkpoints::changes(id).map_err(bad)?),
+        (Post, ["checkpoints", id, "revert"]) => {
+            if agent::busy() {
+                return Err(bad("A reply is still running here. Press Stop first, then put the files back."));
+            }
+            let b = read_json(req).unwrap_or(Value::Null);
+            let only: Option<Vec<String>> = b["paths"].as_array().map(|a| a.iter().filter_map(|p| p.as_str().map(String::from)).collect());
+            ok(checkpoints::revert(id, only.as_deref()).map_err(bad)?)
         }
         // ------------------------------------------------ the code tab: open any workspace file
         (Get, ["file"]) => {

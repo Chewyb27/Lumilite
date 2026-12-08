@@ -4,6 +4,7 @@
 use std::io::Read;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 #[cfg(windows)]
@@ -26,24 +27,40 @@ pub struct Output {
     pub stdout: String,
     pub stderr: String,
     pub timed_out: bool,
+    /// The command ended, but something it started is still running and still holds its output open (a server
+    /// started in the background, say). What it printed up to then is in stdout/stderr.
+    pub left_running: bool,
+}
+
+/// How long to keep reading output after the process itself has ended. Anything it started in the background
+/// inherits the output pipes and may hold them open for hours; past this, what has arrived is what we return.
+const PIPE_GRACE: Duration = Duration::from_secs(2);
+
+/// Read a pipe on its own thread into a shared buffer. The receiver hears once the pipe is closed.
+fn pipe_reader(mut r: impl Read + Send + 'static) -> (Arc<Mutex<Vec<u8>>>, mpsc::Receiver<()>) {
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let (tx, rx) = mpsc::channel();
+    let b = buf.clone();
+    std::thread::spawn(move || {
+        let mut chunk = [0u8; 8192];
+        while let Ok(n) = r.read(&mut chunk) {
+            if n == 0 {
+                break;
+            }
+            b.lock().unwrap().extend_from_slice(&chunk[..n]);
+        }
+        let _ = tx.send(());
+    });
+    (buf, rx)
 }
 
 /// Run to completion (or until `timeout`), capturing stdout and stderr as text. stdin is closed.
+/// Returns soon after the process ends even when a process it started keeps the output pipes open.
 pub fn run_capture(mut cmd: Command, timeout: Duration) -> std::io::Result<Output> {
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn()?;
-    let mut so = child.stdout.take().unwrap();
-    let mut se = child.stderr.take().unwrap();
-    let t1 = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = so.read_to_end(&mut b);
-        b
-    });
-    let t2 = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = se.read_to_end(&mut b);
-        b
-    });
+    let (b1, r1) = pipe_reader(child.stdout.take().unwrap());
+    let (b2, r2) = pipe_reader(child.stderr.take().unwrap());
     let start = Instant::now();
     let mut timed_out = false;
     let code = loop {
@@ -58,9 +75,23 @@ pub fn run_capture(mut cmd: Command, timeout: Duration) -> std::io::Result<Outpu
         }
         std::thread::sleep(Duration::from_millis(25));
     };
-    let stdout = String::from_utf8_lossy(&t1.join().unwrap_or_default()).into_owned();
-    let stderr = String::from_utf8_lossy(&t2.join().unwrap_or_default()).into_owned();
-    Ok(Output { code, stdout, stderr, timed_out })
+    let until = Instant::now() + PIPE_GRACE;
+    let closed = [r1, r2].iter().all(|r| r.recv_timeout(until.saturating_duration_since(Instant::now())).is_ok());
+    let text = |b: &Arc<Mutex<Vec<u8>>>| String::from_utf8_lossy(&b.lock().unwrap()).into_owned();
+    Ok(Output { code, stdout: text(&b1), stderr: text(&b2), timed_out, left_running: !closed })
+}
+
+/// Start a command that is meant to keep running (a dev server, a watcher), with its output going to `log`.
+/// It isn't waited for and isn't stopped when the returned Child is dropped.
+pub fn spawn_logged(mut cmd: Command, log: &Path) -> std::io::Result<Child> {
+    if let Some(p) = log.parent() {
+        std::fs::create_dir_all(p)?;
+    }
+    let f = std::fs::File::create(log)?;
+    cmd.stdin(Stdio::null()).stdout(Stdio::from(f.try_clone()?)).stderr(Stdio::from(f));
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+    cmd.spawn()
 }
 
 /// End a process and everything it started.
@@ -311,5 +342,47 @@ pub fn log(line: &str) {
     let p = crate::paths::data_dir().join("lumilite.log");
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
         let _ = writeln!(f, "{} {}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"), line);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    /// A command that leaves a process running with its output pipes must still come back, with what it printed.
+    #[test]
+    fn background_child_does_not_hang_capture() {
+        let mut c = command("cmd");
+        c.args(["/c", "start /b ping -n 20 127.0.0.1 & echo finished"]);
+        let t = Instant::now();
+        let o = run_capture(c, Duration::from_secs(60)).unwrap();
+        assert!(t.elapsed() < Duration::from_secs(10), "took {:?}", t.elapsed());
+        assert!(!o.timed_out);
+        assert!(o.stdout.contains("finished"), "{}", o.stdout);
+        assert!(o.left_running);
+    }
+
+    #[test]
+    fn plain_command_closes_cleanly() {
+        let mut c = command("cmd");
+        c.args(["/c", "echo hello"]);
+        let o = run_capture(c, Duration::from_secs(30)).unwrap();
+        assert_eq!(o.code, Some(0));
+        assert!(o.stdout.contains("hello"));
+        assert!(!o.left_running);
+    }
+
+    #[test]
+    fn logged_spawn_returns_at_once() {
+        let log = std::env::temp_dir().join(format!("lumilite-spawn-test-{}.log", hex_id(4)));
+        let mut c = command("cmd");
+        c.args(["/c", "echo up & ping -n 4 127.0.0.1 >nul"]);
+        let t = Instant::now();
+        let mut child = spawn_logged(c, &log).unwrap();
+        assert!(t.elapsed() < Duration::from_secs(2));
+        assert!(child.try_wait().unwrap().is_none());
+        let _ = child.wait();
+        assert!(std::fs::read_to_string(&log).unwrap().contains("up"));
+        let _ = std::fs::remove_file(log);
     }
 }

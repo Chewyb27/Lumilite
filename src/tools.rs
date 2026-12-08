@@ -188,7 +188,42 @@ fn a_int(a: &Value, k: &str) -> Option<i64> {
     a.get(k).and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)).or_else(|| v.as_str().and_then(|s| s.parse().ok())))
 }
 fn a_bool(a: &Value, k: &str) -> bool {
-    a.get(k).and_then(Value::as_bool).unwrap_or(false)
+    a.get(k).and_then(|v| v.as_bool().or_else(|| v.as_str().map(|s| s.eq_ignore_ascii_case("true")))).unwrap_or(false)
+}
+
+/// How long run_command with background: true watches a new process before handing back its first output.
+const BACKGROUND_PEEK: Duration = Duration::from_secs(6);
+
+/// Start a command that keeps running (a dev server, a watcher) and return without waiting for it: its id, what it
+/// printed in the first few seconds, and how to read more or stop it. Its output goes to a log in the data folder.
+fn run_background(c: std::process::Command) -> Result<String, Fail> {
+    let log = crate::paths::data_dir().join("background").join(format!("{}.log", sys::hex_id(6)));
+    let mut child = sys::spawn_logged(c, &log)?;
+    let pid = child.id();
+    let start = std::time::Instant::now();
+    let exited = loop {
+        if let Some(st) = child.try_wait()? {
+            break Some(st.code().unwrap_or(-1));
+        }
+        if start.elapsed() > BACKGROUND_PEEK {
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let out = String::from_utf8_lossy(&std::fs::read(&log).unwrap_or_default()).trim().to_string();
+    let log_s = log.display();
+    let text = match exited {
+        Some(code) => format!("It exited within {}s (exit code {code}), so it isn't running now.\n{out}", start.elapsed().as_secs()),
+        None => format!(
+            "Started in the background (process id {pid}); it keeps running after this call.\n\
+Output so far (first {}s):\n{}\n\n\
+To see more output: Get-Content -Tail 60 '{log_s}'\n\
+To stop it and everything it started: taskkill /T /F /PID {pid}",
+            BACKGROUND_PEEK.as_secs(),
+            if out.is_empty() { "(nothing yet)" } else { &out }
+        ),
+    };
+    Ok(clip(&text, MAX_OUTPUT))
 }
 
 /// The screenshot tool's steps (models sometimes send the list as a JSON string).
@@ -400,16 +435,28 @@ fn run_tool(name: &str, a: &Value, ctx: &mut Ctx) -> Result<String, Fail> {
                 c
             };
             c.current_dir(&ws).env("GIT_TERMINAL_PROMPT", "0");
-            let o = sys::run_capture(c, Duration::from_secs(timeout))?;
-            if o.timed_out {
-                return Ok(format!("(stopped after {timeout}s)"));
+            if a_bool(a, "background") {
+                return run_background(c);
             }
+            let o = sys::run_capture(c, Duration::from_secs(timeout))?;
             let mut out = o.stdout;
             if !o.stderr.trim().is_empty() {
                 out.push_str("\n[stderr]\n");
                 out.push_str(&o.stderr);
             }
-            Ok(clip(&format!("exit code {}\n{}", o.code.unwrap_or(-1), out.trim()), MAX_OUTPUT))
+            let head = if o.timed_out {
+                format!("(stopped after {timeout}s: it was still running, so it was ended. For a server, watcher or anything \
+meant to stay open, run it with background: true.)")
+            } else {
+                format!("exit code {}", o.code.unwrap_or(-1))
+            };
+            let tail = if o.left_running {
+                "\n(It started something that is still running in the background, so this is only the output up to the point the command itself finished. \
+To start a long-running process and see its output later, use background: true.)"
+            } else {
+                ""
+            };
+            Ok(clip(&format!("{head}\n{}{tail}", out.trim()), MAX_OUTPUT))
         }
         "git_status" => Ok(gitdrv::status(&ws)?),
         "git_diff" => Ok(clip(&gitdrv::diff(&ws, a_bool(a, "staged"), a_str(a, "path"))?, MAX_OUTPUT)),
@@ -510,7 +557,8 @@ fn gate(name: &str, a: &Value, ctx: &Ctx) -> Result<(String, String, String, boo
                 Ok(()) => String::new(),
                 Err(why) => format!("Refused: {why}. Your user can change the git level in Settings -> Git."),
             };
-            Ok((format!("run: {}", cmd.chars().take(200).collect::<String>()), cmd.to_string(), cmd.to_string(), approvals::is_dangerous(cmd), refuse))
+            let verb = if a_bool(a, "background") { "run in background" } else { "run" };
+            Ok((format!("{verb}: {}", cmd.chars().take(200).collect::<String>()), cmd.to_string(), cmd.to_string(), approvals::is_dangerous(cmd), refuse))
         }
         "screenshot" => {
             let target = a_str(a, "target");
@@ -677,7 +725,9 @@ actions: steps run in order before the picture, each one of {\"action\":\"click\
         "write_file" => f(name, "Create or overwrite a file with the full content given.", json!({"path": s, "content": s}), &["path", "content"]),
         "edit_file" => f(name, "Replace exact text in a file. old_text must match exactly (read the file first).", json!({"path": s, "old_text": s, "new_text": s, "replace_all": b}), &["path", "old_text", "new_text"]),
         "delete_file" => f(name, "Delete one file in the workspace.", json!({"path": s}), &["path"]),
-        "run_command" => f(name, "Run a shell command in the workspace (PowerShell on Windows). Use for tests, builds and project scripts. timeout in seconds (default 120, max 600).", json!({"command": s, "timeout": i}), &["command"]),
+        "run_command" => f(name, "Run a shell command in the workspace (PowerShell on Windows). Use for tests, builds and project scripts. timeout in seconds (default 120, max 600). \
+For anything meant to keep running (a dev server, a watcher, an app), set background: true: it starts, returns its first few seconds of output \
+and its process id, and keeps running; the result says how to read more output and how to stop it. Don't use Start-Process or & for that.", json!({"command": s, "timeout": i, "background": b}), &["command"]),
         "git_status" => f(name, "Show git status.", json!({}), &[]),
         "git_diff" => f(name, "Show the git diff (staged=true for the staged diff).", json!({"staged": b, "path": s}), &[]),
         "git_log" => f(name, "Show recent commits.", json!({"count": i}), &[]),

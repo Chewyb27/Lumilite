@@ -363,6 +363,31 @@ body.sessions-closed .sessions { margin-left: -236px; opacity: 0; pointer-events
 .cv-line.add i { color: var(--ok); }
 .cv-line.del { background: color-mix(in srgb, var(--danger) 12%, transparent); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--danger) 60%, transparent); opacity: .75; }
 .cv-caret { color: var(--accent); animation: state-pulse 1s steps(2) infinite; }
+/* the editor (code_view.js, CodeMirror) */
+.code-view { position: relative; }
+.cv-head { align-items: center; flex-wrap: wrap; row-gap: 4px; }
+.cv-actions { margin-left: auto; display: flex; gap: 4px; flex: none; }
+.cv-btn { font-size: 11.5px; padding: 2px 9px; border-radius: 6px; }
+.cv-btn:disabled { opacity: .4; }
+.cv-save { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+.cv-restore { border-color: var(--warm); color: var(--warm); }
+.cv-state.dirty { color: var(--warm); }
+.cv-tab { display: inline-flex; gap: 6px; align-items: center; }
+.cv-tab.dirty span::after { content: " ●"; color: var(--warm); }
+.cv-x { font-style: normal; opacity: 0; padding: 0 2px; border-radius: 4px; }
+.cv-tab:hover .cv-x, .cv-tab.on .cv-x { opacity: .6; }
+.cv-x:hover { opacity: 1 !important; background: color-mix(in srgb, var(--text) 12%, transparent); }
+.cv-body { position: relative; overflow: hidden; display: flex; flex-direction: column; }
+.cv-cm { flex: 1; min-height: 0; }
+.cv-cm[hidden], .cv-empty[hidden] { display: none; }
+.cv-quick { position: absolute; z-index: 5; top: 64px; left: 50%; transform: translateX(-50%); width: min(560px, 92%);
+  background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 10px 30px rgba(0, 0, 0, .45); padding: 6px; }
+.cv-quick-in { width: 100%; font-family: var(--mono); font-size: 12.5px; }
+.cv-quick-list { list-style: none; margin: 6px 0 0; padding: 0; max-height: 50vh; overflow: auto; font-size: 12.5px; }
+.cv-quick-list li { padding: 4px 8px; border-radius: 5px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cv-quick-list li span { color: var(--muted); font-size: 11.5px; }
+.cv-quick-list li.on, .cv-quick-list li:hover { background: var(--accent-soft, color-mix(in srgb, var(--accent) 18%, transparent)); }
+.cv-quick-list .cv-quick-note { color: var(--muted); cursor: default; }
 .work-seg button.dot::after { content: " ●"; color: var(--accent); }
 
 /* ---------------------------------------------------------------- the Git window (git_panel.js) */

@@ -1,15 +1,22 @@
-// The code panel: the file your AI is reading or changing, live. While the model writes a write_file or edit_file
-// call, what it has written so far shows in place (the server streams it: agent.rs, "code" events); when the tool
-// has run, the file as it is now, with the changed lines marked. Files touched this session stay as tabs.
+// The code tab: an editor for the workspace's files, and a live view of the file your AI is reading or changing.
+// While the model writes a write_file or edit_file call, what it has written so far shows in place (the server
+// streams it: agent.rs, "code" events); when the tool has run, the file as it is now, with the changed lines marked.
+// Files opened here or touched by the AI stay as tabs. Any tab can be edited and saved (Ctrl+S), except while the AI
+// is writing it. The editor is CodeMirror 6 (static/vendor/codemirror, built by tools/codemirror).
 //
 // events: {phase: "open", path, content}   the file as it was, before the change starts streaming
 //         {phase: "live", path, tool, content | old_text, new_text}   what the model has written so far
 //         {phase: "done" | "read", path, content, start_line}         the file now (after the change, or as read)
 
-import { esc, api, ApiError } from "./api.js";
+import { esc, get, post, toast } from "./api.js";
+import * as CM from "/vendor/codemirror/codemirror.js";
 
-const MAX_TABS = 8;
+const MAX_TABS = 12;
+const EMPTY = "Open a file (Ctrl+P), or wait for your AI to read or change one: it shows here as it happens.";
 const lines = (t) => String(t ?? "").replace(/\r\n/g, "\n").split("\n");
+// the editor works in "\n"; a file that used "\r\n" gets it back when saved
+const norm = (t) => String(t ?? "").replace(/\r\n/g, "\n");
+const eolOf = (t) => (String(t ?? "").includes("\r\n") ? "\r\n" : "\n");
 
 // The changed block between two versions: common lines at the start and at the end are kept, the middle differs.
 function changedRange(before, after) {
@@ -21,230 +28,440 @@ function changedRange(before, after) {
   return { from: s, to: b.length - e, removed: a.slice(s, a.length - e) };
 }
 
+// The smallest single change that turns `a` into `b` (keeps the cursor and scroll where they were).
+function diffChange(a, b) {
+  let s = 0;
+  const n = Math.min(a.length, b.length);
+  while (s < n && a.charCodeAt(s) === b.charCodeAt(s)) s++;
+  let e = 0;
+  while (e < n - s && a.charCodeAt(a.length - 1 - e) === b.charCodeAt(b.length - 1 - e)) e++;
+  return { from: s, to: a.length - e, insert: b.slice(s, b.length - e) };
+}
+
+// ---------------------------------------------------------------- colours (VS Code's dark theme, which most people know)
+const SYNTAX = CM.HighlightStyle.define([
+  { tag: [CM.tags.keyword, CM.tags.modifier, CM.tags.operatorKeyword, CM.tags.controlKeyword], color: "#c586c0" },
+  { tag: [CM.tags.definitionKeyword, CM.tags.self, CM.tags.bool, CM.tags.null, CM.tags.atom], color: "#569cd6" },
+  { tag: [CM.tags.typeName, CM.tags.className, CM.tags.namespace, CM.tags.standard(CM.tags.typeName), CM.tags.definition(CM.tags.typeName)], color: "#4ec9b0" },
+  { tag: [CM.tags.function(CM.tags.variableName), CM.tags.function(CM.tags.propertyName), CM.tags.macroName], color: "#dcdcaa" },
+  { tag: [CM.tags.variableName, CM.tags.propertyName, CM.tags.attributeName, CM.tags.labelName], color: "#9cdcfe" },
+  { tag: [CM.tags.definition(CM.tags.variableName)], color: "#9cdcfe" },
+  { tag: [CM.tags.constant(CM.tags.variableName), CM.tags.standard(CM.tags.variableName)], color: "#4fc1ff" },
+  { tag: [CM.tags.string, CM.tags.special(CM.tags.string), CM.tags.character, CM.tags.attributeValue], color: "#ce9178" },
+  { tag: [CM.tags.regexp, CM.tags.escape], color: "#d16969" },
+  { tag: [CM.tags.number, CM.tags.integer, CM.tags.float, CM.tags.unit], color: "#b5cea8" },
+  { tag: [CM.tags.comment, CM.tags.lineComment, CM.tags.blockComment, CM.tags.docComment], color: "#6a9955", fontStyle: "italic" },
+  { tag: [CM.tags.meta, CM.tags.processingInstruction, CM.tags.annotation], color: "#c586c0" },
+  { tag: [CM.tags.tagName, CM.tags.angleBracket], color: "#569cd6" },
+  { tag: CM.tags.heading, color: "#569cd6", fontWeight: "bold" },
+  { tag: CM.tags.emphasis, fontStyle: "italic" },
+  { tag: CM.tags.strong, fontWeight: "bold" },
+  { tag: CM.tags.link, color: "#4fc1ff", textDecoration: "underline" },
+  { tag: CM.tags.invalid, color: "#f44747" },
+  { tag: [CM.tags.operator, CM.tags.punctuation, CM.tags.bracket, CM.tags.separator], color: "#d4d4d4" },
+]);
+
+const THEME = CM.EditorView.theme({
+  "&": { height: "100%", fontSize: "12.5px", backgroundColor: "transparent", color: "#d4d4d4" },
+  ".cm-scroller": { fontFamily: "var(--mono)", lineHeight: "1.5" },
+  ".cm-content": { caretColor: "var(--accent)" },
+  ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--accent)" },
+  "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection": { backgroundColor: "color-mix(in srgb, var(--accent) 28%, transparent) !important" },
+  ".cm-gutters": { backgroundColor: "transparent", color: "color-mix(in srgb, var(--muted) 60%, transparent)", border: "none" },
+  ".cm-activeLine": { backgroundColor: "color-mix(in srgb, var(--text) 4%, transparent)" },
+  ".cm-activeLineGutter": { backgroundColor: "transparent", color: "var(--text)" },
+  ".cm-matchingBracket": { backgroundColor: "color-mix(in srgb, var(--accent) 22%, transparent)", outline: "none" },
+  ".cm-selectionMatch": { backgroundColor: "color-mix(in srgb, var(--accent-2) 16%, transparent)" },
+  ".cm-searchMatch": { backgroundColor: "color-mix(in srgb, var(--warm) 30%, transparent)" },
+  ".cm-panels": { backgroundColor: "var(--panel-2)", color: "var(--text)", borderColor: "var(--line)" },
+  ".cm-foldPlaceholder": { backgroundColor: "var(--panel-2)", border: "1px solid var(--line)", color: "var(--muted)" },
+  ".cm-ue-type": { color: "#4ec9b0" },
+  ".cv-add": { backgroundColor: "color-mix(in srgb, var(--ok) 14%, transparent)" },
+  ".cv-del": { backgroundColor: "color-mix(in srgb, var(--danger) 12%, transparent)", opacity: ".75", whiteSpace: "pre",
+    textDecoration: "line-through", textDecorationColor: "color-mix(in srgb, var(--danger) 60%, transparent)", padding: "0 6px 0 4px" },
+}, { dark: true });
+
+// ---------------------------------------------------------------- the changed-lines marks (added lines, removed ones above them)
+const setMark = CM.StateEffect.define();
+class Removed extends CM.WidgetType {
+  constructor(text) { super(); this.text = text; }
+  eq(o) { return o.text === this.text; }
+  toDOM() { const d = document.createElement("div"); d.className = "cv-del"; d.textContent = this.text; return d; }
+}
+// The file's own indent (tabs, or 2/4/8 spaces), so new lines line up with the rest.
+function indentOf(text) {
+  let tabs = 0, counts = {};
+  for (const l of text.split("\n", 400)) {
+    const m = /^(\t+|[ ]+)\S/.exec(l);
+    if (!m) continue;
+    if (m[1][0] === "\t") tabs++; else for (const n of [8, 4, 2]) if (m[1].length % n === 0) { counts[n] = (counts[n] || 0) + 1; break; }
+  }
+  const spaces = Object.values(counts).reduce((a, b) => a + b, 0);
+  if (tabs > spaces) return "\t";
+  if (!spaces) return "    ";
+  const n = (counts[2] || 0) > spaces / 4 ? 2 : (counts[4] || 0) + (counts[8] || 0) ? 4 : 2;
+  return " ".repeat(n);
+}
+
+function markDecos(doc, m) {
+  if (!m) return CM.Decoration.none;
+  const b = [];
+  const at = Math.min(m.from + 1, doc.lines);
+  if (m.removed?.length) {
+    const text = m.removed.slice(0, 400).join("\n") || " ";
+    const pos = m.from + 1 > doc.lines ? doc.length : doc.line(at).from;
+    b.push(CM.Decoration.widget({ widget: new Removed(text), block: true, side: -1 }).range(pos));
+  }
+  for (let i = m.from + 1; i <= Math.min(m.to, doc.lines); i++) {
+    const l = doc.line(i);
+    b.push(CM.Decoration.line({ class: "cv-add" }).range(l.from));
+  }
+  return CM.Decoration.set(b, true);
+}
+const markField = CM.StateField.define({
+  create: () => CM.Decoration.none,
+  update(deco, tr) {
+    for (const e of tr.effects) if (e.is(setMark)) return markDecos(tr.state.doc, e.value);
+    if (tr.docChanged && (tr.isUserEvent("input") || tr.isUserEvent("delete"))) return CM.Decoration.none; // typing clears them
+    return deco.map(tr.changes);
+  },
+  provide: (f) => CM.EditorView.decorations.from(f),
+});
+
 export function createCodeView(el, { onActivity } = {}) {
   el.innerHTML = `
     <div class="cv-tabs" role="tablist"></div>
-    <div class="cv-head"><span class="cv-path">Nothing yet</span><span class="cv-state"></span>
+    <div class="cv-head"><span class="cv-path">Nothing open</span><span class="cv-state"></span>
         <span class="cv-actions">
-          <button class="cv-btn cv-edit" title="Edit this file" hidden>Edit</button>
+          <button class="cv-btn cv-open" title="Open a file from the project (Ctrl+P)">Open…</button>
+          <button class="cv-btn cv-restore" title="Your unsaved edits were replaced by your AI's change: put them back" hidden>Restore my edits</button>
+          <button class="cv-btn cv-undo" title="Undo (Ctrl+Z)">Undo</button>
+          <button class="cv-btn cv-redo" title="Redo (Ctrl+Y)">Redo</button>
+          <button class="cv-btn cv-revert" title="Throw away your unsaved edits" hidden>Revert</button>
           <button class="cv-btn cv-save" title="Save (Ctrl+S)" hidden>Save</button>
-          <button class="cv-btn cv-undo" title="Undo (Ctrl+Z)" hidden>Undo</button>
-          <button class="cv-btn cv-redo" title="Redo (Ctrl+Y)" hidden>Redo</button>
-          <button class="cv-btn cv-cancel" title="Discard edits" hidden>&#10005;</button>
         </span></div>
-    <div class="cv-body"><div class="cv-empty">When your AI reads or changes a file, it shows here as it happens.</div></div>`;
-  const tabsEl = el.querySelector(".cv-tabs"), pathEl = el.querySelector(".cv-path"), stateEl = el.querySelector(".cv-state");
-  const body = el.querySelector(".cv-body");
-  const files = new Map();      // path -> {path, base, text, mark: {from, to, removed}, state, live}
-  let current = null, pending = 0;
-  // editing state: which path is open in the textarea, its undo/redo stacks, and the textarea itself
-  let editing = null, undoStack = [], redoStack = [], editor = null;
-  const btn = (c) => el.querySelector(".cv-" + c);
-  const editBtn = btn('edit'), saveBtn = btn('save'), undoBtn = btn('undo'), redoBtn = btn('redo'), cancelBtn = btn('cancel');
+    <div class="cv-quick" hidden><input class="cv-quick-in" placeholder="Type part of a file name…" spellcheck="false"><ul class="cv-quick-list"></ul></div>
+    <div class="cv-body"><div class="cv-empty">${esc(EMPTY)}</div><div class="cv-cm" hidden></div></div>`;
+  const $ = (s) => el.querySelector(s);
+  const tabsEl = $(".cv-tabs"), pathEl = $(".cv-path"), stateEl = $(".cv-state"), emptyEl = $(".cv-empty"), host = $(".cv-cm");
+  const btn = { open: $(".cv-open"), restore: $(".cv-restore"), undo: $(".cv-undo"), redo: $(".cv-redo"), revert: $(".cv-revert"), save: $(".cv-save") };
+  const files = new Map();      // path -> {path, base, st (EditorState), label, live, tool, stash}
+  let current = null, frame = 0;
+  const lang = new CM.Compartment(), ro = new CM.Compartment();
 
-  function setButtons() {
-    const f = files.get(current);
-    const canEdit = f && !f.live && !editing;
-    editBtn.hidden = !canEdit;
-    saveBtn.hidden = !editing;
-    undoBtn.hidden = !editing;
-    redoBtn.hidden = !editing;
-    cancelBtn.hidden = !editing;
-    saveBtn.disabled = !editing || editor?.value === files.get(editing)?.base;
-    undoBtn.disabled = !undoStack.length;
-    redoBtn.disabled = !redoStack.length;
-  }
+  const view = new CM.EditorView({ parent: host });
 
-  // --- editor wiring ---
-  function enterEdit() {
-    const f = files.get(current);
-    if (!f || f.live || editing) return;
-    editing = current;
-    undoStack = [];
-    redoStack = [];
-    body.innerHTML = `<textarea class="cv-editor" spellcheck="false"></textarea>`;
-    editor = body.querySelector(".cv-editor");
-    editor.value = f.text;
-    editor.focus();
-    setButtons();
-    editor.addEventListener("input", () => {
-      setButtons();
-      f.text = editor.value;
-    });
-    editor.addEventListener("keydown", (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === "s") { e.preventDefault(); saveEdit(); }
-      if ((e.ctrlKey || e.metaKey) && e.key === "z" && !e.shiftKey) { e.preventDefault(); undo(); }
-      if ((e.ctrlKey || e.metaKey) && (e.key === "y" || (e.key === "z" && e.shiftKey))) { e.preventDefault(); redo(); }
-      if (e.key === "Escape") leaveEdit();
+  function newState(f, text) {
+    return CM.EditorState.create({
+      doc: text,
+      extensions: [
+        CM.lineNumbers(), CM.highlightActiveLineGutter(), CM.highlightSpecialChars(), CM.foldGutter(), CM.drawSelection(),
+        CM.history(), CM.indentOnInput(), CM.bracketMatching(), CM.closeBrackets(), CM.highlightActiveLine(),
+        CM.highlightSelectionMatches(), CM.rectangularSelection(), CM.crosshairCursor(),
+        CM.syntaxHighlighting(SYNTAX), THEME, markField,
+        CM.keymap.of([
+          { key: "Mod-s", preventDefault: true, run: () => { save(); return true; } },
+          ...CM.closeBracketsKeymap, ...CM.defaultKeymap, ...CM.searchKeymap, ...CM.historyKeymap, ...CM.foldKeymap, CM.indentWithTab,
+        ]),
+        lang.of(CM.languageFor(f.path) || []),
+        CM.indentUnit.of(indentOf(text)), CM.EditorState.tabSize.of(4),
+        ro.of([CM.EditorState.readOnly.of(false), CM.EditorView.editable.of(true)]),
+        CM.EditorView.updateListener.of((u) => { if (u.docChanged && f === files.get(current)) buttons(); }),
+      ],
     });
   }
 
-  function leaveEdit() {
-    if (!editing) return;
-    const f = files.get(editing);
-    if (f) f.text = f.base;
-    editing = null;
-    editor = null;
-    undoStack = [];
-    redoStack = [];
-    draw(true);
-  }
+  const stOf = (f) => (f.path === current ? view.state : f.st);
+  const textOf = (f) => stOf(f).doc.toString();
+  const dirty = (f) => !f.live && textOf(f) !== f.base;
 
-  function pushUndo() {
-    const f = files.get(editing);
+  // a change to a file's text: in the view when it's the one showing, otherwise in its stored state
+  function apply(f, spec) {
+    if (f.path === current) view.dispatch(spec); else f.st = f.st.update(spec).state;
+  }
+  function setText(f, text, history = false) {
+    const now = textOf(f);
+    if (now === text) return;
+    apply(f, { changes: diffChange(now, text), annotations: CM.Transaction.addToHistory.of(history) });
+  }
+  function setReadOnly(f, on) {
+    apply(f, { effects: ro.reconfigure([CM.EditorState.readOnly.of(on), CM.EditorView.editable.of(!on)]) });
+  }
+  function mark(f, m) { apply(f, { effects: setMark.of(m) }); }
+
+  function buttons() {
+    const f = files.get(current);
+    for (const b of Object.values(btn)) if (b !== btn.open) b.hidden = !f;
     if (!f) return;
-    undoStack.push(f.text);
-    if (undoStack.length > 100) undoStack.shift();
-    redoStack = [];
+    const d = dirty(f);
+    btn.save.hidden = btn.revert.hidden = !d;
+    btn.restore.hidden = !f.stash;
+    btn.undo.disabled = f.live || !CM.undoDepth(view.state);
+    btn.redo.disabled = f.live || !CM.redoDepth(view.state);
+    stateEl.textContent = d ? "edited · not saved" : f.label;
+    stateEl.className = `cv-state ${f.live ? "live" : d ? "dirty" : ""}`;
+    for (const t of tabsEl.children) if (t.title === f.path) t.classList.toggle("dirty", d);
   }
-
-  function undo() {
-    if (!undoStack.length) return;
-    const f = files.get(editing);
-    if (!f) return;
-    redoStack.push(f.text);
-    f.text = undoStack.pop();
-    editor.value = f.text;
-    setButtons();
-  }
-
-  function redo() {
-    if (!redoStack.length) return;
-    const f = files.get(editing);
-    if (!f) return;
-    undoStack.push(f.text);
-    f.text = redoStack.pop();
-    editor.value = f.text;
-    setButtons();
-  }
-
-  async function saveEdit() {
-    if (!editing) return;
-    const f = files.get(editing);
-    if (!f) return;
-    const content = editor.value;
-    if (content === f.base) { leaveEdit(); return; }
-    try {
-      const res = await post("/api/file/save", { path: editing, content });
-      if (res.ok) {
-        f.base = content;
-        f.text = content;
-        f.mark = null;
-        f.state = "saved";
-        leaveEdit();
-        toast("Saved");
-      } else {
-        toast(res.message || "Save failed");
-      }
-    } catch (e) {
-      toast(e.message || "Save failed");
-    }
-  }
-
-  editBtn.addEventListener("click", enterEdit);
-  saveBtn.addEventListener("click", saveEdit);
-  undoBtn.addEventListener("click", undo);
-  redoBtn.addEventListener("click", redo);
-  cancelBtn.addEventListener("click", leaveEdit);
 
   function tabs() {
     tabsEl.innerHTML = "";
     for (const f of files.values()) {
       const b = document.createElement("button");
-      b.className = `cv-tab${f.path === current ? " on" : ""}${f.live ? " live" : ""}`;
-      b.textContent = f.path.split(/[\\/]/).pop();
+      b.className = `cv-tab${f.path === current ? " on" : ""}${f.live ? " live" : ""}${dirty(f) ? " dirty" : ""}`;
       b.title = f.path;
-      b.addEventListener("click", () => { current = f.path; draw(true); });
+      b.innerHTML = `<span>${esc(f.path.split(/[\\/]/).pop())}</span><i class="cv-x" title="Close">×</i>`;
+      b.addEventListener("click", (e) => {
+        if (e.target.classList.contains("cv-x")) close(f.path); else show(f.path);
+      });
+      b.addEventListener("auxclick", (e) => { if (e.button === 1) close(f.path); });
       tabsEl.appendChild(b);
     }
   }
 
-  function draw(scroll = false) {
-    pending = 0;
-    tabs();
-    const f = files.get(current);
-    if (!f) return;
+  function show(path, scroll = null) {
+    const prev = files.get(current), was = current;
+    if (prev && was !== path) prev.st = view.state;
+    current = path;
+    const f = files.get(path);
+    emptyEl.hidden = !!f;
+    host.hidden = !f;
+    if (!f) { pathEl.textContent = "Nothing open"; stateEl.textContent = ""; tabs(); buttons(); return; }
+    if (was !== path) view.setState(f.st);
     pathEl.textContent = f.path;
-    stateEl.textContent = f.state;
-    stateEl.className = `cv-state ${f.live ? "live" : ""}`;
-    const ls = lines(f.text);
-    const m = f.mark;
-    const out = [];
-    for (let i = 0; i < ls.length; i++) {
-      if (m && i === m.from && m.removed?.length) {
-        for (const r of m.removed.slice(0, 400)) out.push(`<div class="cv-line del"><i></i><span>${esc(r) || " "}</span></div>`);
-      }
-      const cls = m && i >= m.from && i < m.to ? " add" : "";
-      out.push(`<div class="cv-line${cls}"><i>${i + 1}</i><span>${esc(ls[i]) || " "}</span></div>`);
-    }
-    if (f.live) out.push('<div class="cv-line"><i></i><span class="cv-caret">▍</span></div>');
-    body.innerHTML = `<div class="cv-code">${out.join("")}</div>`;
-    // keep the part being changed in view
-    const target = f.live && f.tool === "write_file" ? body.querySelector(".cv-caret")
-      : body.querySelector(".cv-line.del, .cv-line.add") || (f.focus ? body.querySelectorAll(".cv-line")[f.focus] : null);
-    if (target && (scroll || f.live)) target.scrollIntoView({ block: f.live ? "end" : "center" });
+    tabs();
+    buttons();
+    if (scroll != null) reveal(scroll);
   }
-  const schedule = () => { if (!pending) pending = requestAnimationFrame(() => draw()); };
+
+  // scroll a line (0-based) into view, or the end of the file
+  function reveal(line) {
+    const doc = view.state.doc;
+    const pos = line === "end" ? doc.length : doc.line(Math.max(1, Math.min(doc.lines, line + 1))).from;
+    view.dispatch({ effects: CM.EditorView.scrollIntoView(pos, { y: line === "end" ? "end" : "center" }) });
+  }
+
+  function close(path) {
+    const f = files.get(path);
+    if (!f) return;
+    if (dirty(f) && !confirm(`${path} has edits that aren't saved. Close it anyway?`)) return;
+    const keys = [...files.keys()];
+    files.delete(path);
+    if (current === path) {
+      current = null;
+      const next = keys[keys.indexOf(path) + 1] ?? keys[keys.indexOf(path) - 1];
+      show(files.has(next) ? next : null);
+    } else tabs();
+  }
 
   function file(path) {
     let f = files.get(path);
     if (!f) {
-      f = { path, base: "", text: "", mark: null, state: "", live: false };
+      f = { path, base: "", eol: "\n", label: "", live: false, tool: null, stash: null };
+      f.st = newState(f, "");
       files.set(path, f);
-      while (files.size > MAX_TABS) files.delete(files.keys().next().value);
+      // too many tabs: close the oldest one that has nothing unsaved (never the one showing)
+      for (const [p, o] of files) {
+        if (files.size <= MAX_TABS) break;
+        if (p !== current && p !== path && !dirty(o)) files.delete(p);
+      }
     }
     return f;
   }
 
+  buttons();
+
+  // ---------------------------------------------------------------- saving and the buttons
+  async function save() {
+    const f = files.get(current);
+    if (!f || f.live || !dirty(f)) return;
+    const content = view.state.doc.toString();
+    const onDisk = f.eol === "\r\n" ? content.replace(/\n/g, "\r\n") : content;
+    btn.save.disabled = true;
+    stateEl.textContent = "saving…";
+    try {
+      await post("/api/file/save", { path: f.path, content: onDisk });
+      f.base = content;
+      f.label = "saved";
+      f.stash = null;
+      mark(f, null);
+      toast(`Saved ${f.path.split(/[\\/]/).pop()}`);
+    } catch (e) {
+      toast(e.message || "Couldn't save", 6000);
+    } finally {
+      btn.save.disabled = false;
+      buttons();
+    }
+  }
+  btn.save.addEventListener("click", save);
+  btn.undo.addEventListener("click", () => { CM.undo(view); view.focus(); });
+  btn.redo.addEventListener("click", () => { CM.redo(view); view.focus(); });
+  btn.revert.addEventListener("click", () => {
+    const f = files.get(current);
+    if (f && confirm("Throw away your unsaved edits to this file?")) { setText(f, f.base, true); buttons(); }
+  });
+  btn.restore.addEventListener("click", () => {
+    const f = files.get(current);
+    if (!f?.stash || f.live) return;
+    setText(f, f.stash, true);
+    f.stash = null;
+    toast("Your edits are back (not saved yet). Your AI's change is underneath: Undo shows it.", 6000);
+    buttons();
+  });
+
+  // ---------------------------------------------------------------- Open: any file in the project
+  const quick = $(".cv-quick"), quickIn = $(".cv-quick-in"), quickList = $(".cv-quick-list");
+  let fileList = null, fileListAt = 0, picks = [], sel = 0;
+  async function openQuick() {
+    quick.hidden = false;
+    quickIn.value = "";
+    quickIn.focus();
+    if (!fileList || Date.now() - fileListAt > 30000) {
+      quickList.innerHTML = `<li class="cv-quick-note">Listing the project's files…</li>`;
+      try { fileList = (await get("/api/files")).files; fileListAt = Date.now(); } catch (e) { fileList = []; toast(e.message, 5000); }
+    }
+    filter();
+  }
+  function filter() {
+    const words = quickIn.value.toLowerCase().split(/[\s/\\]+/).filter(Boolean);
+    const score = (p) => { const l = p.toLowerCase(), name = l.split("/").pop(); return (words.every((w) => name.includes(w)) ? 0 : 1) + l.length / 1000; };
+    picks = (fileList || []).filter((p) => { const l = p.toLowerCase(); return words.every((w) => l.includes(w)); })
+      .sort((a, b) => score(a) - score(b)).slice(0, 60);
+    sel = 0;
+    drawPicks();
+  }
+  function drawPicks() {
+    quickList.innerHTML = picks.length ? "" : `<li class="cv-quick-note">${fileList?.length ? "No file matches." : "No workspace open, or it's empty."}</li>`;
+    picks.forEach((p, i) => {
+      const li = document.createElement("li");
+      li.className = i === sel ? "on" : "";
+      const cut = p.lastIndexOf("/");
+      li.innerHTML = `<b>${esc(p.slice(cut + 1))}</b> <span>${esc(cut > 0 ? p.slice(0, cut) : "")}</span>`;
+      li.addEventListener("mousedown", (e) => { e.preventDefault(); pick(p); });
+      quickList.appendChild(li);
+    });
+    quickList.children[sel]?.scrollIntoView({ block: "nearest" });
+  }
+  function hideQuick() { quick.hidden = true; }
+  async function pick(p) {
+    hideQuick();
+    await open(p);
+  }
+  quickIn.addEventListener("input", filter);
+  quickIn.addEventListener("blur", () => setTimeout(hideQuick, 120));
+  quickIn.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") { sel = Math.min(picks.length - 1, sel + 1); drawPicks(); e.preventDefault(); }
+    else if (e.key === "ArrowUp") { sel = Math.max(0, sel - 1); drawPicks(); e.preventDefault(); }
+    else if (e.key === "Enter" && picks[sel]) { pick(picks[sel]); e.preventDefault(); }
+    else if (e.key === "Escape") { hideQuick(); view.focus(); }
+  });
+  btn.open.addEventListener("click", openQuick);
+  el.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "p" && !quick.contains(e.target)) { e.preventDefault(); openQuick(); } });
+
+  async function open(path, line = null) {
+    let f = files.get(path);
+    if (!f) {
+      let content;
+      try { content = (await get(`/api/file?path=${encodeURIComponent(path)}`)).content; } catch (e) { toast(e.message, 6000); return; }
+      f = file(path);
+      f.eol = eolOf(content);
+      f.base = norm(content);
+      f.st = newState(f, f.base);
+      f.label = "opened";
+    }
+    show(path, line ?? 0);
+    view.focus();
+  }
+
+  // ---------------------------------------------------------------- what the AI is doing
+  // live updates come many times a second: the latest one is applied once per frame
+  let pendingLive = null;
+  function flushLive() {
+    frame = 0;
+    const p = pendingLive;
+    pendingLive = null;
+    if (!p) return;
+    setText(p.f, p.text);
+    mark(p.f, p.mark);
+    if (p.f.path === current) reveal(p.f.tool === "write_file" ? "end" : p.mark ? p.mark.from : 0);
+  }
+
   return {
+    open,
     event(ev) {
       if (!ev.path) return;
-      if (editing && ev.path === editing && ev.phase !== "read") leaveEdit();
+      const existed = files.has(ev.path);
       const f = file(ev.path);
-      const switching = current !== ev.path;
-      current = ev.path;
+      // the AI is about to change (or has changed) a file with unsaved edits here: keep them to put back
+      if (ev.phase !== "read" && existed && dirty(f) && !f.stash) {
+        f.stash = textOf(f);
+        toast(`Your AI is changing ${f.path.split(/[\\/]/).pop()}, which had unsaved edits. "Restore my edits" puts them back.`, 8000);
+      }
+      if (ev.content != null) f.eol = eolOf(ev.content);
+      const evText = ev.content == null ? null : norm(ev.content);
       if (ev.phase === "open") {
-        f.base = ev.content ?? "";
-        f.text = f.base;
-        f.mark = null;
+        f.base = evText ?? "";
         f.live = true;
         f.tool = ev.tool;
-        f.state = ev.content == null ? "new file · being written" : "being changed";
+        setText(f, f.base);
+        mark(f, null);
+        setReadOnly(f, true);
+        f.label = ev.content == null ? "new file · being written" : "being changed";
       } else if (ev.phase === "live") {
-        f.live = true;
+        if (!f.live) { f.live = true; setReadOnly(f, true); }
         f.tool = ev.tool;
         if (ev.tool === "write_file") {
-          f.text = ev.content ?? "";
-          f.mark = null;
-          f.state = `being written · ${lines(f.text).length} lines so far`;
+          pendingLive = { f, text: evText ?? "", mark: null };
+          f.label = `being written · ${lines(ev.content).length} lines so far`;
         } else {
           // edit_file: the old text, once it's all there, is swapped for what the new text is so far
-          const at = ev.old_complete && ev.old_text ? f.base.indexOf(ev.old_text) : -1;
+          const old = norm(ev.old_text);
+          const at = ev.old_complete && old ? f.base.indexOf(old) : -1;
           if (at >= 0) {
-            const nt = ev.new_text ?? "";
-            f.text = f.base.slice(0, at) + nt + f.base.slice(at + ev.old_text.length);
+            const nt = norm(ev.new_text);
             const from = lines(f.base.slice(0, at)).length - 1;
-            f.mark = { from, to: from + lines(nt).length, removed: lines(ev.old_text) };
+            pendingLive = { f, text: f.base.slice(0, at) + nt + f.base.slice(at + old.length), mark: { from, to: from + lines(nt).length, removed: lines(old) } };
           }
-          f.state = "being changed";
+          f.label = "being changed";
         }
       } else if (ev.phase === "done" || ev.phase === "read") {
-        const before = f.live || ev.phase === "done" ? f.base : null;
-        f.live = false;
-        if (ev.content != null) f.text = ev.content;
+        if (pendingLive?.f === f) pendingLive = null;
+        const wasLive = f.live;
+        if (wasLive) { f.live = false; setReadOnly(f, false); }
         if (ev.phase === "done") {
-          f.mark = before != null ? changedRange(before, f.text) : null;
-          f.state = "changed just now";
-        } else {
-          f.mark = null;
-          f.focus = ev.start_line ? Math.max(0, ev.start_line - 1) : 0;
-          f.state = "read just now";
+          const before = f.base;
+          if (evText != null) setText(f, evText);
+          mark(f, changedRange(before, textOf(f)));
+          f.base = textOf(f);
+          f.label = "changed just now";
+        } else if (!dirty(f) || !existed) {
+          // a read never overwrites what you're typing
+          if (evText != null) { setText(f, evText); f.base = evText; }
+          mark(f, null);
+          f.label = "read just now";
         }
-        f.base = f.text;
       }
-      onActivity?.(f);
-      if (switching || ev.phase !== "live") draw(true); else schedule();
+      onActivity?.({ path: f.path, state: f.label });
+      const switching = current !== ev.path;
+      if (ev.phase === "live") {
+        if (switching) show(ev.path);
+        if (!frame) frame = requestAnimationFrame(flushLive);
+        buttons();
+        return;
+      }
+      show(ev.path, ev.phase === "done" ? markLine(f) : ev.phase === "read" ? Math.max(0, (ev.start_line || 1) - 1) : null);
     },
-    clear() { editing = null; editor = null; undoStack = []; redoStack = []; files.clear(); current = null; body.innerHTML = '<div class="cv-empty">When your AI reads or changes a file, it shows here as it happens.</div>'; tabs(); pathEl.textContent = "Nothing yet"; stateEl.textContent = ""; },
+    clear() {
+      files.clear();
+      current = null;
+      pendingLive = null;
+      show(null);
+    },
   };
+
+  function markLine(f) {
+    // the first changed line, from the marks on the file
+    let first = null;
+    stOf(f).field(markField).between(0, stOf(f).doc.length, (from) => { if (first == null) first = from; return false; });
+    return first == null ? 0 : stOf(f).doc.lineAt(first).number - 1;
+  }
 }

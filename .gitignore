@@ -9,3 +9,6 @@ __pycache__/
 HANDOFF.md
 docs/remake_plan.md
 serve.log
+
+# the code tab editor bundle build (tools/codemirror); its output is static/vendor/codemirror
+tools/codemirror/node_modules/

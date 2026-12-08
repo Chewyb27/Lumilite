@@ -502,9 +502,20 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
             });
             Out::Turn(turn, 0)
         }
+        // ------------------------------------------------ the code tab: open any workspace file
+        (Get, ["file"]) => {
+            let rel = q.get("path").map(String::as_str).unwrap_or("");
+            let ws = s(&settings::load(), &["workspace"]).to_string();
+            let content = tools::read_for_editor(&ws, rel).map_err(bad)?;
+            ok(json!({"path": rel, "content": content}))
+        }
+        (Get, ["files"]) => {
+            let ws = s(&settings::load(), &["workspace"]).to_string();
+            ok(json!({"files": tools::workspace_files(&ws, 20_000)}))
+        }
         // ------------------------------------------------ file editing from the code panel
-        // Saves what the user typed in the code view. Goes through the same tool pipeline as the companion's own
-        // write_file: workspace lock, protected files, approvals (an "ask" blocks here until it's answered).
+        // Saves what the user typed in the code tab: their own edit, so no approval card (tools::save_from_editor
+        // still keeps it inside the workspace and out of .git).
         (Post, ["file", "save"]) => {
             let b = read_json(req)?;
             let (rel, content) = (b["path"].as_str().unwrap_or(""), b["content"].as_str().unwrap_or(""));
@@ -515,10 +526,8 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
             if ws.is_empty() {
                 return Err(bad("no workspace is open"));
             }
-            let st = settings::load();
-            let mut ctx = tools::Ctx { workspace: ws, settings: st, images: vec![] };
-            let (saved, msg) = tools::call("write_file", &json!({"path": rel, "content": content}), &mut ctx);
-            if saved { ok(json!({"ok": true, "message": msg})) } else { bad(msg) }
+            tools::save_from_editor(&ws, rel, content).map_err(bad)?;
+            ok(json!({"ok": true, "message": format!("Saved {rel}.")}))
         }
         // More from the user while a turn runs: it goes into the turn's inbox and the model takes it in at its next
         // step (turns.rs). {"queued": false} when the turn has stopped taking messages: send it as a new one after.

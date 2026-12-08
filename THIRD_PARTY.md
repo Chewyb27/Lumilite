@@ -31,6 +31,7 @@ Lumilite must be legally distributable in at least New Zealand, the United State
 | @pixiv/three-vrm (`static/vendor/three-vrm`) | MIT | VRM avatars -- LICENSE kept alongside |
 | marked (`static/vendor/marked`) | MIT | Markdown in chat -- LICENSE kept alongside |
 | DOMPurify (`static/vendor/dompurify`) | Apache-2.0 OR MPL-2.0 (used under Apache-2.0) | Sanitising rendered Markdown -- LICENSE kept alongside |
+| CodeMirror 6 and its Lezer grammars (`static/vendor/codemirror`, built by `tools/codemirror`) | MIT | The code tab's editor and syntax colouring -- every bundled package's LICENSE kept alongside |
 
 | uv (Astral, `bin/uv.exe`) | MIT OR Apache-2.0 | Sets up the optional voice engines with a private Python, so the user's PC needs none |
 | Preset voice samples (`assets/voices/reina.wav`, `neri.wav`, `ember.wav`) | Ours, MIT like the code | Synthetic: made from each preset's written description (`src/characters.rs`) with the Qwen3-TTS VoiceDesign model (Apache-2.0, whose outputs carry no restriction). No recording of any real person. |

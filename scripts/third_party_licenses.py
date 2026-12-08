@@ -16,7 +16,8 @@ OUT = os.path.join(ROOT, "THIRD_PARTY_LICENSES.txt")
 NAMES = ("license", "licence", "copying", "notice", "unlicense", "copyright")
 # bundled outside Cargo: the vendored browser libraries (their LICENSE files also sit beside them in static/vendor)
 VENDORED = [("three.js r169", "static/vendor/three/LICENSE"), ("@pixiv/three-vrm", "static/vendor/three-vrm/LICENSE"),
-            ("marked", "static/vendor/marked/LICENSE.md"), ("DOMPurify (used under Apache-2.0)", "static/vendor/dompurify/LICENSE")]
+            ("marked", "static/vendor/marked/LICENSE.md"), ("DOMPurify (used under Apache-2.0)", "static/vendor/dompurify/LICENSE"),
+            ("CodeMirror 6 and Lezer (the code tab's editor)", "static/vendor/codemirror/LICENSE")]
 UV_VERSION = "0.13.7"  # keep in step with scripts/build_windows.ps1
 # texts fetched once and kept in scripts/.licenses_cache.json (so the build needs no network): uv, and crates whose
 # published package has no licence file (webview2-com: MIT, the text from its repository)

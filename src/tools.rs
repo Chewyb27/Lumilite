@@ -134,6 +134,63 @@ fn clip(text: &str, limit: usize) -> String {
     if n <= limit { text.to_string() } else { format!("{}\n... ({} more characters cut)", text.chars().take(limit).collect::<String>(), n - limit) }
 }
 
+/// The largest file the code tab opens (bigger ones are almost never hand-edited source).
+const EDITOR_MAX_BYTES: u64 = 4 << 20;
+
+/// A workspace file's text, for the code tab. Refuses paths outside the workspace, very large files and binaries.
+pub fn read_for_editor(ws: &str, rel: &str) -> Result<String, String> {
+    let p = resolve(ws, rel, false).map_err(|e| match e {
+        PathErr::Tool(m) | PathErr::Refused(m) => m,
+    })?;
+    let meta = std::fs::metadata(&p).map_err(|_| format!("{rel} doesn't exist."))?;
+    if !meta.is_file() {
+        return Err(format!("{rel} isn't a file."));
+    }
+    if meta.len() > EDITOR_MAX_BYTES {
+        return Err(format!("{rel} is too big to open here ({} MB).", meta.len() >> 20));
+    }
+    let bytes = std::fs::read(&p).map_err(|e| e.to_string())?;
+    if bytes.iter().take(8000).any(|&b| b == 0) {
+        return Err(format!("{rel} isn't a text file."));
+    }
+    String::from_utf8(bytes).map_err(|_| format!("{rel} isn't UTF-8 text."))
+}
+
+/// Save what the user typed in the code tab. It is their own edit, so it needs no approval card; it still has to be
+/// inside the workspace and outside .git.
+pub fn save_from_editor(ws: &str, rel: &str, content: &str) -> Result<(), String> {
+    let p = resolve(ws, rel, true).map_err(|e| match e {
+        PathErr::Tool(m) | PathErr::Refused(m) => m,
+    })?;
+    if let Some(dir) = p.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    crate::paths::write_atomic(&p, content).map_err(|e| format!("Couldn't save {rel}: {e}"))
+}
+
+/// The workspace's files (relative, forward slashes), for the code tab's Open box. Skips the usual build and
+/// dependency folders, and stops at `limit`.
+pub fn workspace_files(ws: &str, limit: usize) -> Vec<String> {
+    if ws.is_empty() {
+        return vec![];
+    }
+    // generated folders of Unreal projects too: they hold hundreds of thousands of files nobody edits by hand
+    const ALSO_SKIP: &[&str] = &["Intermediate", "Binaries", "Saved", "DerivedDataCache"];
+    let mut out: Vec<String> = walkdir::WalkDir::new(ws)
+        .into_iter()
+        .filter_entry(|e| {
+            let n = e.file_name().to_string_lossy();
+            !(e.file_type().is_dir() && e.depth() > 0 && (SKIP_DIRS.contains(&n.as_ref()) || ALSO_SKIP.contains(&n.as_ref())))
+        })
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_file())
+        .take(limit)
+        .map(|e| rel_of(ws, e.path()))
+        .collect();
+    out.sort_by_key(|p| p.to_lowercase());
+    out
+}
+
 fn walk(root: &Path) -> impl Iterator<Item = PathBuf> {
     walkdir::WalkDir::new(root)
         .into_iter()

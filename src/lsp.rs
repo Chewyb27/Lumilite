@@ -8,6 +8,9 @@
 //!
 //!   clangd         C and C++ (and Unreal projects, once compile_commands.json exists: see unreal_compile_db)
 //!   rust-analyzer  Rust
+//!   ty             Python (Astral's type checker: one exe, no Python needed to run it)
+//!   omnisharp      C#, run on a private copy of Microsoft's .NET runtime downloaded with it. Whole projects load
+//!                  when a .NET SDK is installed; without one each file is still checked on its own.
 //!
 //! One server runs per language and workspace; the code tab sends whole-document syncs (POST /api/lsp/sync) and reads
 //! diagnostics and tokens back (GET /api/lsp/diagnostics, /api/lsp/tokens). Servers stop when Lumilite does, or when
@@ -31,12 +34,28 @@ pub struct Def {
     /// What it's for, in the words the code tab uses ("C++ errors and type colours").
     pub what: &'static str,
     exts: &'static [&'static str],
+    /// The program to run, found by name in the install folder.
     exe: &'static str,
+    /// Arguments before `args` when Lumilite's own copy runs ({dir}: its install folder), e.g. the .dll that a
+    /// private dotnet.exe runs. A path from settings runs the server directly, with `args` only.
+    own_args: &'static [&'static str],
     args: &'static [&'static str],
     version: &'static str,
+    pkgs: &'static [Pkg],
+}
+
+/// One download: a zip, unpacked into <install folder>/<into>.
+struct Pkg {
     url: &'static str,
     bytes: u64,
     sha256: &'static str,
+    into: &'static str,
+}
+
+impl Def {
+    fn bytes(&self) -> u64 {
+        self.pkgs.iter().map(|p| p.bytes).sum()
+    }
 }
 
 pub const DEFS: &[Def] = &[
@@ -46,13 +65,17 @@ pub const DEFS: &[Def] = &[
         what: "C and C++",
         exts: &["c", "h", "cc", "cpp", "cxx", "hpp", "hh", "hxx", "inl", "ino"],
         exe: "clangd.exe",
+        own_args: &[],
         // no background index: errors and colours only need the open file, and indexing a whole Unreal engine takes
         // hours and gigabytes
         args: &["--background-index=false", "--header-insertion=never", "--log=error", "--pch-storage=memory"],
         version: "23.1.0",
-        url: "https://github.com/clangd/clangd/releases/download/23.1.0/clangd-windows-23.1.0.zip",
-        bytes: 29_690_805,
-        sha256: "23412a240756a162e7b98a282f36aa2a23a88db5ce16a0cbc4fef7253768c810",
+        pkgs: &[Pkg {
+            url: "https://github.com/clangd/clangd/releases/download/23.1.0/clangd-windows-23.1.0.zip",
+            bytes: 29_690_805,
+            sha256: "23412a240756a162e7b98a282f36aa2a23a88db5ce16a0cbc4fef7253768c810",
+            into: "",
+        }],
     },
     Def {
         id: "rust-analyzer",
@@ -60,11 +83,57 @@ pub const DEFS: &[Def] = &[
         what: "Rust",
         exts: &["rs"],
         exe: "rust-analyzer.exe",
+        own_args: &[],
         args: &[],
         version: "2026-12-07",
-        url: "https://github.com/rust-lang/rust-analyzer/releases/download/2026-12-07/rust-analyzer-x86_64-pc-windows-msvc.zip",
-        bytes: 18_181_703,
-        sha256: "d64c934956b50792f121edc8286c1995c8d54ab127de6c061b6e5ded99a18fe5",
+        pkgs: &[Pkg {
+            url: "https://github.com/rust-lang/rust-analyzer/releases/download/2026-12-07/rust-analyzer-x86_64-pc-windows-msvc.zip",
+            bytes: 18_181_703,
+            sha256: "d64c934956b50792f121edc8286c1995c8d54ab127de6c061b6e5ded99a18fe5",
+            into: "",
+        }],
+    },
+    Def {
+        id: "ty",
+        name: "ty",
+        what: "Python",
+        exts: &["py", "pyi", "pyw"],
+        exe: "ty.exe",
+        own_args: &[],
+        args: &["server"],
+        version: "1.3.0",
+        pkgs: &[Pkg {
+            url: "https://github.com/astral-sh/ty/releases/download/1.3.0/ty-x86_64-pc-windows-msvc.zip",
+            bytes: 15_811_079,
+            sha256: "510d563c43348b9166f7ffd2db83910855f14867b5db00ef91a2ae5867cd862f",
+            into: "",
+        }],
+    },
+    Def {
+        id: "omnisharp",
+        name: "OmniSharp",
+        what: "C#",
+        exts: &["cs", "csx"],
+        exe: "dotnet.exe",
+        own_args: &["{dir}\\omnisharp\\OmniSharp.dll"],
+        // no NuGet restores behind the user's back: errors and colours don't need them
+        args: &["-lsp", "DotNet:enablePackageRestore=false"],
+        version: "2.0.0+10.0.16",
+        pkgs: &[
+            Pkg {
+                url: "https://github.com/OmniSharp/omnisharp-roslyn/releases/download/v2.0.0/omnisharp-win-x64.zip",
+                bytes: 53_352_231,
+                sha256: "05e961233b4b620f46e6bd46d762122e3008f49b01e6fd31c8d7a70e917f7bfb",
+                into: "omnisharp",
+            },
+            // OmniSharp 2 is built for .NET 10 and doesn't carry it: Microsoft's runtime zip (MIT), run privately
+            Pkg {
+                url: "https://builds.dotnet.microsoft.com/dotnet/Runtime/10.0.16/dotnet-runtime-10.0.16-win-x64.zip",
+                bytes: 36_983_775,
+                sha256: "d1259eddbd6dcbceee3ec848373bbd22dffc49961807fea1912e2da29ce61e74",
+                into: "dotnet",
+            },
+        ],
     },
 ];
 
@@ -115,25 +184,35 @@ pub fn install(id: &str) -> Result<(), String> {
         if jobs.get(d.id).is_some_and(|j| j["state"] == "running") {
             return Ok(());
         }
-        jobs.insert(d.id, json!({"state": "running", "done": 0, "total": d.bytes}));
+        jobs.insert(d.id, json!({"state": "running", "done": 0, "total": d.bytes()}));
     }
     std::thread::spawn(move || {
         let r = (|| -> Result<(), String> {
             let target = dir(d);
-            let zip = paths::components_dir().join("lsp").join(format!("{}-{}.zip", d.id, d.version));
-            std::fs::create_dir_all(zip.parent().unwrap()).map_err(|e| e.to_string())?;
-            let name = d.url.rsplit('/').next().unwrap_or("server.zip").to_string();
-            let info = FileInfo { name, size: d.bytes, sha256: Some(d.sha256.into()) };
-            let set = |n: u64| {
-                if let Some(j) = INSTALL.lock().unwrap().get_mut(d.id) {
-                    j["done"] = json!(n);
-                }
-            };
-            model_fetch::fetch(d.url, &zip, &info, &set, &|l| sys::log(&format!("lsp: {l}")), &CANCEL)?;
+            let lsp = paths::components_dir().join("lsp");
+            std::fs::create_dir_all(&lsp).map_err(|e| e.to_string())?;
+            // everything is downloaded and checked before the old copy is touched
+            let mut zips = vec![];
+            let mut before = 0;
+            for (i, p) in d.pkgs.iter().enumerate() {
+                let zip = lsp.join(format!("{}-{}-{i}.zip", d.id, d.version.replace('+', "-")));
+                let name = p.url.rsplit('/').next().unwrap_or("server.zip").to_string();
+                let info = FileInfo { name, size: p.bytes, sha256: Some(p.sha256.into()) };
+                let set = |n: u64| {
+                    if let Some(j) = INSTALL.lock().unwrap().get_mut(d.id) {
+                        j["done"] = json!(before + n);
+                    }
+                };
+                model_fetch::fetch(p.url, &zip, &info, &set, &|l| sys::log(&format!("lsp: {l}")), &CANCEL)?;
+                before += p.bytes;
+                zips.push((zip, p.into));
+            }
             let _ = std::fs::remove_dir_all(&target);
             std::fs::create_dir_all(&target).map_err(|e| e.to_string())?;
-            crate::zip::unzip_into(&zip, &target)?;
-            let _ = std::fs::remove_file(&zip);
+            for (zip, into) in zips {
+                crate::zip::unzip_into(&zip, &target.join(into))?;
+                let _ = std::fs::remove_file(&zip);
+            }
             if find_in(&target, d.exe).is_none() {
                 return Err(format!("the download unpacked without {}", d.exe));
             }
@@ -167,7 +246,11 @@ struct Conn {
     /// Token kinds, in the order the server numbers them (from its initialize reply).
     legend: Mutex<Vec<String>>,
     /// Open documents: path key -> version.
-    docs: Mutex<HashMap<String, i64>>,
+    docs: Mutex<HashMap<String, (i64, String)>>,
+    /// Servers that give a file's diagnostics when asked (textDocument/diagnostic, ty) rather than sending them:
+    /// keys of files to ask about go to a thread that asks, one at a time.
+    pull: AtomicBool,
+    pull_tx: Mutex<mpsc::Sender<String>>,
     /// Documents sent before the server was ready: path key -> (uri, language, text).
     queued: Mutex<HashMap<String, (String, String, String)>>,
     /// Diagnostics by path key, each with the sequence number they arrived at.
@@ -197,6 +280,8 @@ fn language_id(path: &Path) -> String {
     match path.extension().map(|e| e.to_string_lossy().to_lowercase()).as_deref() {
         Some("rs") => "rust",
         Some("c") => "c",
+        Some("py" | "pyi" | "pyw") => "python",
+        Some("cs" | "csx") => "csharp",
         _ => "cpp",
     }
     .into()
@@ -274,6 +359,9 @@ impl Conn {
 
     fn handle(&self, msg: Value) {
         let method = msg["method"].as_str().unwrap_or("");
+        if std::env::var_os("LUMILITE_LSP_TRACE").is_some() {
+            sys::log(&format!("lsp {} <- {}", self.def.id, msg.to_string().chars().take(400).collect::<String>()));
+        }
         match (msg.get("id"), method) {
             // a reply to one of our requests
             (Some(id), "") => {
@@ -286,6 +374,14 @@ impl Conn {
                 let result = match m {
                     "workspace/configuration" => json!(vec![Value::Null; msg["params"]["items"].as_array().map_or(0, Vec::len)]),
                     "workspace/workspaceFolders" => json!([{"uri": uri_of(Path::new(&self.ws)), "name": "workspace"}]),
+                    // the server knows more now (a project finished loading): ask again about every open file
+                    "workspace/diagnostic/refresh" => {
+                        let tx = self.pull_tx.lock().unwrap();
+                        for k in self.docs.lock().unwrap().keys() {
+                            let _ = tx.send(k.clone());
+                        }
+                        Value::Null
+                    }
                     _ => Value::Null,
                 };
                 let _ = self.send(&json!({"jsonrpc": "2.0", "id": id, "result": result}));
@@ -332,15 +428,53 @@ impl Conn {
     fn open_now(&self, k: &str, uri: &str, lang: &str, text: &str) {
         let mut docs = self.docs.lock().unwrap();
         match docs.get_mut(k) {
-            Some(v) => {
+            Some((v, _)) => {
                 *v += 1;
                 self.notify("textDocument/didChange", json!({"textDocument": {"uri": uri, "version": *v}, "contentChanges": [{"text": text}]}));
             }
             None => {
-                docs.insert(k.to_string(), 1);
+                docs.insert(k.to_string(), (1, uri.to_string()));
                 self.notify("textDocument/didOpen", json!({"textDocument": {"uri": uri, "languageId": lang, "version": 1, "text": text}}));
             }
         }
+        drop(docs);
+        if self.pull.load(Ordering::Relaxed) {
+            let _ = self.pull_tx.lock().unwrap().send(k.to_string());
+        }
+    }
+
+    /// Ask the server for the diagnostics of each file sent here, newest text first; what it says is kept only if
+    /// the file hasn't changed again meanwhile (the next ask covers that).
+    fn pull_loop(self: Arc<Self>, rx: mpsc::Receiver<String>) {
+        while let Ok(first) = rx.recv() {
+            let mut keys = vec![first];
+            while let Ok(k) = rx.try_recv() {
+                keys.push(k);
+            }
+            keys.dedup();
+            let mut seen = std::collections::HashSet::new();
+            for k in keys.into_iter().rev().filter(|k| seen.insert(k.clone())) {
+                if !self.alive.load(Ordering::Relaxed) {
+                    return;
+                }
+                let Some((ver, uri)) = self.docs.lock().unwrap().get(&k).cloned() else { continue };
+                let Ok(r) = self.request("textDocument/diagnostic", json!({"textDocument": {"uri": uri}}), Duration::from_secs(60)) else { continue };
+                if self.docs.lock().unwrap().get(&k).map(|d| d.0) != Some(ver) || r["kind"] != "full" {
+                    continue;
+                }
+                let n = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
+                self.diags.lock().unwrap().insert(k, (n, r["items"].as_array().cloned().unwrap_or_default()));
+            }
+        }
+    }
+}
+
+/// What each server is told at the start, beyond the standard.
+fn init_options(d: &Def) -> Value {
+    match d.id {
+        // cargo check after each save: the borrow checker's and the compiler's errors, not only rust-analyzer's own
+        "rust-analyzer" => json!({"checkOnSave": true}),
+        _ => json!({}),
     }
 }
 
@@ -352,10 +486,16 @@ fn start(d: &'static Def, ws: &str) -> Result<Arc<Conn>, String> {
     let exe = exe_for(d).ok_or_else(|| format!("{} isn't installed", d.name))?;
     let log = std::fs::File::create(log_path(d)).map_err(|e| e.to_string())?;
     let mut cmd = sys::command(&exe);
+    if exe.starts_with(dir(d)) {
+        let own = dir(d).to_string_lossy().into_owned();
+        cmd.args(d.own_args.iter().map(|a| a.replace("{dir}", &own)));
+    }
+    cmd.env("DOTNET_CLI_TELEMETRY_OPTOUT", "1").env("DOTNET_NOLOGO", "1");
     cmd.args(d.args).current_dir(ws).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::from(log));
     let mut child = cmd.spawn().map_err(|e| format!("{} couldn't start: {e}", d.name))?;
     let stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
+    let (pull_tx, pull_rx) = mpsc::channel();
     let c = Arc::new(Conn {
         def: d,
         ws: ws.to_string(),
@@ -368,6 +508,8 @@ fn start(d: &'static Def, ws: &str) -> Result<Arc<Conn>, String> {
         status: Mutex::new("starting".into()),
         legend: Mutex::new(vec![]),
         docs: Mutex::new(HashMap::new()),
+        pull: AtomicBool::new(false),
+        pull_tx: Mutex::new(pull_tx),
         queued: Mutex::new(HashMap::new()),
         diags: Mutex::new(HashMap::new()),
         seq: AtomicU64::new(0),
@@ -375,6 +517,8 @@ fn start(d: &'static Def, ws: &str) -> Result<Arc<Conn>, String> {
     });
     let reader = c.clone();
     std::thread::spawn(move || reader.read_loop(stdout));
+    let puller = c.clone();
+    std::thread::spawn(move || puller.pull_loop(pull_rx));
     let init = c.clone();
     std::thread::spawn(move || {
         let params = json!({
@@ -387,6 +531,7 @@ fn start(d: &'static Def, ws: &str) -> Result<Arc<Conn>, String> {
                 "textDocument": {
                     "synchronization": {"didSave": true},
                     "publishDiagnostics": {"relatedInformation": false},
+                    "diagnostic": {"dynamicRegistration": false, "relatedDocumentSupport": false},
                     "semanticTokens": {
                         "requests": {"full": true},
                         "tokenTypes": ["namespace", "type", "class", "enum", "interface", "struct", "typeParameter", "parameter", "variable",
@@ -397,12 +542,13 @@ fn start(d: &'static Def, ws: &str) -> Result<Arc<Conn>, String> {
                     },
                 },
             },
-            "initializationOptions": {"checkOnSave": true},
+            "initializationOptions": init_options(init.def),
         });
         match init.request("initialize", params, Duration::from_secs(120)) {
             Ok(r) => {
                 let legend = r["capabilities"]["semanticTokensProvider"]["legend"]["tokenTypes"].as_array().cloned().unwrap_or_default();
                 *init.legend.lock().unwrap() = legend.iter().filter_map(|t| t.as_str().map(String::from)).collect();
+                init.pull.store(!r["capabilities"]["diagnosticProvider"].is_null(), Ordering::Relaxed);
                 init.notify("initialized", json!({}));
                 init.ready.store(true, Ordering::Relaxed);
                 init.set_status("ready");
@@ -478,8 +624,17 @@ fn needs_compile_db(ws: &str) -> Option<String> {
     Some(uproject.path().to_string_lossy().into_owned())
 }
 
+fn has_cs_project(ws: &str) -> bool {
+    walkdir::WalkDir::new(ws)
+        .max_depth(4)
+        .into_iter()
+        .filter_entry(|e| !(e.file_type().is_dir() && [".git", "node_modules", "bin", "obj", "Library", "Temp", "target"].iter().any(|n| e.file_name() == *n)))
+        .flatten()
+        .any(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("csproj") || x.eq_ignore_ascii_case("sln") || x.eq_ignore_ascii_case("slnx")))
+}
+
 /// The state of the server for a file, for the code tab's chip: {server, name, what, state, message, progress}.
-/// state: none (no server for this language) | off | missing | installing | failed | needs_setup | starting | ready | stopped
+/// state: none (no server for this language) | off | missing | installing | failed | needs_setup | no_project | starting | ready | stopped
 pub fn state_for(path: &str) -> Value {
     let Some(d) = def_for(path) else { return json!({"state": "none"}) };
     let base = |state: &str, message: String| json!({"server": d.id, "name": d.name, "what": d.what, "state": state, "message": message});
@@ -492,7 +647,7 @@ pub fn state_for(path: &str) -> Value {
         return v;
     }
     if exe_for(d).is_none() {
-        return base("missing", format!("Errors and type colours for {} come from {} ({} MB download).", d.what, d.name, d.bytes >> 20));
+        return base("missing", format!("Errors and type colours for {} come from {} ({} MB download).", d.what, d.name, d.bytes() >> 20));
     }
     let ws = workspace();
     if d.id == "clangd" && !ws.is_empty() {
@@ -504,6 +659,11 @@ pub fn state_for(path: &str) -> Value {
             }
             return v;
         }
+    }
+    // OmniSharp only checks files that belong to a project: without one it would say nothing, which looks like
+    // "no problems"
+    if d.id == "omnisharp" && !ws.is_empty() && !has_cs_project(&ws) {
+        return base("no_project", "No C# project here (.csproj or .sln), so there's nothing to check against".into());
     }
     match running(d.id) {
         Some(c) => base(if c.ready.load(Ordering::Relaxed) { "ready" } else { "starting" }, c.status.lock().unwrap().clone()),

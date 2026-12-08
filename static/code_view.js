@@ -139,7 +139,7 @@ const SEM_CLASS = {
   type: "type", class: "type", struct: "type", enum: "type", interface: "type", typeParameter: "type", concept: "type",
   builtinType: "type", typeAlias: "type", union: "type", trait: "type",
   function: "fn", method: "fn", macro: "macro", parameter: "param", variable: "var", property: "prop",
-  enumMember: "const", const: "const", static: "var", constParameter: "param", selfTypeKeyword: "type", namespace: "ns", lifetime: "lt",
+  enumMember: "const", const: "const", constant: "const", field: "prop", event: "prop", record: "type", delegate: "type", extensionMethod: "fn", static: "var", constParameter: "param", selfTypeKeyword: "type", namespace: "ns", lifetime: "lt",
 };
 const semField = CM.StateField.define({
   create: () => CM.Decoration.none,

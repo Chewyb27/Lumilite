@@ -54,7 +54,7 @@ const legacy = (m) => () => StreamLanguage.define(m);
 const BY_EXT = {
   js: () => javascript(), mjs: () => javascript(), cjs: () => javascript(), jsx: () => javascript({ jsx: true }),
   ts: () => javascript({ typescript: true }), mts: () => javascript({ typescript: true }), tsx: () => javascript({ typescript: true, jsx: true }),
-  rs: () => rust(), py: () => python(), pyw: () => python(),
+  rs: () => rust(), py: () => python(), pyw: () => python(), pyi: () => python(),
   c: () => [cpp(), cppTypes], h: () => [cpp(), cppTypes], cc: () => [cpp(), cppTypes], cpp: () => [cpp(), cppTypes], cxx: () => [cpp(), cppTypes],
   hpp: () => [cpp(), cppTypes], hh: () => [cpp(), cppTypes], hxx: () => [cpp(), cppTypes], inl: () => [cpp(), cppTypes], ino: () => [cpp(), cppTypes],
   usf: () => cpp(), ush: () => cpp(), hlsl: () => cpp(), glsl: () => cpp(), shader: () => cpp(),
@@ -64,7 +64,7 @@ const BY_EXT = {
   yml: () => yaml(), yaml: () => yaml(),
   ps1: legacy(powerShell), psm1: legacy(powerShell), psd1: legacy(powerShell),
   sh: legacy(shell), bash: legacy(shell), zsh: legacy(shell), bat: legacy(shell), cmd: legacy(shell),
-  toml: legacy(toml), cs: legacy(csharp), kt: legacy(kotlin), dart: legacy(dart),
+  toml: legacy(toml), cs: legacy(csharp), csx: legacy(csharp), kt: legacy(kotlin), dart: legacy(dart),
   ini: legacy(properties), cfg: legacy(properties), properties: legacy(properties), env: legacy(properties),
   lua: legacy(lua), go: legacy(go), sql: legacy(sql), cmake: legacy(cmake),
 };

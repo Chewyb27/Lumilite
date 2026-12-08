@@ -54,6 +54,9 @@ are only for Linux builds of wry and are not compiled into the Windows app.
 | --- | --- | --- |
 | clangd 23.1.0 (LLVM, github.com/clangd/clangd) | Apache-2.0 WITH LLVM-exception | C/C++ errors and semantic colours (src/lsp.rs). Pinned release, checked against its SHA-256 before it is unpacked |
 | rust-analyzer 2026-12-07 (github.com/rust-lang/rust-analyzer) | MIT OR Apache-2.0 | Rust errors and semantic colours. Pinned release, SHA-256 checked |
+| ty 1.3.0 (Astral, github.com/astral-sh/ty) | MIT | Python errors and semantic colours. Pinned release, SHA-256 checked |
+| OmniSharp 2.0.0 (github.com/OmniSharp/omnisharp-roslyn) | MIT | C# errors and semantic colours. Pinned release, SHA-256 checked |
+| .NET runtime 10.0.16 (Microsoft, builds.dotnet.microsoft.com) | MIT | Runs OmniSharp, which doesn't carry its own runtime. Used only by OmniSharp, never put on PATH. Pinned, SHA-256 checked (and matches Microsoft's published SHA-512) |
 
 ## Downloaded only when the user asks (Settings -> This PC), into the folder they chose
 

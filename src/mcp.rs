@@ -38,7 +38,9 @@ pub fn presets() -> Value {
         "enabled": true,
         "read_only": ["list_toolsets", "describe_toolsets", "describe_tools"],
         "hint": "Unreal Engine editor tools. Find what you need with list_toolsets, then describe_toolsets for tool names and \
-describe_tools for a tool's arguments, then run it with call_tool (toolset_name, tool_name, arguments). Read each result: a \
+describe_tools for a tool's arguments, then run it with call_tool (toolset_name, tool_name, arguments). For Blueprints and \
+assets, start with the quick_tools.QuickTools toolset when it is listed: it takes plain names like BP_Player, and its \
+blueprint_overview and read_graph tools explain a Blueprint in readable text. Read each result: a \
 failed edit doesn't always raise an error. Changes in the editor can't always be undone, so ask your user to save first \
 before big changes.",
         "help": "In the editor: enable the ModelContextProtocol and AllToolsets plugins, then run ModelContextProtocol.StartServer in the console (or set bAutoStartServer=True)."

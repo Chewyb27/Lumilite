@@ -251,8 +251,15 @@ impl Manager {
                 }
             });
         }
+        let asked = std::time::Instant::now();
         let answer = rx.recv_timeout(ASK_TIMEOUT);
         self.pending.lock().unwrap().remove(&rid);
+        // time spent waiting on you isn't time the step took: the step's clock starts again from here
+        let waited = asked.elapsed().as_millis() as u64;
+        WAITED_MS.with(|w| w.set(w.get() + waited));
+        if let Some(t) = &turn {
+            t.emit(json!({"type": "approval_answered", "id": rid, "waited_ms": waited, "allowed": matches!(answer.as_deref(), Ok("once") | Ok("always"))}));
+        }
         match answer.as_deref() {
             Ok("always") if !dangerous => {
                 let st = settings::load();
@@ -435,4 +442,18 @@ mod tests {
         assert!(git_allowed("git branch new", "commit").is_err());
         assert!(git_allowed("git frobnicate", "branch").is_err());
     }
+}
+
+thread_local! {
+    static WAITED_MS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Milliseconds this thread has spent waiting for approvals since the last call (and starts counting again), so a
+/// step's measured time can leave out the time it sat waiting on you.
+pub fn take_waited_ms() -> u64 {
+    WAITED_MS.with(|w| w.replace(0))
+}
+
+pub fn peek_waited_ms() -> u64 {
+    WAITED_MS.with(|w| w.get())
 }

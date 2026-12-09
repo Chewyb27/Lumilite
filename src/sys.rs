@@ -64,16 +64,47 @@ pub fn run_capture(cmd: Command, timeout: Duration) -> std::io::Result<Output> {
 }
 
 /// run_capture that also ends the process (and everything it started) as soon as `cancel` is raised.
-pub fn run_capture_until(mut cmd: Command, timeout: Duration, cancel: &AtomicBool) -> std::io::Result<Output> {
+pub fn run_capture_until(cmd: Command, timeout: Duration, cancel: &AtomicBool) -> std::io::Result<Output> {
+    run_capture_live(cmd, timeout, cancel, None)
+}
+
+/// New output since the last look, as text: whole characters only (a character cut in two waits for its rest).
+fn take_new(buf: &Arc<Mutex<Vec<u8>>>, sent: &mut usize) -> String {
+    let b = buf.lock().unwrap();
+    let new = &b[*sent..];
+    let whole = match std::str::from_utf8(new) {
+        Ok(_) => new.len(),
+        Err(e) if e.error_len().is_none() => e.valid_up_to(), // cut short: the rest comes next time
+        Err(_) => new.len(),                                  // not UTF-8 at all: pass it on as it is
+    };
+    *sent += whole;
+    String::from_utf8_lossy(&new[..whole]).into_owned()
+}
+
+/// run_capture_until that also passes on the output as it comes (a few times a second), for watching it run.
+pub fn run_capture_live(mut cmd: Command, timeout: Duration, cancel: &AtomicBool, on_output: Option<&dyn Fn(&str)>) -> std::io::Result<Output> {
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn()?;
     let (b1, r1) = pipe_reader(child.stdout.take().unwrap());
     let (b2, r2) = pipe_reader(child.stderr.take().unwrap());
     let start = Instant::now();
     let (mut timed_out, mut cancelled) = (false, false);
+    let (mut sent1, mut sent2, mut told) = (0usize, 0usize, Instant::now());
+    let pass_on = |sent1: &mut usize, sent2: &mut usize| {
+        if let Some(f) = on_output {
+            let t = take_new(&b1, sent1) + &take_new(&b2, sent2);
+            if !t.is_empty() {
+                f(&t);
+            }
+        }
+    };
     let code = loop {
         if let Some(st) = child.try_wait()? {
             break st.code();
+        }
+        if on_output.is_some() && told.elapsed() >= Duration::from_millis(250) {
+            told = Instant::now();
+            pass_on(&mut sent1, &mut sent2);
         }
         if start.elapsed() > timeout {
             timed_out = true;
@@ -91,6 +122,7 @@ pub fn run_capture_until(mut cmd: Command, timeout: Duration, cancel: &AtomicBoo
     };
     let until = Instant::now() + PIPE_GRACE;
     let closed = [r1, r2].iter().all(|r| r.recv_timeout(until.saturating_duration_since(Instant::now())).is_ok());
+    pass_on(&mut sent1, &mut sent2);
     let text = |b: &Arc<Mutex<Vec<u8>>>| String::from_utf8_lossy(&b.lock().unwrap()).into_owned();
     Ok(Output { code, stdout: text(&b1), stderr: text(&b2), timed_out, left_running: !closed, cancelled })
 }

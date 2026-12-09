@@ -152,8 +152,13 @@ pub fn from_template(t: &str) -> Caps {
     if t.contains("reasoning_effort") {
         return Caps { levels: vec!["low", "medium", "high"], can_off: switch, wire: Wire::Template { effort: true }, known: true };
     }
-    if switch || t.contains("<think>") {
+    if switch {
         return Caps { levels: vec!["on"], can_off: true, wire: Wire::Template { effort: false }, known: true };
+    }
+    if t.contains("<think>") {
+        // it thinks, and its template has no way to say not to (Ollama's copy of Qwen3's, say): offering Off would
+        // change nothing, so there is nothing to choose
+        return Caps { levels: vec!["on"], can_off: false, wire: Wire::Template { effort: false }, known: true };
     }
     Caps { levels: vec![], can_off: true, wire: Wire::Template { effort: false }, known: true }
 }
@@ -332,6 +337,9 @@ mod tests {
         let oss = from_template("{%- if reasoning_effort is defined %}Reasoning: {{ reasoning_effort }}{%- else %}Reasoning: medium");
         assert_eq!((oss.levels, oss.can_off), (vec!["low", "medium", "high"], false));
         assert!(from_template("{{ messages }}").levels.is_empty());
+        // thinks, but nothing in the template switches it off: no choice to offer
+        assert_eq!(from_template("{%- if message.role == 'assistant' %}<think>
+{{ reasoning }}</think>").choices(), ["on"]);
     }
 
     #[test]

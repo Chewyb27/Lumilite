@@ -62,6 +62,12 @@ pub struct StreamOut {
     pub model: String,
     /// Generation speed the server measured itself, in tokens per second (llama.cpp sends it in its last chunk).
     pub tokens_per_s: Option<f64>,
+    /// Reading speed (prompt tokens a second) the server measured, when it says (llama.cpp's timings).
+    pub prompt_per_s: Option<f64>,
+    /// The request's real size in tokens (tool descriptions and all), and how many of them it had to read anew
+    /// (the rest it kept from before), when the server says: llama.cpp's timings, or usage.prompt_tokens.
+    pub prompt_total: Option<usize>,
+    pub prompt_new: Option<usize>,
 }
 
 /// One request in a race between the chosen model and its backups.
@@ -723,6 +729,18 @@ impl Parse {
         }
         if let Some(tps) = chunk["timings"]["predicted_per_second"].as_f64().filter(|v| v.is_finite() && *v > 0.0) {
             out.tokens_per_s = Some(tps);
+        }
+        if let Some(n) = chunk["timings"]["prompt_n"].as_u64() {
+            let cached = chunk["timings"]["cache_n"].as_u64().unwrap_or(0);
+            out.prompt_new = Some(n as usize);
+            out.prompt_total = Some((n + cached) as usize);
+        } else if let Some(t) = chunk["usage"]["prompt_tokens"].as_u64() {
+            out.prompt_total = Some(t as usize);
+        }
+        // only a read of some size says much about the rate (a few cached-around tokens read "instantly")
+        if let Some(pps) = chunk["timings"]["prompt_per_second"].as_f64().filter(|v| v.is_finite() && *v > 0.0)
+            && chunk["timings"]["prompt_n"].as_f64().unwrap_or(0.0) >= 256.0 {
+            out.prompt_per_s = Some(pps);
         }
         if carries_output(chunk) {
             let d = &chunk["choices"][0]["delta"];

@@ -739,6 +739,19 @@ fn file_text(ws: &str, rel: &str) -> Option<String> {
     String::from_utf8(data).ok()
 }
 
+/// A tool's start event, with what is known in advance about how long it will take (estimate.rs): for a command,
+/// the time it is told to wait and what it runs, so its past runs are the ones compared.
+fn with_expect(mut ev: Value, name: &str, args: Option<&Value>) -> Value {
+    if name == "run_command"
+        && let Some(cmd) = args.and_then(|a| a["command"].as_str()) {
+        let timeout = args.and_then(|a| a["timeout"].as_u64()).unwrap_or(120).clamp(5, 600);
+        let background = args.is_some_and(|a| a["background"] == true);
+        ev["expect"] = json!({"floor_ms": crate::estimate::command_floor_ms(cmd, timeout, background),
+                              "key": crate::estimate::command_key(cmd), "timeout_ms": timeout * 1000, "background": background});
+    }
+    ev
+}
+
 /// Follows a write_file / edit_file call while its arguments stream in, for the code panel.
 #[derive(Default)]
 struct LiveCode {
@@ -746,6 +759,9 @@ struct LiveCode {
     opened: bool,
     last: Option<Instant>,
     sent_len: usize,
+    /// About how many characters of arguments the call will run to: the old file for a rewrite, the replaced text
+    /// for an edit (plus the JSON around it).
+    expect_chars: Option<usize>,
 }
 
 impl LiveCode {
@@ -758,7 +774,17 @@ impl LiveCode {
             self.path = path.clone();
             self.opened = true;
             self.sent_len = 0;
-            emit(json!({"type": "code", "phase": "open", "tool": tool, "path": path, "content": file_text(ws, &path)}));
+            let before = file_text(ws, &path);
+            if tool == "write_file" {
+                // JSON escapes add about a tenth (quotes and newlines escaped)
+                self.expect_chars = before.as_ref().map(|t| t.len() * 11 / 10 + path.len() + 40);
+            }
+            emit(json!({"type": "code", "phase": "open", "tool": tool, "path": path, "content": before}));
+        }
+        if tool == "edit_file" && self.expect_chars.is_none()
+            && let Some((old, true)) = partial_json_str(args, "old_text") {
+            // the new text is usually about as long as the old: what has been written plus that much again
+            self.expect_chars = Some(args.len() + old.len() * 11 / 10 + 20);
         }
         // a few updates a second is enough to watch it being typed
         if self.last.is_some_and(|t| t.elapsed().as_millis() < 120) || args.len() < self.sent_len + 8 {
@@ -868,10 +894,23 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
         if trim_context(&mut messages, budget) {
             sys_log(&format!("agent: cut older tool results down (context over {budget} tokens)"));
         }
-        emit(json!({"type": "phase", "phase": "reading", "why": if after_nudge { "continue" } else if round == 0 { "message" } else { "result" },
-                    "model": client.model, "context_tokens": approx_tokens(&messages)}));
+        // what it hasn't read yet, at the speed it reads at: how long before the first word (estimate.rs)
+        let context_tokens = approx_tokens(&messages) as usize;
+        let unread = crate::estimate::new_tokens(&client.model, context_tokens);
+        let mut reading = json!({"type": "phase", "phase": "reading", "why": if after_nudge { "continue" } else if round == 0 { "message" } else { "result" },
+                                 "model": client.model, "context_tokens": context_tokens, "new_tokens": unread});
+        if let Some(ms) = crate::estimate::reading_ms(&client.model, unread) {
+            reading["expect_ms"] = json!(ms);
+        }
+        emit(reading);
+        let asked = Instant::now();
+        let first_token: std::cell::Cell<Option<u64>> = std::cell::Cell::new(None);
         let mut speed = Speed::new(crate::local_models::is_local(&client.kind));
-        let mut on = |d: Delta| match d {
+        let mut on = |d: Delta| {
+            if first_token.get().is_none() && !matches!(d, Delta::Switched(..)) {
+                first_token.set(Some(asked.elapsed().as_millis() as u64));
+            }
+            match d {
             Delta::Output(chars) => {
                 if let Some(tps) = speed.add(chars) {
                     emit(json!({"type": "rate", "tps": (tps * 10.0).round() / 10.0}));
@@ -925,14 +964,20 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
                 emit(json!({"type": "phase", "phase": "writing", "tool": name}));
             }
             Delta::ToolArgs(name, args) => {
-                let n = args.len();
-                if n >= last_args_note + 400 {
-                    last_args_note = n;
-                    emit(json!({"type": "phase", "phase": "writing", "chars": n}));
-                }
                 live.feed(name, args, &ws_now, emit);
+                let n = args.len();
+                if n >= last_args_note + 200 {
+                    last_args_note = n;
+                    // how much there is to write, when it can be told: the file being rewritten, or the text an
+                    // edit replaces (the bubble turns it into time left at the speed it is writing)
+                    let mut w = json!({"type": "phase", "phase": "writing", "chars": n});
+                    if let Some(e) = live.expect_chars {
+                        w["expect_chars"] = json!(e);
+                    }
+                    emit(w);
+                }
             }
-        };
+        }};
         let tool_list = Some(&schemas[..]);
         let out = if !seers.is_empty() {
             // The first call of an image turn: try each model that may be able to see it. Whichever answers carries
@@ -968,6 +1013,12 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
                 Err(e) => return Err(e.message),
             }
         };
+        crate::estimate::learn_reading(&client.model, crate::estimate::Read {
+            // the answer is part of the next request: count it in, so only what comes after it is new then (as
+            // approx_tokens counts it: the text, not the tool calls' arguments)
+            approx_now: context_tokens + out.content.len() / 4,
+            guessed_new: unread, real_total: out.prompt_total, real_new: out.prompt_new,
+            server_tps: out.prompt_per_s, first_token_ms: first_token.get() });
         // this answer's speed: the server's own measurement when it gives one (llama.cpp), else what was counted
         if let Some(tps) = out.tokens_per_s.or_else(|| speed.average()) {
             last_tps = Some((tps * 10.0).round() / 10.0);
@@ -1041,7 +1092,7 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
             for c in &out.tool_calls {
                 let args: Option<Value> = serde_json::from_str::<Value>(if c.arguments.trim().is_empty() { "{}" } else { &c.arguments }).ok().filter(Value::is_object);
                 let summary = args.as_ref().map(|a| tools::summary(&c.name, a, &ctx)).unwrap_or_else(|| c.name.clone());
-                emit(json!({"type": "tool", "phase": "start", "id": c.id, "name": c.name, "summary": summary}));
+                emit(with_expect(json!({"type": "tool", "phase": "start", "id": c.id, "name": c.name, "summary": summary}), &c.name, args.as_ref()));
             }
             let handles: Vec<_> = out
                 .tool_calls
@@ -1077,6 +1128,7 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
         for c in &out.tool_calls {
             let args: Option<Value> = serde_json::from_str::<Value>(if c.arguments.trim().is_empty() { "{}" } else { &c.arguments }).ok().filter(Value::is_object);
             let t0 = Instant::now();
+            crate::approvals::take_waited_ms();
             let mut summary = c.name.clone();
             let (ok, mut result) = if let Some(r) = pre.remove(&c.id) {
                 r // already ran in parallel
@@ -1094,7 +1146,7 @@ Write big files in parts: write_file the first part, then add the rest with edit
                     Some(a) => {
                         summary = tools::summary(&c.name, a, &ctx);
                         if !all_read_only || out.tool_calls.len() == 1 {
-                            emit(json!({"type": "tool", "phase": "start", "id": c.id, "name": c.name, "summary": summary}));
+                            emit(with_expect(json!({"type": "tool", "phase": "start", "id": c.id, "name": c.name, "summary": summary}), &c.name, Some(a)));
                         }
                         // the code panel shows the whole proposed change (also while it waits for your approval)
                         LiveCode::default().feed(&c.name, &c.arguments, &ctx.workspace, emit);
@@ -1104,7 +1156,7 @@ Write big files in parts: write_file the first part, then add the rest with edit
                         }
                         events::emit("tool", json!({"phase": "start", "name": c.name}));
                         let r = tools::call(&c.name, a, &mut ctx);
-                        events::emit("tool", json!({"phase": "end", "name": c.name, "ok": r.0, "ms": t0.elapsed().as_millis() as u64}));
+                        events::emit("tool", json!({"phase": "end", "name": c.name, "ok": r.0, "ms": (t0.elapsed().as_millis() as u64).saturating_sub(crate::approvals::peek_waited_ms())}));
                         r
                     }
                 }
@@ -1133,7 +1185,9 @@ Write big files in parts: write_file the first part, then add the rest with edit
             }
             let new: Vec<Value> = std::mem::take(&mut ctx.images);
             let mut end = json!({"type": "tool", "phase": "end", "id": c.id, "name": c.name, "ok": ok,
-                                 "output": result.chars().take(4000).collect::<String>(), "ms": t0.elapsed().as_millis() as u64});
+                                 "output": result.chars().take(4000).collect::<String>(),
+                                 // the time it took, not the time it waited for your approval
+                                 "ms": (t0.elapsed().as_millis() as u64).saturating_sub(crate::approvals::take_waited_ms())});
             if let Some(last) = new.last() {
                 end["image"] = last["id"].clone();
             }

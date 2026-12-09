@@ -48,6 +48,37 @@ export function progressView(elapsedMs, expectedMs) {
   return { fraction: CAP, over: true, text: `${el} · longer than usual (usually ${fmtDuration(expectedMs)})` };
 }
 
+// ---------------------------------------------------------------- estimates from what the step is
+
+/**
+ * A command's expected time (agent.rs with_expect): the time it is told to wait is a floor; past runs of the same
+ * command ("cargo test") beat past runs of any command; a background start is quick whatever it starts.
+ * expect = {floor_ms, key, timeout_ms, background}; samples(key) gives past durations for an estimate key.
+ */
+export function commandExpectMs(expect, samples) {
+  const own = estimateMs(samples(`tool:run_command:${expect.key}`));
+  const any = estimateMs(samples("tool:run_command"));
+  const floor = expect.floor_ms || 0;
+  let ms = own != null ? Math.max(own, floor) : floor > 0 ? floor + Math.min(any ?? 800, 3000) : any;
+  if (ms != null && expect.timeout_ms) ms = Math.min(ms, expect.timeout_ms);
+  return expect.background ? Math.min(ms ?? 2000, 3000) : ms;
+}
+
+/**
+ * Time a tool call still needs to be written, from how much there is to write and how fast it is coming.
+ * The rate is what this call has written so far once there is enough of it, else the model's tokens a second
+ * (about 3.5 characters a token). Returns the expected total (elapsed included), or null when it can't be told.
+ */
+export function writingExpectMs({ chars, expectChars, elapsedMs, tps }) {
+  if (!expectChars || !(chars >= 0)) return null;
+  const measured = elapsedMs > 1500 && chars > 300 ? chars / (elapsedMs / 1000) : null;
+  const rate = measured || (tps > 0 ? tps * 3.5 : null);
+  if (!rate) return null;
+  // already past what was expected: it's nearly done, or it was bigger than thought (a tenth more to go)
+  const left = expectChars > chars ? expectChars - chars : chars * 0.1;
+  return elapsedMs + (left / rate) * 1000;
+}
+
 // ---------------------------------------------------------------- duration history (kept by the app, per PC)
 
 let store = {};
@@ -72,13 +103,13 @@ function el(tag, cls, text) {
 
 /**
  * Start a bubble in `container`. Returns a handle:
- *   update({label, detail, icon})            change what it says
+ *   update({label, detail, icon, expectedMs})  change what it says, or the estimate (0: no estimate)
  *   finish({result, ok = true, label, durationMs, output})   remove the bar, keep the label, result and time taken;
  *                                            `output` (long text) goes in a fold-out under the result
  * opts: {label, detail, icon, estimateKey, expectedMs, startedAt, className}
  */
 export function startTask(container, opts = {}) {
-  const startedAt = opts.startedAt || Date.now();
+  let startedAt = opts.startedAt || Date.now();
   const expected = opts.expectedMs || estimateMs(samplesFor(opts.estimateKey));
   const root = el("div", `tb-task running ${opts.className || ""}`.trim());
   root.dataset.start = String(startedAt);
@@ -104,8 +135,21 @@ export function startTask(container, opts = {}) {
     el: root,
     get done() { return done; },
     get label() { return label.textContent; },
+    get elapsedMs() { return Date.now() - startedAt; },
+    /** Start the clock again (the step sat waiting for an answer, which isn't time it took). */
+    restart() {
+      if (done) return;
+      startedAt = Date.now();
+      root.dataset.start = String(startedAt);
+      tickOne(root);
+    },
     update(u = {}) {
       if (done) return;
+      if (u.expectedMs !== undefined) {
+        // a better estimate came in (it's writing faster than thought, the command is known to wait)
+        if (u.expectedMs) { root.dataset.expected = String(Math.round(u.expectedMs)); bar.classList.remove("tb-indeterminate"); }
+        else { delete root.dataset.expected; bar.classList.add("tb-indeterminate"); }
+      }
       if (u.label != null) { label.textContent = u.label; bar.setAttribute("aria-label", u.label); }
       if (u.detail != null) { detail.textContent = u.detail; detail.hidden = !u.detail; }
       if (u.icon != null) icon.textContent = u.icon;

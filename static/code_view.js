@@ -7,8 +7,14 @@
 // events: {phase: "open", path, content}   the file as it was, before the change starts streaming
 //         {phase: "live", path, tool, content | old_text, new_text}   what the model has written so far
 //         {phase: "done" | "read", path, content, start_line}         the file now (after the change, or as read)
+//
+// Around the editor, what the turn is doing and has done (app.js turnTasks feeds these):
+//   - a strip at the top with the step running now, its bar and time left (the same bubble as in the chat);
+//   - "This turn": every file changed (+/- lines, click to open), command run (result, time, output) and other step;
+//   - "Output": what the running command prints, as it prints it (tools.rs streams it: "cmd_output" events).
 
 import { esc, get, post, toast } from "./api.js";
+import { startTask, fmtDuration } from "./task_bubbles.js";
 import * as CM from "/vendor/codemirror/codemirror.js";
 
 const MAX_TABS = 12;
@@ -189,7 +195,18 @@ export function createCodeView(el, { onActivity } = {}) {
           <button class="cv-btn cv-save" title="Save (Ctrl+S)" hidden>Save</button>
         </span></div>
     <div class="cv-quick" hidden><input class="cv-quick-in" placeholder="Type part of a file name…" spellcheck="false"><ul class="cv-quick-list"></ul></div>
-    <div class="cv-body"><div class="cv-empty">${esc(EMPTY)}</div><div class="cv-cm" hidden></div></div>`;
+    <div class="cv-body"><div class="cv-empty">${esc(EMPTY)}</div><div class="cv-cm" hidden></div></div>
+    <div class="cv-dock" hidden>
+      <div class="cv-dock-tabs" role="tablist">
+        <button type="button" class="cv-dock-tab on" data-pane="turn" role="tab">This turn <span class="cv-count"></span></button>
+        <button type="button" class="cv-dock-tab" data-pane="out" role="tab">Output <span class="cv-out-state"></span></button>
+        <span class="spacer"></span>
+        <button type="button" class="cv-btn cv-dock-fold" title="Fold this panel away">▾</button>
+      </div>
+      <ol class="cv-turn" data-pane="turn"></ol>
+      <pre class="cv-out" data-pane="out" hidden></pre>
+    </div>`;
+  el.insertAdjacentHTML("afterbegin", '<div class="cv-activity" hidden></div>');
   const $ = (s) => el.querySelector(s);
   const tabsEl = $(".cv-tabs"), pathEl = $(".cv-path"), stateEl = $(".cv-state"), lspEl = $(".cv-lsp"), emptyEl = $(".cv-empty"), host = $(".cv-cm");
   const btn = { open: $(".cv-open"), restore: $(".cv-restore"), undo: $(".cv-undo"), redo: $(".cv-redo"), revert: $(".cv-revert"), save: $(".cv-save") };
@@ -198,6 +215,57 @@ export function createCodeView(el, { onActivity } = {}) {
   const lang = new CM.Compartment(), ro = new CM.Compartment();
 
   const view = new CM.EditorView({ parent: host });
+
+  // ---------------------------------------------------------------- the turn: running step, what's done, output
+  const strip = $(".cv-activity"), dock = $(".cv-dock"), turnEl = $(".cv-turn"), outEl = $(".cv-out");
+  const countEl = $(".cv-count"), outState = $(".cv-out-state");
+  let pane = "turn", folded = false, running = null, outLen = 0, streamed = false, follow = true;
+  const OUT_MAX = 400_000;   // characters kept in the output pane
+  function setPane(p) {
+    pane = p;
+    el.querySelectorAll(".cv-dock-tab").forEach((b) => b.classList.toggle("on", b.dataset.pane === p));
+    turnEl.hidden = p !== "turn" || folded;
+    outEl.hidden = p !== "out" || folded;
+  }
+  el.querySelectorAll(".cv-dock-tab").forEach((b) => b.addEventListener("click", () => { folded = false; setPane(b.dataset.pane); fold(); }));
+  function fold() {
+    dock.classList.toggle("folded", folded);
+    $(".cv-dock-fold").textContent = folded ? "▴" : "▾";
+    setPane(pane);
+  }
+  $(".cv-dock-fold").addEventListener("click", () => { folded = !folded; fold(); });
+  outEl.addEventListener("scroll", () => { follow = outEl.scrollHeight - outEl.scrollTop - outEl.clientHeight < 40; });
+  function showDock() { dock.hidden = false; }
+  function counted() { const n = turnEl.children.length; countEl.textContent = n ? `(${n})` : ""; }
+  // one row of "This turn"; a file changed twice keeps one row with its lines added up
+  function row({ key, icon, text, sub, ok = true, onClick, detailText }) {
+    let li = key ? turnEl.querySelector(`li[data-key="${CSS.escape(key)}"]`) : null;
+    if (!li) {
+      li = document.createElement("li");
+      if (key) li.dataset.key = key;
+      turnEl.appendChild(li);
+    }
+    li.className = ok ? "" : "failed";
+    li.innerHTML = `<span class="cv-ti">${icon}</span><span class="cv-tt">${esc(text)}</span><span class="cv-ts">${esc(sub || "")}</span>`;
+    if (onClick) { li.classList.add("click"); li.onclick = onClick; li.title = "Open it"; }
+    if (detailText) {
+      const d = document.createElement("details");
+      d.innerHTML = "<summary>Output</summary><pre></pre>";
+      d.querySelector("pre").textContent = detailText;
+      li.appendChild(d);
+    }
+    counted();
+    showDock();
+    turnEl.scrollTop = turnEl.scrollHeight;
+    return li;
+  }
+  const changes = new Map();   // path -> {plus, minus}
+  function fileChanged(path, plus, minus, isNew) {
+    const c = changes.get(path) || { plus: 0, minus: 0, isNew };
+    c.plus += plus; c.minus += minus;
+    changes.set(path, c);
+    row({ key: `file:${path}`, icon: c.isNew ? "🆕" : "✏️", text: path, sub: `+${c.plus} −${c.minus}`, onClick: () => open(path) });
+  }
 
   function newState(f, text) {
     return CM.EditorState.create({
@@ -634,7 +702,9 @@ export function createCodeView(el, { onActivity } = {}) {
         if (ev.phase === "done") {
           const before = f.base;
           if (evText != null) setText(f, evText);
-          mark(f, changedRange(before, textOf(f)));
+          const r = changedRange(before, textOf(f));
+          mark(f, r);
+          fileChanged(f.path, Math.max(0, r.to - r.from), r.removed.length, !before);
           f.base = textOf(f);
           f.label = "changed just now";
         } else if (!dirty(f) || !existed) {
@@ -653,6 +723,64 @@ export function createCodeView(el, { onActivity } = {}) {
         return;
       }
       show(ev.path, ev.phase === "done" ? markLine(f) : ev.phase === "read" ? Math.max(0, (ev.start_line || 1) - 1) : null);
+    },
+    // the step running now, at the top (a twin of the chat's bubble: update and finish go to both)
+    activity(opts) {
+      strip.replaceChildren();
+      strip.hidden = false;
+      const t = startTask(strip, opts);
+      running = t;
+      return {
+        update: (u) => t.update(u),
+        restart: () => t.restart(),
+        finish: (f) => {
+          t.finish(f);
+          // it stays a moment so a quick step is seen, then makes way (unless the next has already replaced it)
+          setTimeout(() => { if (running === t) { strip.replaceChildren(); strip.hidden = true; running = null; } }, 1500);
+        },
+      };
+    },
+    // a new turn: a fresh list (a replayed turn rebuilds its own)
+    turnStart() {
+      turnEl.replaceChildren();
+      changes.clear();
+      counted();
+      strip.replaceChildren();
+      strip.hidden = true;
+    },
+    commandStart(label) {
+      outEl.textContent = `> ${label}\n`;
+      outLen = outEl.textContent.length;
+      streamed = false;
+      follow = true;
+      outState.textContent = "· running";
+      outState.className = "cv-out-state running";
+      showDock();
+      if (!folded) setPane("out");
+    },
+    commandOutput(text, cut) {
+      if (outLen > OUT_MAX) return;
+      const add = String(text).replace(/\r\n/g, "\n") + (cut ? "\n… (the rest comes with the result)\n" : "");
+      outEl.append(document.createTextNode(add));
+      outLen += add.length;
+      streamed = true;
+      if (follow) outEl.scrollTop = outEl.scrollHeight;
+    },
+    commandEnd({ ok, ms, result, output }) {
+      outState.textContent = ok ? `· finished${ms != null ? ` in ${fmtDuration(ms)}` : ""}` : "· failed";
+      outState.className = `cv-out-state ${ok ? "ok" : "bad"}`;
+      // nothing streamed (a quick command, or an older server): the result is the output
+      if (!streamed && output) outEl.append(document.createTextNode(String(output)));
+      const label = outEl.firstChild?.textContent?.replace(/^> /, "").trim() || "command";
+      row({ icon: ok ? "▶" : "✗", text: label.slice(0, 140), sub: `${result || ""}${ms != null ? ` · ${fmtDuration(ms)}` : ""}`, ok,
+        detailText: output ? String(output) : "" });
+      setTimeout(() => { if (!folded && outState.classList.contains(ok ? "ok" : "bad")) setPane("turn"); }, 2500);
+    },
+    // any other finished step (reads, searches, git ...); file changes come from the "done" code events
+    logTool({ name, label, ok, ms, result }) {
+      if (["write_file", "edit_file"].includes(name) && ok) return;
+      row({ icon: ok ? "·" : "✗", text: [label.label, label.detail].filter(Boolean).join(": ").slice(0, 140),
+        sub: `${ok ? "" : result || "failed"}${ms != null ? `${ok ? "" : " · "}${fmtDuration(ms)}` : ""}`, ok });
     },
     clear() {
       files.clear();

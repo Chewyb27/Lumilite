@@ -481,6 +481,8 @@ fn run_tool(name: &str, a: &Value, ctx: &mut Ctx) -> Result<String, Fail> {
             Ok(format!("Deleted {rel}."))
         }
         "run_command" => {
+            /// Output passed on live per command; the rest is in the result when it ends.
+            const LIVE_OUTPUT_MAX: usize = 200_000;
             let command = need_str(a, "command")?;
             let timeout = a_int(a, "timeout").unwrap_or(120).clamp(5, 600) as u64;
             let mut c = if cfg!(windows) {
@@ -500,7 +502,18 @@ fn run_tool(name: &str, a: &Value, ctx: &mut Ctx) -> Result<String, Fail> {
             }
             // Stop ends the command at once (it used to run on, unseen, until it finished or timed out)
             let o = match crate::turns::current() {
-                Some(t) => sys::run_capture_until(c, Duration::from_secs(timeout), &t.cancel)?,
+                // the output as it comes, for the Code tab and the chat (capped: a chatty build can print megabytes)
+                Some(t) => {
+                    let shown = std::sync::atomic::AtomicUsize::new(0);
+                    let tell = |text: &str| {
+                        let before = shown.fetch_add(text.len(), std::sync::atomic::Ordering::Relaxed);
+                        if before < LIVE_OUTPUT_MAX {
+                            let text: String = text.chars().take(LIVE_OUTPUT_MAX - before).collect();
+                            t.emit(json!({"type": "cmd_output", "text": text, "cut": before + text.len() >= LIVE_OUTPUT_MAX}));
+                        }
+                    };
+                    sys::run_capture_live(c, Duration::from_secs(timeout), &t.cancel, Some(&tell))?
+                }
                 None => sys::run_capture(c, Duration::from_secs(timeout))?,
             };
             if o.cancelled {

@@ -14,7 +14,7 @@ import * as palettes from "./palettes.js";
 import { openSetup } from "./setup.js";
 import { openSettings } from "./settings.js";
 import { createAttachments, renderAttachments } from "./attachments.js";
-import { startTask, loadDurations, toolLabel, resultLine, fmtDuration } from "./task_bubbles.js";
+import { startTask, loadDurations, toolLabel, resultLine, fmtDuration, commandExpectMs, writingExpectMs, samplesFor, recordDuration, estimateMs } from "./task_bubbles.js";
 import { initSessions, refreshSessions } from "./sessions.js";
 import { createContextMeter } from "./context_meter.js";
 
@@ -510,13 +510,40 @@ function addMsg(role, text, thought, files, at) {
 function turnTasks() {
   let model = app.state?.settings?.provider?.model || "the model";
   const short = () => String(model).split("/").pop();
-  let reading = null, thinking = null, writing = null, compact = null, lastTool = "";
+  let reading = null, thinking = null, writing = null, compact = null, lastTool = "", tps = 0;
+  let wrote = { tool: "", chars: 0, expect: 0 };   // the tool call being written: for its estimate
   const tools = new Map();
   const nearBottom = () => log.scrollHeight - log.scrollTop - log.clientHeight < 120;
-  const start = (opts) => { const stick = nearBottom(); const t = startTask(log, opts); if (stick) scrollDown(); return t; };
+  // each step shows in the chat, and the running one also at the top of the Code tab (code_view.js activity)
+  const start = (opts) => {
+    const stick = nearBottom();
+    const t = startTask(log, opts);
+    if (stick) scrollDown();
+    const m = app.code?.activity({ ...opts, estimateKey: null, startedAt: Date.now(), expectedMs: t.el.dataset.expected ? Number(t.el.dataset.expected) : opts.expectedMs });
+    if (!m) return t;
+    return {
+      el: t.el, get done() { return t.done; }, get label() { return t.label; }, get elapsedMs() { return t.elapsedMs; },
+      update(u) { t.update(u); m.update(u); },
+      restart() { t.restart(); m.restart(); },
+      finish(f) { t.finish(f); m.finish(f); },
+    };
+  };
   const endReading = () => { if (reading && !reading.done) reading.finish({ label: reading.label.replace(" is reading", " read") }); reading = null; };
   const endThinking = () => { if (thinking && !thinking.done) thinking.finish({ label: "Thought it over" }); thinking = null; };
-  const endWriting = () => { if (writing && !writing.done) writing.finish({}); writing = null; };
+  const endWriting = () => {
+    if (writing && !writing.done) {
+      writing.finish({});
+      // how big calls of this tool turn out: the estimate for the next one that can't be told from a file
+      if (wrote.chars > 200) recordDuration(`chars:${wrote.tool}`, wrote.chars);
+    }
+    writing = null;
+  };
+  const writingEstimate = () => {
+    if (!writing) return;
+    const expectChars = wrote.expect || estimateMs(samplesFor(`chars:${wrote.tool}`));
+    const ms = writingExpectMs({ chars: wrote.chars, expectChars, elapsedMs: writing.elapsedMs, tps });
+    if (ms) writing.update({ expectedMs: ms });
+  };
   const tokens = (n) => `${n >= 1000 ? `${(n / 1000).toFixed(1)}k` : n} tokens of context`;
   return {
     phase(ev) {
@@ -528,10 +555,14 @@ function turnTasks() {
           return;
         }
         if (reading && !reading.done) return;
+        // the server says how much is new and how fast this model reads (estimate.rs); else this PC's history
         reading = start({ icon: "📖", className: "tb-compact", estimateKey: `first:${short()}:${ev.why === "message" ? "message" : "result"}`,
+          expectedMs: ev.expect_ms || undefined,
           label: ev.why === "result" ? `${aiName()} is reading the ${lastTool || "tool"} result`
             : ev.why === "continue" ? `${aiName()} is carrying on` : `${aiName()} is reading your message`,
-          detail: [short(), ev.context_tokens ? tokens(ev.context_tokens) : ""].filter(Boolean).join(" · ") });
+          detail: [short(), ev.context_tokens ? tokens(ev.context_tokens) : "",
+            ev.new_tokens && ev.context_tokens && ev.new_tokens < ev.context_tokens ? `${ev.new_tokens >= 1000 ? `${(ev.new_tokens / 1000).toFixed(1)}k` : ev.new_tokens} new` : ""]
+            .filter(Boolean).join(" · ") });
       } else if (ev.phase === "thinking") {
         endReading();
         if (!thinking) thinking = start({ icon: "💭", className: "tb-compact", label: "Forming a thought", estimateKey: `think:${short()}` });
@@ -539,10 +570,18 @@ function turnTasks() {
         endReading(); endThinking();
       } else if (ev.phase === "writing") {
         endReading(); endThinking();
-        if (ev.chars && writing) { writing.update({ detail: `${ev.chars.toLocaleString()} characters so far` }); return; }
+        if (ev.chars && writing) {
+          wrote.chars = ev.chars;
+          if (ev.expect_chars) wrote.expect = ev.expect_chars;
+          const of = wrote.expect ? ` of about ${wrote.expect.toLocaleString()}` : "";
+          writing.update({ detail: `${ev.chars.toLocaleString()}${of} characters so far${tps ? ` · ${Math.round(tps)} tok/s` : ""}` });
+          writingEstimate();
+          return;
+        }
         if (!writing && ev.tool !== undefined) {
           const name = String(ev.tool || "tool");
           const code = /write_file|edit_file|run_command|patch|execute_code|terminal/.test(name);
+          wrote = { tool: name, chars: 0, expect: 0 };
           writing = start({ icon: "✍️", className: "tb-compact", label: `Writing the ${name.replace(/_/g, " ")} call${code ? " (code)" : ""}`, estimateKey: `gen:${name}` });
         }
       } else if (ev.phase === "compacting") {
@@ -553,19 +592,48 @@ function turnTasks() {
     toolStart(ev) {
       endReading(); endThinking(); endWriting();
       const { label, detail } = toolLabel(ev.name, ev.summary);
-      const t = start({ icon: ev.name === "look" ? "👁️" : "🔧", label, detail, estimateKey: `tool:${ev.name}` });
+      // a command: its own past runs, and the time it is told to wait (agent.rs with_expect)
+      const cmd = ev.name === "run_command" && ev.expect;
+      const t = start({ icon: ev.name === "look" ? "👁️" : "🔧", label, detail,
+        estimateKey: cmd ? `tool:run_command:${ev.expect.key}` : `tool:${ev.name}`,
+        expectedMs: cmd ? commandExpectMs(ev.expect, samplesFor) || undefined : undefined });
+      if (cmd) { t.cmd = true; app.code?.commandStart(String(ev.summary || "").replace(/^run(?: in background)?:\s*/, "") || ev.expect.key); }
       tools.set(ev.id || ev.name, t);
       return t;
     },
+    rate(v) { if (v > 0) { tps = v; writingEstimate(); } },
+    // a running command's output so far: its last line in the chat, all of it in the Code tab
+    output(ev) {
+      app.code?.commandOutput(ev.text, ev.cut);
+      const t = [...tools.values()].reverse().find((x) => !x.done && x.cmd);
+      const last = String(ev.text).split(/\r?\n/).map((l) => l.trim()).filter(Boolean).pop();
+      if (t && last) t.update({ detail: `… ${last.slice(0, 160)}` });
+    },
+    // waiting on you: no estimate meanwhile (the wait isn't the step's), and its clock starts over once answered
     waiting(ev) {
       const t = [...tools.values()].reverse().find((x) => !x.done);
-      if (t) t.update({ icon: "✋", detail: `${t.el.querySelector(".tb-detail").textContent || ev.summary} · waiting for your answer` });
+      if (!t || t.asking) return;
+      const detail = t.el.querySelector(".tb-detail").textContent || ev.summary;
+      t.asking = { id: ev.id, detail, expected: Number(t.el.dataset.expected) || 0, icon: t.el.querySelector(".tb-icon")?.textContent };
+      t.update({ icon: "✋", detail: `${detail} · waiting for your answer`, expectedMs: 0 });
+    },
+    answered(ev) {
+      const t = [...tools.values()].find((x) => !x.done && x.asking && (!ev.id || x.asking.id === ev.id));
+      if (!t) return;
+      const a = t.asking;
+      t.asking = null;
+      if (ev.allowed === false) return;               // denied: it ends at once
+      t.restart();
+      t.update({ icon: a.icon || "⚙️", detail: a.detail, expectedMs: a.expected });
     },
     toolEnd(ev) {
       const key = tools.has(ev.id) ? ev.id : ev.name;
       const t = tools.get(key) || this.toolStart(ev);
       const res = resultLine(ev.output, ev.ok);
       t.finish({ result: res.text, ok: res.ok && ev.ok !== false, durationMs: ev.ms, output: ev.output });
+      // the Code tab's list of what this turn has done
+      if (ev.name === "run_command") app.code?.commandEnd({ ok: res.ok && ev.ok !== false, ms: ev.ms, result: res.text, output: ev.output });
+      else app.code?.logTool({ name: ev.name, label: toolLabel(ev.name, ev.summary), ok: res.ok && ev.ok !== false, ms: ev.ms, result: res.text });
       tools.delete(key);
       tools.delete(ev.id || ev.name);
       lastTool = String(ev.name || "tool").replace(/_/g, " ");
@@ -741,6 +809,7 @@ async function followTurn(open, { text = "", files = [], replay = false, pending
   setAgentState("thinking");
   let bubble = null, said = "", failed = false, raf = 0, live = !replay;
   const tasks = turnTasks();
+  app.code?.turnStart(replay);
   const thinking = thinkingStream();
   let voice = live && $(".speak").checked ? speechFeeder() : null;
   const drawReply = () => { raf = 0; if (bubble) { const stick = nearBottom(); bubble.innerHTML = md(said); if (stick) scrollDown(); } };
@@ -757,6 +826,10 @@ async function followTurn(open, { text = "", files = [], replay = false, pending
           break;
         case "rate":
           ctxMeter.speed(ev.tps, ev.final, ev.exact);
+          tasks.rate(ev.tps);
+          break;
+        case "cmd_output":
+          tasks.output(ev);
           break;
         case "phase":
           tasks.phase(ev);
@@ -819,6 +892,9 @@ async function followTurn(open, { text = "", files = [], replay = false, pending
           addApproval(ev);
           setAgentState("waiting");
           room.react("notice");
+          break;
+        case "approval_answered":
+          tasks.answered(ev);
           break;
         case "approval_info":
           showApprovalInfo(ev);

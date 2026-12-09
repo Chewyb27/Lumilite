@@ -437,9 +437,11 @@ const CSS = `
 .lumi-brain:not(.full) .lb-state { display: none; }
 .lb-state .lb-doing { font-size: 13px; letter-spacing: .02em; color: #e8f4ff; text-shadow: 0 0 10px rgba(110,200,255,.55); }
 .lb-state .lb-doing i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 7px; vertical-align: 1px;
-  background: var(--c, #6ec8ff); box-shadow: 0 0 8px var(--c, #6ec8ff); animation: lb-beat 1.6s ease-in-out infinite; }
+  background: var(--c, #6ec8ff); box-shadow: 0 0 8px var(--c, #6ec8ff); animation: lb-beat 1.6s steps(19) infinite; }
 .lb-state .lb-room { font-size: 9px; color: #9fb2c8; }
 .lb-state .lb-detail { font-size: 8.4px; color: #7f91a8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Lumilite: stepped, about 12 changes a second. Smooth, it ran at the display's rate (144 Hz here) and each step of it
+   redrew the window: most of what the map cost the GPU */
 @keyframes lb-beat { 50% { opacity: .45; } }
 /* narrow (a split screen, a phone): no legend; the state goes top left so it doesn't sit on the feed */
 .lumi-brain.full { container-type: size; }

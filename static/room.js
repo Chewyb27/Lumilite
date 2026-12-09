@@ -30,7 +30,7 @@ const VIS_MAX_AMPLITUDE = 0.9;
 
 export function createRoom(canvas, { colors, getAnalyser }) {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: "low-power" });
-  const opts = { orbit: true, autoReturn: true, fpsIdle: 30, pixelRatio: 1.5 };
+  const opts = { orbit: true, autoReturn: true, fpsIdle: 30, fpsActive: 60, pixelRatio: 1.5 };
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, opts.pixelRatio));
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   // one soft shadow map, redrawn only on every other rendered frame (and not at all while nothing is drawn)
@@ -512,9 +512,11 @@ export function createRoom(canvas, { colors, getAnalyser }) {
     if (stopped || !shown) return;
     raf = requestAnimationFrame(frame);
     if (document.hidden || !canvas.clientWidth) return;
-    // full rate while anything moves; the idle rate otherwise (the avatar still breathes and blinks at 20-30 fps)
+    // the moving rate while anything moves (speech, a gesture, the camera, a ripple); the idle rate otherwise (the avatar
+    // still breathes and blinks at 20-30 fps). Never the display's own rate: each frame the window shows costs the GPU a
+    // whole-window redraw, and at 144 Hz that redraw alone was half of what the character cost (more than the 3D itself)
     const active = getAnalyser() || rippleColor || orbitMoving() || motion?.busy;
-    if (!active && now - lastRender < 1000 / opts.fpsIdle - 2) return;
+    if (now - lastRender < 1000 / (active ? opts.fpsActive : opts.fpsIdle) - 2) return;
     lastRender = now;
     const delta = Math.min(0.1, clock.getDelta());
     const time = clock.elapsedTime;
@@ -585,6 +587,7 @@ export function createRoom(canvas, { colors, getAnalyser }) {
       opts.orbit = cam.orbit !== false;
       opts.autoReturn = cam.auto_return !== false;
       opts.fpsIdle = Math.max(10, Math.min(60, +perf.fps_idle || 30));
+      opts.fpsActive = Math.max(opts.fpsIdle, Math.min(240, +perf.fps_active || 60));
       const ratio = Math.max(0.75, Math.min(2, +perf.pixel_ratio || 1.5));
       if (ratio !== opts.pixelRatio) { opts.pixelRatio = ratio; renderer.setPixelRatio(Math.min(window.devicePixelRatio, ratio)); resize(); }
       motionCfg = { energy: mot.energy, gestures: mot.gestures, idle_life: mot.idle_life };

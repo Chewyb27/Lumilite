@@ -1295,6 +1295,8 @@ export function motionForm(el, st) {
         ${[[20, "20 fps (lightest)"], [30, "30 fps (default)"], [60, "60 fps (smoothest)"]].map(([v, t]) => `<option value="${v}" ${(p.fps_idle ?? 30) === v ? "selected" : ""}>${t}</option>`).join("")}</select></label>
       <label class="field"><span>Detail</span><select class="p-ratio">
         ${[[1, "Standard (lightest)"], [1.5, "High (default)"], [2, "Sharpest"]].map(([v, t]) => `<option value="${v}" ${(p.pixel_ratio ?? 1.5) === v ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+      <label class="field"><span>Frame rate while moving or speaking</span><select class="p-fps-active">
+        ${[[30, "30 fps (lightest)"], [60, "60 fps (default)"], [120, "120 fps"], [240, "Your screen's full rate (heaviest)"]].map(([v, t]) => `<option value="${v}" ${(p.fps_active ?? 60) === v ? "selected" : ""}>${t}</option>`).join("")}</select></label>
     </div>`;
   let animFolder = "";
   const showAnims = (r) => {
@@ -1343,7 +1345,7 @@ export function motionForm(el, st) {
     await saveSettings({
       motion: { energy: +q(el, ".m-energy").value, gestures: q(el, ".m-gestures").checked, idle_life: q(el, ".m-idle").checked },
       camera: { orbit: q(el, ".c-orbit").checked, auto_return: q(el, ".c-return").checked },
-      performance: { fps_idle: +q(el, ".p-fps").value, pixel_ratio: +q(el, ".p-ratio").value },
+      performance: { fps_idle: +q(el, ".p-fps").value, fps_active: +q(el, ".p-fps-active").value, pixel_ratio: +q(el, ".p-ratio").value },
       lighting: readLight(),
     });
     const fresh = await get("/api/state");

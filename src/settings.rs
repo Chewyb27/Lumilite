@@ -40,7 +40,7 @@ pub fn defaults() -> Value {
         "camera": {"orbit": true, "auto_return": true},
         "ui": {"sessions_open": true, "room_open": true},
         "motion": {"energy": 0.55, "gestures": true, "idle_life": true},
-        "performance": {"fps_idle": 30, "pixel_ratio": 1.5},
+        "performance": {"fps_idle": 30, "fps_active": 60, "pixel_ratio": 1.5},
         "lighting": {"style": "room", "intensity": 1.5, "color": "#ffffff", "azimuth": 45, "elevation": 35, "ambient": 0.0,
                      "shadows": true, "eye_glow": 1.0, "outfit_glow": 1.0},
         "vision": {"enabled": true, "native": "auto",

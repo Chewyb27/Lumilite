@@ -229,18 +229,19 @@ export function voiceForm(el, st) {
     <h3>${nm()}'s voice</h3>
     <p class="lead">Optional -- ${nm()} is fully themselves in text. Voices run only if you turn them on.</p>
     <div class="level${v.engine === "none" ? " on" : ""}" data-e="none"><b>Text only</b><span>No voice. Nothing extra to install.</span></div>
-    <div class="level${v.engine === "chatterbox" ? " on" : ""}" data-e="chatterbox"><b>A voice on this PC (recommended)</b>
-      <span>You describe the voice in words and it's designed for you -- no recordings of anyone needed. Everything runs on
-      this PC and is free (Chatterbox and Qwen3-TTS, MIT / Apache-2.0). Needs a one-time download, set up below; a
+    <div class="level${v.engine === "chatterbox" ? " on" : ""}" data-e="chatterbox"><b>Local Chatterbox Voice</b>
+      <span><b>Design a new voice.</b> You describe it in words and it's made for you, with no recording of anyone needed.
+      Runs on this PC and is free (Chatterbox and Qwen3-TTS, MIT / Apache-2.0). Needs a one-time download, set up below; a
       graphics card makes it faster but isn't required.</span></div>
-    <div class="level${v.engine === "zonos3" ? " on" : ""}" data-e="zonos3"><b>A voice on this PC, copied from Fish Audio</b>
-      <span>Sounds much closer to Fish Audio than Chatterbox, but runs on this PC's processor: free, private and works
-      offline. Each character's voice is copied once from a clip of their Fish Audio voice (or a designed voice, or a
-      WAV file). ZONOS3-Mini by Zyphra (MIT / Apache-2.0); needs no graphics card.</span></div>
+    <div class="level${v.engine === "zonos3" ? " on" : ""}" data-e="zonos3"><b>Local ZONOS3-Mini Voice</b>
+      <span><b>Needs an existing voice, converted once.</b> Each character's voice is converted from a clip of a voice
+      they already have (their Fish Audio voice, their designed Chatterbox voice, or a WAV file). Sounds much closer to
+      Fish Audio than Chatterbox, and runs on this PC's processor: free, private, works offline, no graphics card needed
+      (ZONOS3-Mini by Zyphra, MIT / Apache-2.0).</span></div>
     <div class="level${v.engine === "fish" ? " on" : ""}" data-e="fish"><b>Fish Audio (cloud, optional)</b>
-      <span>Much better, more natural sound than the voice on this PC. Their service, your API key, plus a voice made on
-      their website from a short clip. <b class="bad-text">Fish Audio's voice models are licensed for non-commercial use
-      only (CC-BY-NC-SA).</b></span></div>
+      <span><b>Needs an existing voice, converted once.</b> A clip of the voice is uploaded on Fish Audio's website and
+      made into a Fish Audio voice there. The most natural sound; their service, your API key.
+      <b class="bad-text">Fish Audio's voice models are licensed for non-commercial use only (CC-BY-NC-SA).</b></span></div>
     <div class="cb" ${v.engine === "chatterbox" ? "" : "hidden"}>
      <div class="vs"><p class="hint">Checking this PC…</p></div>
      <div class="vd" hidden>
@@ -267,9 +268,9 @@ export function voiceForm(el, st) {
     <div class="z3" ${v.engine === "zonos3" ? "" : "hidden"}><p class="hint">Checking this PC…</p></div>
     <div class="fish" ${v.engine === "fish" ? "" : "hidden"}>
       <div class="howto"><b>Much better quality, with one extra step.</b> Fish Audio's voices sound significantly more
-        natural than the voice on this PC, but Fish Audio needs a voice reference made on its own website first:
+        natural than Chatterbox, but Fish Audio needs a voice reference made on its own website first:
         <ol>
-          <li>Get a clip of the voice (10 seconds or more of clear speech). No clip? Choose <b>A voice on this PC</b>
+          <li>Get a clip of the voice (10 seconds or more of clear speech). No clip? Choose <b>Local Chatterbox Voice</b>
             above, design a voice, and press <b>Save a clip for Fish Audio</b>: it saves one in that voice.</li>
           <li>On <a href="https://fish.audio" target="_blank" rel="noopener">fish.audio</a>, sign in, create a new voice
             and upload the clip.</li>
@@ -303,7 +304,7 @@ export function voiceForm(el, st) {
     if (engine === "zonos3") followZ();
   }));
 
-  // ---- the voice copied from a clip (ZONOS3): set up once, then copy each character's voice
+  // ---- Local ZONOS3-Mini Voice: set up once, then convert each character's existing voice
   const z3 = q(el, ".z3");
   let zTick = null;
   const zAct = async (action, body) => {
@@ -324,33 +325,33 @@ export function voiceForm(el, st) {
         <span class="hint">${gb(job.done_bytes || 0)} of ${gb(job.total_bytes)}</span>` : running ? `<div class="meter busy"><i style="width:100%"></i></div>` : "";
       html = `<h4>Set up this voice</h4>
         <p class="hint">Downloads the voice model (about <b>${st.speak_gb} GB</b>) into <code>${esc(st.folder || "")}</code>
-          (this drive has ${st.free_gb ?? "?"} GB free). Copying a voice later downloads the voice copier once (about ${st.copy_gb} GB more).</p>
+          (this drive has ${st.free_gb ?? "?"} GB free). Converting a voice later downloads the voice converter once (about ${st.copy_gb} GB more).</p>
         ${running ? `<p class="hint">${esc(job.stage || "")}…</p>${meter}<div class="row"><button class="z-pause">Pause</button></div>` : ""}
         ${job.state === "failed" && job.kind === "setup" ? `<div class="warn">${esc(job.error)}</div>` : ""}
         ${job.state === "paused" && job.kind === "setup" ? `<p class="hint">Paused. Nothing downloaded so far is lost.</p>` : ""}
         ${running ? "" : `<div class="row" style="margin-top:8px"><button class="primary z-setup">${job.state === "paused" || job.state === "failed" ? "Continue" : "Set up"}</button></div>`}`;
     } else {
       const svc = { ready: "The voice is running.", starting: "The voice is starting up…", stopped: "It starts by itself when it's needed." }[st.service?.state] || "";
-      const how = { fish: "their Fish Audio voice", designed: "the designed voice", file: "a WAV file" }[vo.about?.source] || "a clip";
+      const how = { fish: "their Fish Audio voice", designed: "their Chatterbox voice", file: "a WAV file" }[vo.about?.source] || "a clip";
       const making = running && job.kind === "make";
       const secs = making ? Math.round(Date.now() / 1000 - (job.copy_started || job.started)) : 0;
       const meter = making && job.total_bytes ? `<div class="meter"><i style="width:${Math.min(97, Math.round(100 * job.done_bytes / job.total_bytes))}%"></i></div>
         <span class="hint">${gb(job.done_bytes || 0)} of ${gb(job.total_bytes)}</span>` : making ? `<div class="meter busy"><i style="width:100%"></i></div><span class="hint">${secs}s</span>` : "";
       html = `<p class="hint"><span class="ok-text">Set up on this PC.</span> ${esc(svc)}
-          <a href="#" class="z-remove">Remove</a>${st.copier ? ` · <a href="#" class="z-remove-copier">Remove the voice copier (${st.copy_gb} GB)</a>` : ""}</p>
+          <a href="#" class="z-remove">Remove</a>${st.copier ? ` · <a href="#" class="z-remove-copier">Remove the voice converter (${st.copy_gb} GB)</a>` : ""}</p>
         <h4>${nm()}'s voice</h4>
-        <p class="hint">${vo.ready ? `Copied from ${how}${vo.about?.made ? ` on ${ago(vo.about.made)}` : ""}.` : `Not copied yet. ${nm()} needs a voice copied from a clip before they can speak.`}
-          ${vo.stale ? ` <b>The Fish Audio voice id has changed since: copy it again to use the new one.</b>` : ""}</p>
+        <p class="hint">${vo.ready ? `Converted from ${how}${vo.about?.made ? ` on ${ago(vo.about.made)}` : ""}.` : `Not converted yet. ${nm()} needs an existing voice converted before they can speak with this one.`}
+          ${vo.stale ? ` <b>The Fish Audio voice id has changed since: convert it again to use the new one.</b>` : ""}</p>
         ${making ? `<p class="hint">${esc(job.stage || "")}…</p>${meter}<div class="row"><button class="z-pause">Stop</button></div>` : `
         <div class="row">
-          <button class="${vo.ready ? "" : "primary "}z-make" data-src="fish" ${src.fish ? "" : "disabled"}>Copy from Fish Audio</button>
-          <button class="z-make" data-src="designed" ${src.designed ? "" : "disabled"}>Copy the designed voice</button>
-          <button class="z-make" data-src="file">Choose a WAV file…</button>
+          <button class="${vo.ready ? "" : "primary "}z-make" data-src="fish" ${src.fish ? "" : "disabled"}>Convert their Fish Audio voice</button>
+          <button class="z-make" data-src="designed" ${src.designed ? "" : "disabled"}>Convert their Chatterbox voice</button>
+          <button class="z-make" data-src="file">Convert a WAV file…</button>
         </div>
-        <p class="hint">${src.fish ? `Fish Audio reads a 45-second script in ${nm()}'s Fish voice (one request on your Fish key), and that clip is copied: a few minutes on the processor.`
-          : src.fish_id ? "To copy from Fish Audio, add your Fish Audio key under Keys." : `To copy from Fish Audio, put ${nm()}'s Fish Audio voice id in the Fish Audio option below Voice first.`}
-          ${st.copier ? "" : ` The first copy also downloads the voice copier (about ${st.copy_gb} GB), once.`}
-          A voice copied from Fish Audio is, like Fish Audio itself, for non-commercial use only.</p>`}
+        <p class="hint">${src.fish ? `Fish Audio reads a 45-second script in ${nm()}'s Fish voice (one request on your Fish key), and that clip is converted: a few minutes on the processor.`
+          : src.fish_id ? "To convert their Fish Audio voice, add your Fish Audio key under Keys." : `To convert their Fish Audio voice, put ${nm()}'s Fish Audio voice id in the Fish Audio option below Voice first.`}
+          ${st.copier ? "" : ` The first conversion also downloads the voice converter (about ${st.copy_gb} GB), once.`}
+          A voice converted from Fish Audio is, like Fish Audio itself, for non-commercial use only.</p>`}
         ${job.state === "failed" && job.kind === "make" ? `<div class="warn">${esc(job.error)}</div>` : ""}
         ${vo.ready ? `<div class="row" style="margin-top:10px"><button class="try">Hear ${nm()}</button><span class="hint try-msg"></span></div>` : ""}`;
     }
@@ -360,13 +361,13 @@ export function voiceForm(el, st) {
     qa(z3, ".z-make").forEach((b) => b.addEventListener("click", () => zAct("make", { source: b.dataset.src })));
     q(z3, ".z-remove")?.addEventListener("click", async (e) => {
       e.preventDefault();
-      if (!confirm("Remove this voice's model files from this PC (about 1-7 GB)? Copied voices are kept with their characters.")) return;
+      if (!confirm("Remove this voice's model files from this PC (about 1-7 GB)? Converted voices are kept with their characters.")) return;
       await zAct("remove");
       await afterSettingsChange();
     });
     q(z3, ".z-remove-copier")?.addEventListener("click", (e) => {
       e.preventDefault();
-      if (confirm(`Remove the voice copier (${st.copy_gb} GB)? Voices already copied keep working; copying another one downloads it again.`)) zAct("remove-copier");
+      if (confirm(`Remove the voice converter (${st.copy_gb} GB)? Voices already converted keep working; converting another one downloads it again.`)) zAct("remove-copier");
     });
     q(z3, ".try")?.addEventListener("click", tryVoice);
   }

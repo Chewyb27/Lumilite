@@ -1,4 +1,4 @@
-//! A voice on this PC copied from a clip: ZONOS3-Mini (Zyphra; code MIT, weights Apache-2.0), on the processor.
+//! Local ZONOS3-Mini Voice, converted from an existing voice's clip: ZONOS3-Mini (Zyphra; code MIT, weights Apache-2.0), on the processor.
 //!
 //! Better and closer to Fish Audio than Chatterbox, free, offline once set up, and about three times faster than real
 //! time on a modern processor, so it needs no graphics card. Each character's voice is copied once from a ~45 second
@@ -266,10 +266,10 @@ fn copy_voice(source: &str, file: Option<PathBuf>, st: &Value) -> Result<(), Str
     }
     paths::write_atomic_bytes(&clip, &wav).map_err(|e| e.to_string())?;
     if !have("copy") {
-        job_set(json!({"stage": "Downloading the voice copier (once)"}));
+        job_set(json!({"stage": "Downloading the voice converter (once)"}));
         download("copy")?;
     }
-    job_set(json!({"stage": "Copying the voice (a few minutes on the processor)", "total_bytes": 0, "done_bytes": 0, "copy_started": sys::now()}));
+    job_set(json!({"stage": "Converting the voice (a few minutes on the processor)", "total_bytes": 0, "done_bytes": 0, "copy_started": sys::now()}));
     let bin = bin_dir().ok_or("the voice programs are missing")?;
     let tmp_codes = dir.join("zonos3-codes.npy.part");
     let tmp_wav = std::env::temp_dir().join(format!("lumilite-zonos3-{}.wav", std::process::id()));
@@ -288,7 +288,7 @@ fn copy_voice(source: &str, file: Option<PathBuf>, st: &Value) -> Result<(), Str
         .current_dir(&bin)
         .stdin(Stdio::null());
     log(&format!("copying a voice from {} ({source})", clip.display()));
-    let child = sys::spawn_logged(cmd, &log_path()).map_err(|e| format!("The voice copier wouldn't start ({e})."))?;
+    let child = sys::spawn_logged(cmd, &log_path()).map_err(|e| format!("The voice converter wouldn't start ({e})."))?;
     sys::end_with_app(&child);
     *ENCODER.lock().unwrap() = Some(child);
     let status = loop {
@@ -314,7 +314,7 @@ fn copy_voice(source: &str, file: Option<PathBuf>, st: &Value) -> Result<(), Str
     }
     if !status.success() || read_codes(&tmp_codes).is_err() {
         let _ = std::fs::remove_file(&tmp_codes);
-        return Err(format!("Copying the voice didn't work. Try a clearer clip of 20-60 seconds of one person speaking. (Details: {})", log_tail(4)));
+        return Err(format!("Converting the voice didn't work. Try a clearer clip of 20-60 seconds of one person speaking. (Details: {})", log_tail(4)));
     }
     std::fs::rename(&tmp_codes, codes_path()).map_err(|e| e.to_string())?;
     let about = json!({"source": source, "made": sys::now(), "fish_reference_id": settings::s(st, &["voice", "fish_reference_id"])});
@@ -508,8 +508,8 @@ fn pieces(text: &str, max: usize) -> Vec<String> {
 pub fn speak(text: &str) -> Result<(Vec<u8>, &'static str), String> {
     let codes = match read_codes(&codes_path()) {
         Ok(c) => c,
-        Err(_) if !codes_path().exists() => return Err("Copy this character's voice first (Settings -> Voice).".into()),
-        Err(e) => return Err(format!("This character's copied voice is damaged ({e}); copy it again in Settings -> Voice.")),
+        Err(_) if !codes_path().exists() => return Err("Convert this character's voice first (Settings -> Voice).".into()),
+        Err(e) => return Err(format!("This character's converted voice is damaged ({e}); convert it again in Settings -> Voice.")),
     };
     let mut wavs = vec![];
     for piece in pieces(text, MAX_PIECE) {

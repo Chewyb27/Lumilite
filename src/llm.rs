@@ -126,6 +126,11 @@ static NO_EFFORT: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new
 /// (GLM and Qwen: <tool_call>, Nemotron: <TOOLCALL>, Mistral: [TOOL_CALLS]). Text from the first of these on is held
 /// back from the chat and parsed into tool calls when the reply ends.
 const TEXT_TOOL_MARKERS: &[&str] = &["<tool_call>", "<TOOLCALL>", "[TOOL_CALLS]"];
+/// Models whose chat template takes a reasoning_effort of its own (Qwen4: xhigh, high, low or off).
+fn template_efforts(model_lower: &str) -> bool {
+    model_lower.contains("qwen4")
+}
+
 /// Output room for one reply: reasoning and a whole file written in a tool call both come out of it.
 pub const MAX_TOKENS: u32 = 8192;
 /// Providers that refused MAX_TOKENS for a model (HTTP 400): that model is asked with this instead.
@@ -155,6 +160,42 @@ mod tests {
     }
 
     #[test]
+    fn think_levels_follow_the_model() {
+        let short = vec![serde_json::json!({"role": "user", "content": "fix it"})];
+        let vals = |c: &super::Client| c.think_levels().iter().map(|(v, _)| *v).collect::<Vec<_>>();
+        // Qwen4 on this PC: its template's own levels, sent as reasoning_effort
+        let mut q4 = super::Client::new("local", "http://127.0.0.1:8090/v1", "qwen4-35b-a3b", "");
+        assert_eq!(vals(&q4), ["off", "low", "high", "xhigh"]);
+        assert_eq!(q4.think_level(), "off");
+        for (saved, want) in [("on", "high"), ("medium", "high"), ("low", "low"), ("xhigh", "xhigh"), ("high", "high")] {
+            q4.reasoning = saved.into();
+            assert_eq!(q4.think_level(), want, "{saved}");
+        }
+        q4.reasoning = "low".into();
+        let b = q4.body(&short, None, false, 100, 0.7);
+        assert_eq!(b["chat_template_kwargs"]["reasoning_effort"], "low");
+        assert_eq!(b["chat_template_kwargs"]["enable_thinking"], true);
+        q4.reasoning = "off".into();
+        assert!(q4.body(&short, None, false, 100, 0.7)["chat_template_kwargs"].get("reasoning_effort").is_none());
+        // other models on this PC: on or off, whatever was saved
+        let mut q36 = super::Client::new("local", "http://127.0.0.1:8090/v1", "qwen3.6-35b-a3b", "");
+        assert_eq!(vals(&q36), ["off", "on"]);
+        q36.reasoning = "xhigh".into();
+        assert_eq!(q36.think_level(), "on");
+        assert!(q36.body(&short, None, false, 100, 0.7)["chat_template_kwargs"].get("reasoning_effort").is_none());
+        // Ollama's on is medium on the wire
+        let mut o = super::Client::new("ollama", "http://127.0.0.1:11434/v1", "qwen3:8b", "");
+        o.reasoning = "high".into();
+        assert_eq!(o.body(&short, None, false, 100, 0.7)["reasoning_effort"], "medium");
+        // the cloud: four levels; Max saved for Qwen4 reads as high
+        let mut n = super::Client::new("nim", "https://example.invalid/v1", "z-ai/glm-5.3-flash", "");
+        assert_eq!(vals(&n), ["off", "low", "medium", "high"]);
+        assert_eq!(n.think_level(), "medium");
+        n.reasoning = "xhigh".into();
+        assert_eq!(n.think_level(), "high");
+    }
+
+    #[test]
     fn thinking_switch_on_this_pc() {
         let short = vec![serde_json::json!({"role": "user", "content": "fix it"})];
         let mut c = super::Client::new("local", "http://127.0.0.1:8090/v1", "qwen3.6", "");
@@ -165,6 +206,13 @@ mod tests {
         let b = c.body(&short, None, false, 100, 0.7);
         assert_eq!(b["chat_template_kwargs"]["enable_thinking"], true);
         assert!(b.get("reasoning_effort").is_none());
+        // Qwen thinking gets Qwen's thinking-mode sampling; off keeps the caller's temperature and the server's rest
+        assert_eq!((b["temperature"].as_f64(), b["top_p"].as_f64(), b["presence_penalty"].as_f64()), (Some(1.0), Some(0.95), Some(0.0)));
+        c.reasoning = "off".into();
+        let b = c.body(&short, None, false, 100, 0.7);
+        assert_eq!(b["temperature"], 0.7);
+        assert!(b.get("presence_penalty").is_none());
+        c.reasoning = "on".into();
         // a level saved before the switch existed still means on
         c.reasoning = "high".into();
         assert_eq!(c.body(&short, None, false, 100, 0.7)["chat_template_kwargs"]["enable_thinking"], true);
@@ -230,14 +278,46 @@ impl Client {
         ["glm", "deepseek", "qwen3", "qwen4", "kimi", "minimax", "gpt-oss", "nemotron"].iter().any(|k| m.contains(k))
     }
 
-    fn effort_for(&self, messages: &[Value]) -> Option<&'static str> {
-        // "on" (the chat's think switch) is medium in the cloud; a model on this PC has no levels, only on or off
-        let level = match self.reasoning.as_str() {
-            "low" => "low",
-            "high" => "high",
-            "off" | "none" => return None,
-            _ => "medium",
+    /// The thinking levels this model takes, lowest first: (value saved in provider.reasoning, label). The think
+    /// picker under the chat lists these, so it changes with the model.
+    pub fn think_levels(&self) -> Vec<(&'static str, &'static str)> {
+        let m = self.model.to_lowercase();
+        if local_models::is_local(&self.kind) {
+            if self.kind != "ollama" && template_efforts(&m) {
+                return vec![("off", "Off"), ("low", "Low"), ("high", "High"), ("xhigh", "Max")];
+            }
+            if !(self.kind == "ollama" && m.contains("gpt-oss")) {
+                // llama.cpp, LM Studio and most Ollama models: only on or off
+                return vec![("off", "Off"), ("on", "On")];
+            }
+        }
+        vec![("off", "Off"), ("low", "Low"), ("medium", "Medium"), ("high", "High")]
+    }
+
+    /// The saved setting as one of this model's levels: the nearest it has (a tie goes up). Unset is off on this PC
+    /// and medium in the cloud.
+    pub fn think_level(&self) -> &'static str {
+        let levels = self.think_levels();
+        let saved = match self.reasoning.as_str() {
+            "" => if local_models::is_local(&self.kind) { "off" } else { "medium" },
+            "none" => "off",
+            r => r,
         };
+        let rank = |l: &str| -> i32 { match l { "off" => 0, "low" => 1, "on" | "medium" => 2, "high" => 3, "xhigh" => 4, _ => 2 } };
+        if saved == "off" {
+            return "off";
+        }
+        let want = rank(saved);
+        levels.iter().filter(|(v, _)| *v != "off")
+            .min_by_key(|(v, _)| ((rank(v) - want).abs(), rank(v) < want))
+            .map(|(v, _)| *v).unwrap_or("off")
+    }
+
+    fn effort_for(&self, messages: &[Value]) -> Option<&'static str> {
+        let level = self.think_level();
+        if level == "off" {
+            return None;
+        }
         if local_models::is_local(&self.kind) {
             // switched on by the user: every message thinks, short ones too
             return Some(level);
@@ -273,8 +353,23 @@ impl Client {
         // On, on this PC: llama.cpp and LM Studio have no effort levels (a reasoning_effort was ignored and the
         // template's own default decided), so thinking is switched on outright.
         match (self.effort_for(messages).filter(|_| effort), self.kind.as_str()) {
-            (Some(_), "llamacpp" | "local" | "lmstudio") => body["chat_template_kwargs"] = json!({"thinking": true, "enable_thinking": true}),
-            (Some(e), _) => body["reasoning_effort"] = json!(e),
+            (Some(e), "llamacpp" | "local" | "lmstudio") => {
+                body["chat_template_kwargs"] = json!({"thinking": true, "enable_thinking": true});
+                if template_efforts(&self.model.to_lowercase()) {
+                    // Qwen4's template takes a level (low, high, xhigh); left out it thinks at high
+                    body["chat_template_kwargs"]["reasoning_effort"] = json!(e);
+                }
+                // The server starts with Qwen's sampling for replies without thinking (0.7 / 0.8 / presence 1.5).
+                // Thinking wants its own: 1.0 / 0.95 and no presence penalty, which otherwise pushes a long
+                // thought away from words it has used, and that hurts reasoning and code (Qwen's model cards).
+                if self.model.to_lowercase().contains("qwen") {
+                    body["temperature"] = json!(1.0);
+                    body["top_p"] = json!(0.95);
+                    body["top_k"] = json!(20);
+                    body["presence_penalty"] = json!(0.0);
+                }
+            }
+            (Some(e), _) => body["reasoning_effort"] = json!(if e == "on" { "medium" } else { e }),
             (None, "nim" | "llamacpp" | "local") => body["chat_template_kwargs"] = json!({"thinking": false, "enable_thinking": false}),
             (None, "ollama") => body["reasoning_effort"] = json!("none"),
             _ => {}
@@ -843,7 +938,7 @@ pub fn bench(st: &Value) {
         json!({"role": "user", "content": "In two sentences: what does a Python function that returns 'hi ' + name do, and one thing you'd improve?"}),
     ];
     println!("model {} on {} ({})", base.model, base.base_url, base.kind);
-    for level in ["off", "low", "medium"] {
+    for (level, _) in base.think_levels() {
         let mut c = base.clone();
         c.reasoning = level.into();
         let t0 = std::time::Instant::now();
@@ -863,6 +958,18 @@ pub fn bench(st: &Value) {
     }
 }
 
+/// The think picker under the chat: the levels the chosen model takes and the one the setting means for it. A model
+/// on this PC that isn't running yet is judged by the one set up to run.
+pub fn think_choices(st: &Value) -> Value {
+    let mut c = from_settings(st);
+    if c.kind == "local" && c.model.is_empty() {
+        let cfg = crate::local_plan::Config::from_settings(st);
+        c.model = crate::local_plan::model(&cfg.model).map(|m| m.api_name.to_string()).unwrap_or_default();
+    }
+    let levels: Vec<Value> = c.think_levels().iter().map(|(v, l)| json!({"value": v, "label": l})).collect();
+    json!({"levels": levels, "level": c.think_level()})
+}
+
 pub fn from_settings(st: &Value) -> Client {
     let kind = s(st, &["provider", "kind"]);
     let mut c = if kind == "local" {
@@ -874,7 +981,7 @@ pub fn from_settings(st: &Value) -> Client {
         Client::new(kind, base, s(st, &["provider", "model"]), &key_for(kind, base))
     };
     let r = s(st, &["provider", "reasoning"]);
-    if matches!(r, "off" | "on" | "low" | "medium" | "high") {
+    if matches!(r, "off" | "on" | "low" | "medium" | "high" | "xhigh") {
         c.reasoning = r.into();
     }
     if kind == "nim" {

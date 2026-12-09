@@ -102,7 +102,7 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
             <span class="${m.fits ? "hint" : "bad-text lc-small"}">${m.fits ? esc(m.word) : esc(m.why)}</span></button>`;
       }).join("");
       return `<div class="level lc-model${cfg.model === o.id ? " on" : ""}${any ? "" : " off"}" data-id="${o.id}">
-          <div class="row"><b>${esc(o.name)}</b>${o.installed ? '<span class="lc-tag ok">downloaded</span>' : `<span class="lc-tag">${o.download_gb} GB download</span>`}
+          <div class="row"><b>${esc(o.name)}</b>${o.installed ? (o.update_gb ? '<span class="lc-tag">update available</span>' : '<span class="lc-tag ok">downloaded</span>') : `<span class="lc-tag">${o.download_gb} GB download</span>`}
             ${o.moe ? '<span class="lc-tag">mixture of experts</span>' : ""}</div>
           <span>${esc(o.blurb)}</span>
           ${why ? `<p class="bad-text lc-why">None of its options fit right now: ${esc(why)}.</p>` : ""}
@@ -214,7 +214,9 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
       main = `<div class="row">
           <button type="button" class="primary lc-start" ${plan.fits ? "" : "disabled"}>${mine ? "Restart with these settings" : running ? `Switch to ${esc(o.name)}` : `Start ${esc(o.name)}`}</button>
           ${running ? '<button type="button" class="lc-stop">Stop</button>' : ""}
-          <label class="row hint"><input type="checkbox" class="lc-use" ${st.settings.provider?.kind === "local" ? "checked disabled" : "checked"}> ${nm()} thinks with it</label></div>`;
+          <label class="row hint"><input type="checkbox" class="lc-use" ${st.settings.provider?.kind === "local" ? "checked disabled" : "checked"}> ${nm()} thinks with it</label></div>
+        ${o.update_gb ? `<div class="row" style="margin-top:6px"><button type="button" class="lc-dl" ${mine ? "disabled" : ""}>Update ${esc(o.name)} (${o.update_gb} GB)</button>
+          <span class="hint">A newer version of its file is out (a faster MTP head). ${mine ? "Stop it first; " : ""}the old one keeps working until then.</span></div>` : ""}`;
     } else if (running) {
       main = `<div class="row"><button type="button" class="lc-stop">Stop the model on this PC</button></div>`;
     }

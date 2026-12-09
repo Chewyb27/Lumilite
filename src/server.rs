@@ -958,6 +958,7 @@ pub fn state() -> Value {
         "windowed": WINDOWED.load(Ordering::Relaxed),
         "native": true,
         "lumi_link": crate::lumi_link::status(&st),
+        "think": llm::think_choices(&st),
     })
 }
 

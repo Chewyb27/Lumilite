@@ -26,6 +26,13 @@ Anything that wouldn't fit is greyed out with the reason, and the sliders stop w
 | **Model loading** | **Auto** (default) reads the model file instead of memory-mapping it when every layer is on the card (`-lm none`), which saves several GB of memory (Bonsai: 5.9 GB → 0.8 GB, same speed). If that start fails (usually a small or disabled page file: it commits the model's full size), it is started again memory-mapped, once, with a note. **Low RAM** always uses `-lm none`, also with layers in system memory, and shows a failure as it is. **Memory-mapped** is the old way. Only builds whose `--help` lists `--load-mode` get the flag. |
 | **Voice** | Automatic puts the voice on the card when there is room left and on the processor otherwise. On the processor it is about four times slower, so there are short pauses between sentences. |
 
+Qwen4 writes with its multi-token-prediction (MTP) head when it runs on the card (`--spec-type draft-mtp
+--spec-draft-n-max 2`): the head guesses two tokens ahead and the model checks them in one pass, so the output is the
+same, only faster. With Qwen's official head of 2026-12-07 on an RTX 3060 Ti with every expert in memory: 26.3 → 30.6
+tokens/s, for about 540 MB more graphics memory. A copy downloaded before that update shows **Update** in Settings →
+This PC; it keeps working meanwhile. `LUMINITE_NO_MTP=1` switches MTP off, for comparing. With thinking on, Qwen models
+get Qwen's thinking-mode sampling (temperature 1.0, top-p 0.95, no presence penalty) instead of the server's defaults.
+
 The model starts with Lumilite, before the voice, when there is room for both. If another program (a game, Blender)
 has taken the room, it isn't started into a spill: Settings → This PC says why. Files go to the voice and models
 folder (Settings → Storage), under `llama`.

@@ -83,12 +83,30 @@ fn assets(build: &str) -> &'static [Asset] {
 fn installed_build() -> String {
     std::fs::read_to_string(bin_dir().join(".build")).unwrap_or_default().trim().to_string()
 }
+/// The model's files are here (whatever their version): enough to start it.
 pub fn model_installed(m: &local_plan::Model) -> bool {
     let main = model_path(m).metadata().map(|x| x.len() == m.bytes).unwrap_or(false);
     let extra = m.extra.as_ref().map(|&(_, bytes, _)| {
         extra_path(m).and_then(|p| p.metadata().ok()).map(|x| x.len() == bytes).unwrap_or(false)
     }).unwrap_or(true);
     main && extra
+}
+
+/// Next to each downloaded file: the checksum it was verified against, so a file replaced upstream with one of the
+/// same size (a new MTP head) is noticed.
+fn stamp_path(p: &Path) -> PathBuf {
+    p.with_file_name(format!("{}.sha256", p.file_name().unwrap().to_string_lossy()))
+}
+
+/// The checksum the file on disk has: its stamp, or for a copy from before stamps, the one it was downloaded against.
+fn on_disk_sha(m: &local_plan::Model) -> String {
+    std::fs::read_to_string(stamp_path(&model_path(m))).map(|s| s.trim().to_string())
+        .unwrap_or_else(|_| m.old_sha256.unwrap_or(m.sha256).to_string())
+}
+
+/// Downloaded, but a newer version of its main file is out: it still runs, and Download fetches the new one.
+pub fn model_outdated(m: &local_plan::Model) -> bool {
+    model_installed(m) && on_disk_sha(m) != m.sha256
 }
 
 // ---------------------------------------------------------------- hardware, as the estimate needs it
@@ -169,6 +187,9 @@ pub fn plan(cfg: &Config) -> Value {
             let total = (m.bytes + m.extra.as_ref().map(|&(_, b, _)| b).unwrap_or(0)) as f64;
             let extra = if need_build { build_mb } else { 0 } as f64 / 1024.0;
             o["download_gb"] = json!(((if model_installed(m) { 0.0 } else { total / 1_073_741_824.0 } + extra) * 10.0).round() / 10.0);
+            if model_outdated(m) {
+                o["update_gb"] = json!((m.bytes as f64 / 1_073_741_824.0 * 10.0).round() / 10.0);
+            }
         }
     }
     p["build"] = json!({"kind": build, "installed": !need_build});
@@ -213,7 +234,7 @@ pub fn install(model_id: &str) -> Result<(), String> {
     let (_, build) = hardware();
     let need_build = installed_build() != format!("{build} {TAG}");
     let free = paths::free_bytes(&paths::components_dir());
-    let need: u64 = if model_installed(m) { 0 } else { m.bytes + m.extra.as_ref().map(|&(_, b, _)| b).unwrap_or(0) } + if need_build { assets(&build).iter().map(|a| a.bytes * 2).sum() } else { 0 };
+    let need: u64 = if model_outdated(m) { m.bytes } else if model_installed(m) { 0 } else { m.bytes + m.extra.as_ref().map(|&(_, b, _)| b).unwrap_or(0) } + if need_build { assets(&build).iter().map(|a| a.bytes * 2).sum() } else { 0 };
     if free > 0 && free < need + 1_073_741_824 {
         return Err(format!("This needs about {:.1} GB of free disk space on the drive that holds voice and models, and it has {:.1} GB. Free some space or choose another folder in Settings -> Storage.",
                            (need + 1_073_741_824) as f64 / 1_073_741_824.0, free as f64 / 1_073_741_824.0));
@@ -223,7 +244,7 @@ pub fn install(model_id: &str) -> Result<(), String> {
     if need_build {
         steps.push(json!({"id": "server", "label": "The model server (llama.cpp)", "done": 0, "total": assets(&build).iter().map(|a| a.bytes).sum::<u64>()}));
     }
-    steps.push(json!({"id": "model", "label": m.name, "done": if model_installed(m) { m.bytes + m.extra.as_ref().map(|&(_, b, _)| b).unwrap_or(0) } else { 0 }, "total": m.bytes + m.extra.as_ref().map(|&(_, b, _)| b).unwrap_or(0)}));
+    steps.push(json!({"id": "model", "label": m.name, "done": if model_installed(m) && !model_outdated(m) { m.bytes + m.extra.as_ref().map(|&(_, b, _)| b).unwrap_or(0) } else { 0 }, "total": m.bytes + m.extra.as_ref().map(|&(_, b, _)| b).unwrap_or(0)}));
     *JOB.lock().unwrap() = json!({"state": "running", "model": m.id, "steps": steps, "error": ""});
     let id = m.id;
     std::thread::spawn(move || {
@@ -275,11 +296,22 @@ fn run_install(id: &str, build: &str, need_build: bool) -> Result<(), String> {
         let _ = std::fs::remove_dir_all(&dl);
         log(&format!("server build {build} {TAG} installed"));
     }
+    if model_outdated(m) {
+        // same size as the new file, so fetch() would take it for done: the old copy goes (it is replaced by the
+        // download; the running model, if any, keeps its handle until it is restarted)
+        if RUN.lock().unwrap().as_ref().is_some_and(|r| r.model == m.id) {
+            return Err(format!("Stop {} first: its file is the one being replaced.", m.name));
+        }
+        log(&format!("{} was updated upstream: downloading the new version", m.file));
+        std::fs::remove_file(model_path(m)).map_err(|e| format!("couldn't replace the old {}: {e}", m.file))?;
+        let _ = std::fs::remove_file(stamp_path(&model_path(m)));
+    }
     if !model_installed(m) {
         log(&format!("downloading {}", m.file));
         let url = format!("https://huggingface.co/{}/resolve/main/{}", m.repo, m.file);
         let info = FileInfo { name: m.file.into(), size: m.bytes, sha256: Some(m.sha256.into()) };
         model_fetch::fetch(&url, &model_path(m), &info, &|n| set_done("model", n), &|l| log(l), &CANCEL)?;
+        let _ = std::fs::write(stamp_path(&model_path(m)), m.sha256);
         log(&format!("{} downloaded", m.file));
         if let Some((name, bytes, sha)) = m.extra {
             log(&format!("downloading {name}"));
@@ -469,9 +501,17 @@ pub fn args(m: &local_plan::Model, cfg: &Config, no_mmap: bool) -> Vec<String> {
     push(&["--temp", &m.temp.to_string(), "--top-p", &m.top_p.to_string(), "--top-k", &m.top_k.to_string(), "--min-p", "0",
            "--presence-penalty", &m.presence.to_string()]);
     push(m.overrides);
+    if let Some(n) = mtp_drafts(m, cfg) {
+        push(&["--spec-type", "draft-mtp", "--spec-draft-n-max", &n.to_string()]);
+    }
     match cfg.device.as_str() {
         "cpu" => push(&["--device", "none", "-ngl", "0"]),
-        "split" if m.moe => push(&["-fa", "on", "-ngl", "999", "--n-cpu-moe", &cfg.offload.min(m.units).to_string()]),
+        // The MTP head is one more expert layer after the last: with every other layer's experts in memory, its go
+        // too (392 MiB less on the card, the same speed).
+        "split" if m.moe => {
+            let all = cfg.offload >= m.units && mtp_drafts(m, cfg).is_some();
+            push(&["-fa", "on", "-ngl", "999", "--n-cpu-moe", &if all { m.units + 1 } else { cfg.offload.min(m.units) }.to_string()])
+        }
         "split" => push(&["-fa", "on", "-ngl", &(m.units - cfg.offload.min(m.units)).to_string()]),
         _ => push(&["-fa", "on", "-ngl", "999"]),
     }
@@ -479,6 +519,18 @@ pub fn args(m: &local_plan::Model, cfg: &Config, no_mmap: bool) -> Vec<String> {
         push(&["-lm", "none"]);
     }
     a
+}
+
+/// How many tokens the model's MTP head drafts ahead, if it has one and runs on the card (on the processor the
+/// checking pass costs about what it saves). Two measured best on an RTX 3060 Ti with Qwen4's experts in memory:
+/// 30.6 tokens/s against 29.6 with one and 29.5 with three; Unsloth found two best on cards that hold it all.
+/// LUMINITE_NO_MTP switches it off, for comparing.
+const MTP_DRAFTS: u32 = 2;
+pub fn mtp_drafts(m: &local_plan::Model, cfg: &Config) -> Option<u32> {
+    if m.mtp_mib <= 0.0 || cfg.device == "cpu" || std::env::var_os("LUMINITE_NO_MTP").is_some() {
+        return None;
+    }
+    Some(MTP_DRAFTS)
 }
 
 /// Start the configured model (stopping one that is running). Returns at once; it loads in the background.
@@ -682,6 +734,15 @@ mod tests {
         let a = args(q4, &cfg("split", 30), false).join(" ");
         assert!(a.contains("--override-kv tokenizer.ggml.pre=str:qwen35"), "{}", a);
         assert!(!args(bonsai, &cfg("gpu", 0), false).join(" ").contains("override-kv"));
+        // Qwen4 drafts with its MTP head on the card; none on the processor
+        assert!(a.contains(&format!("--spec-type draft-mtp --spec-draft-n-max {MTP_DRAFTS}")), "{}", a);
+        assert!(a.contains("--n-cpu-moe 30"), "{}", a);
+        assert!(args(q4, &cfg("gpu", 0), false).join(" ").contains("--spec-type draft-mtp"));
+        // every expert layer in memory: the MTP head's experts too
+        assert!(args(q4, &cfg("split", 40), false).join(" ").contains("--n-cpu-moe 41"));
+        assert!(args(q4, &cfg("split", 99), false).join(" ").contains("--n-cpu-moe 41"));
+        assert!(!args(q4, &cfg("cpu", 0), false).join(" ").contains("--spec-type"));
+        assert!(!args(bonsai, &cfg("gpu", 0), false).join(" ").contains("--spec-type"));
     }
 
     #[test]

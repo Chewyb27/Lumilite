@@ -51,6 +51,14 @@ pub struct Model {
     pub extra: Option<(&'static str, u64, &'static str)>,
     /// Extra flags for llama-server, e.g. metadata overrides a pinned build needs.
     pub overrides: &'static [&'static str],
+    /// The checksum a copy downloaded before Lumilite recorded checksums on disk has. When it differs from sha256 the
+    /// file was replaced upstream, and that copy is offered as an update (it still runs meanwhile).
+    pub old_sha256: Option<&'static str>,
+    /// MiB of graphics memory its multi-token-prediction head costs when it drafts tokens (0: it has none), and the
+    /// part that is its experts, which go to memory with the rest when every expert layer is there. The head guesses
+    /// the next tokens and the model checks them in one pass, so it writes faster with the same output.
+    pub mtp_mib: f64,
+    pub mtp_experts_mib: f64,
 }
 
 pub const CATALOG: &[Model] = &[
@@ -81,6 +89,9 @@ pub const CATALOG: &[Model] = &[
         presence: 1.5,
         extra: None,
         overrides: &[],
+        old_sha256: None,
+        mtp_mib: 0.0,
+        mtp_experts_mib: 0.0,
     },
     Model {
         id: "qwen36-35b-a3b",
@@ -109,6 +120,9 @@ pub const CATALOG: &[Model] = &[
         presence: 1.5,
         extra: None,
         overrides: &[],
+        old_sha256: None,
+        mtp_mib: 0.0,
+        mtp_experts_mib: 0.0,
     },
     Model {
         id: "qwen4-35b-a3b",
@@ -117,7 +131,7 @@ pub const CATALOG: &[Model] = &[
         repo: "unsloth/Qwen4-35B-A3B-GGUF",
         file: "UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf",
         bytes: 17_214_963_808,
-        sha256: "5dd9d1b30830d9573649aa1d2d2e5a6533e2f6c8eba27bd6e042c6a2adb50ecb",
+        sha256: "baf836c679dd4613b4a91948a70e9aa7ca7ce4f5195083f9e46b60b6c0cd9f30",
         api_name: "qwen4-35b-a3b",
         gpu_mib: 16000.0,
         host_mib: 500.0,
@@ -140,6 +154,11 @@ pub const CATALOG: &[Model] = &[
         // Mainline maps qwen4 to the qwen35 rules plus ignore_merges; until Prism catches up,
         // point the tokenizer at the qwen35 rules it does know.
         overrides: &["--override-kv", "tokenizer.ggml.pre=str:qwen35"],
+        // 2026-12-07: Qwen's official MTP head replaced the first file's (same size). On the RTX 3060 Ti, 2 drafts,
+        // all experts in memory: 26.3 -> 30.6 tokens/s (the old head: 28.7); 79% of drafts accepted (old: 66%).
+        old_sha256: Some("5dd9d1b30830d9573649aa1d2d2e5a6533e2f6c8eba27bd6e042c6a2adb50ecb"),
+        mtp_mib: 930.0,       // measured: +930 MiB on the card with 2 drafts
+        mtp_experts_mib: 392.0, // +538 once its experts are in memory too
     },
     Model {
         id: "qwen35-9b",
@@ -168,6 +187,9 @@ pub const CATALOG: &[Model] = &[
         presence: 1.5,
         extra: None,
         overrides: &[],
+        old_sha256: None,
+        mtp_mib: 0.0,
+        mtp_experts_mib: 0.0,
     },
     Model {
         id: "qwen35-4b",
@@ -196,6 +218,9 @@ pub const CATALOG: &[Model] = &[
         presence: 1.5,
         extra: None,
         overrides: &[],
+        old_sha256: None,
+        mtp_mib: 0.0,
+        mtp_experts_mib: 0.0,
     },
 ];
 
@@ -323,8 +348,10 @@ pub fn chat_cost(m: &Model, device: &str, ctx: u32, cache: &str, offload: u32) -
     let n = if device == "split" { offload.min(m.units) } else { 0 } as f64;
     let moved = n * m.unit_mib;
     let compute = m.compute_mib + k.min(64.0);
-    let vram = m.gpu_mib - moved + context + compute + CUDA_MIB;
-    let ram = m.host_mib + moved + host_compute;
+    // the MTP head's experts follow the others into memory once they all are there (local_server::args)
+    let mtp_moved = if m.moe && n as u32 >= m.units { m.mtp_experts_mib } else { 0.0 };
+    let vram = m.gpu_mib - moved + context + compute + CUDA_MIB + m.mtp_mib - mtp_moved;
+    let ram = m.host_mib + moved + host_compute + mtp_moved;
     let read_ram = moved * m.active;
     let read_gpu = if m.moe { (m.gpu_mib - m.units as f64 * m.unit_mib * (1.0 - m.active)) - read_ram } else { m.gpu_mib - moved };
     Cost { vram, ram, moe: m.moe, read_gpu, read_ram }
@@ -619,6 +646,13 @@ mod tests {
         let q = p["options"].as_array().unwrap().iter().find(|o| o["id"] == "qwen4-35b-a3b").unwrap();
         let fits = q["modes"].as_array().unwrap().iter().any(|m| m["fits"] == true);
         assert!(fits, "qwen4 should fit on the 3060 Ti / 32 GB machine");
+        // the MTP head as measured: +930 MiB on the card, +538 once every expert (its own too) is in memory
+        let q4 = model("qwen4-35b-a3b").unwrap();
+        let (some, all) = (chat_cost(q4, "split", 65536, "q4_0", 30), chat_cost(q4, "split", 65536, "q4_0", 40));
+        assert!((some.vram - (chat_cost(q4, "split", 65536, "q4_0", 31).vram + q4.unit_mib) ).abs() < 1.0);
+        assert!((all.vram + 40.0 * q4.unit_mib + 392.0 - some.vram - 30.0 * q4.unit_mib).abs() < 1.0, "{} {}", all.vram, some.vram);
+        let p = plan(&cfg("qwen4-35b-a3b", "split", 65536, "q4_0", 40, "cpu"), &pc(), 0.0, 0.0);
+        assert_eq!(p["fits"], true, "the setup benchmarked with MTP (64K, q4_0, all experts in memory) must still fit");
     }
 
     #[test]

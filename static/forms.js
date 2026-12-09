@@ -599,16 +599,17 @@ function ctxWindowOptions(cur) {
 function thinkOptions(local, cur) {
   cur = cur || "";
   const opts = local
-    ? [["", "Automatic (off)"], ["off", "Off (fastest)"], ["on", "On (slower, more careful)"]]
+    ? [["", "Automatic (off)"], ["off", "Off (fastest)"], ["on", "On (slower, more careful)"], ["xhigh", "Max (models with levels, like Qwen4)"]]
     : [["", "Automatic (medium)"], ["off", "Off (fastest)"], ["low", "Low"], ["medium", "Medium"], ["high", "High (slowest)"]];
   // a level saved for the cloud reads as On here, and On reads as Medium there
   if (local && ["low", "medium", "high"].includes(cur)) cur = "on";
   if (!local && cur === "on") cur = "medium";
+  if (!local && cur === "xhigh") cur = "high";
   return opts.map(([v, t]) => `<option value="${v}" ${cur === v ? "selected" : ""}>${t}</option>`).join("");
 }
 function thinkHint(local) {
   return local
-    ? "On: the model reasons before every reply and every tool step, shown in the chat as it happens. Better on hard coding work, many times slower to the first word. The think switch under the chat does the same."
+    ? "On: the model reasons before every reply and every tool step, shown in the chat as it happens. Better on hard coding work, many times slower to the first word. The think picker under the chat does the same, with the levels of the model that is running (Qwen4: Low, High, Max)."
     : "Models that reason (GLM, DeepSeek, Qwen3...) show their thinking in the chat as it happens. Short messages always get low. Higher means slower first words.";
 }
 

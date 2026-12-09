@@ -350,12 +350,15 @@ export async function refresh() {
   $(".git-pill").title = `Open the Git window: changes, history, branches, stashes, tags, remotes. (${name} may: ${(GIT_WORDS[s.git_level] || s.git_level).toLowerCase()})`;
   $(".speak").checked = !!s.voice?.autoplay && s.voice?.engine !== "none";
   $(".speak").disabled = s.voice?.engine === "none";
-  // think: on unless switched off; on this PC "Automatic" means off (llama.cpp has no levels, only on or off)
-  const r = p.reasoning || "", local = LOCAL_KINDS.includes(p.kind);
-  $(".think").checked = r === "" ? !local : !["off", "none"].includes(r);
-  $(".think-toggle").hidden = hermes;  // Hermes Agent runs its own model and settings
-  $(".think-toggle").title = `Think before answering (${local ? "on this PC: much slower to the first word, more careful on hard work" : "off = fastest"}). `
-    + "Levels are in Settings → Brain.";
+  // think: the levels the chosen model takes (Qwen4 on this PC: off/low/high/max; most local models: off/on; the
+  // cloud: off to high), with the saved setting shown as the nearest of them
+  const local = LOCAL_KINDS.includes(p.kind), think = st.think || { levels: [], level: "off" };
+  const sel = $(".think");
+  sel.innerHTML = think.levels.map((l) => `<option value="${l.value}">${l.label}</option>`).join("");
+  sel.value = think.level;
+  $(".think-toggle").hidden = hermes || think.levels.length < 2;  // Hermes Agent runs its own model and settings
+  $(".think-toggle").title = `How hard ${model || "the model"} thinks before answering. Higher is more careful on hard work and `
+    + `${local ? "on this PC much slower to the first word" : "slower to the first word"}; off is fastest. It changes with the model.`;
   return st;
 }
 
@@ -1128,13 +1131,10 @@ async function start() {
   });
   $(".speak").addEventListener("change", (e) => { ensureAudio(); post("/api/settings", { voice: { autoplay: e.target.checked } }).catch(() => {}); });
   $(".think").addEventListener("change", (e) => {
-    const p = app.state?.settings?.provider || {}, local = LOCAL_KINDS.includes(p.kind);
-    // a cloud level picked in Settings comes back when it's switched on again
-    if (!local && ["low", "medium", "high"].includes(p.reasoning)) localStorage.setItem("think_level", p.reasoning);
-    const on = local ? "on" : (localStorage.getItem("think_level") || "medium");
-    post("/api/settings", { provider: { reasoning: e.target.checked ? on : "off" } })
+    const before = app.state?.think?.level || "off";
+    post("/api/settings", { provider: { reasoning: e.target.value } })
       .then(() => refresh())
-      .catch((err) => { e.target.checked = !e.target.checked; toast(`Couldn't change thinking: ${err.message || err}`); });
+      .catch((err) => { e.target.value = before; toast(`Couldn't change thinking: ${err.message || err}`); });
   });
   // Voice volume + mute: live on the gain node, remembered in localStorage.
   const vol = $(".voice-volume"), mute = $(".voice-mute");

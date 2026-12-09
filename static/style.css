@@ -35,18 +35,26 @@ code, pre { font-family: var(--mono); }
   border-right: 1px solid var(--line); align-self: stretch; align-items: center; }
 .ai-name { font-size: 16px; font-weight: 600; letter-spacing: .01em; white-space: nowrap; overflow: hidden;
   text-overflow: ellipsis; max-width: 16ch; }
-.state-dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--ok); --glow: var(--ok);
+.state-dot { flex: none; position: relative; width: 9px; height: 9px; border-radius: 50%; background: var(--ok); --glow: var(--ok);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--glow) 18%, transparent); }
+/* the busy glow: a ring on its own layer that grows and fades. Only transform and opacity move, which the GPU does
+   without repainting; an animated box-shadow repainted the bar at the display's full rate (~10% of the GPU here) */
+.state-dot::after { content: ""; position: absolute; inset: -3px; border-radius: 50%; background: var(--glow);
+  opacity: 0; pointer-events: none; }
 .state-text { color: var(--muted); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   min-width: 0; max-width: 26ch; }
-.who[data-state="thinking"] .state-dot, .who[data-state="replying"] .state-dot { background: var(--accent); --glow: var(--accent); animation: state-pulse 1.4s ease-in-out infinite; }
-.who[data-state="working"] .state-dot { background: var(--accent-2); --glow: var(--accent-2); animation: state-pulse .9s ease-in-out infinite; }
-.who[data-state="waiting"] .state-dot { background: var(--warm); --glow: var(--warm); animation: state-pulse 1.8s ease-in-out infinite; }
+.who[data-state="thinking"] .state-dot, .who[data-state="replying"] .state-dot { background: var(--accent); --glow: var(--accent); animation: state-pulse 1.4s steps(17) infinite; }
+.who[data-state="thinking"] .state-dot::after, .who[data-state="replying"] .state-dot::after { animation: dot-ring 1.4s steps(17) infinite; }
+.who[data-state="working"] .state-dot { background: var(--accent-2); --glow: var(--accent-2); animation: state-pulse .9s steps(11) infinite; }
+.who[data-state="working"] .state-dot::after { animation: dot-ring .9s steps(11) infinite; }
+.who[data-state="waiting"] .state-dot { background: var(--warm); --glow: var(--warm); animation: state-pulse 1.8s steps(22) infinite; }
+.who[data-state="waiting"] .state-dot::after { animation: dot-ring 1.8s steps(22) infinite; }
 .who[data-state="waiting"] .state-text { color: var(--warm); }
 .who[data-state="error"] .state-dot { background: var(--danger); --glow: var(--danger); }
 .who:not([data-state="idle"]) .state-text { color: var(--accent-ink); }
-@keyframes state-pulse { 50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--glow) 0%, transparent); opacity: .65; } }
-@media (prefers-reduced-motion: reduce) { .state-dot { animation: none !important; } }
+@keyframes state-pulse { 50% { opacity: .65; } }
+@keyframes dot-ring { 0% { transform: scale(.6); opacity: .35; } 100% { transform: scale(1.7); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .state-dot, .state-dot::after { animation: none !important; } }
 .context { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 0 1 auto; }
 .pill { display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 11px; border-radius: 8px;
   background: transparent; border: 1px solid var(--line); color: var(--text); font-size: 13px; min-width: 0;
@@ -207,8 +215,8 @@ pre.log-box { max-height: 220px; overflow: auto; font-size: 11.5px; background: 
 .step.running { border-color: var(--accent); } .step.running .mark { color: var(--accent); }
 .meter { height: 6px; border-radius: 3px; background: var(--panel-2); overflow: hidden; }
 .meter i { display: block; height: 100%; background: var(--accent); border-radius: 3px; transition: width .6s; }
-.meter.busy i { width: 30% !important; animation: bar-busy 1.4s ease-in-out infinite alternate; }
-@keyframes bar-busy { from { margin-left: 0; } to { margin-left: 70%; } }
+.meter.busy i { width: 30% !important; animation: bar-busy 1.4s steps(17) infinite alternate; }
+@keyframes bar-busy { from { transform: translateX(0); } to { transform: translateX(233%); } }
 .vs a { color: var(--accent); }
 .voice-history { margin-top: 12px; }
 .history-list { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
@@ -262,15 +270,16 @@ pre.log-box { max-height: 220px; overflow: auto; font-size: 11.5px; background: 
 .tb-task.failed .tb-result { color: var(--danger); }
 .tb-time { margin-top: 3px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .tb-bar { position: relative; height: 5px; margin-top: 6px; border-radius: 3px; background: color-mix(in srgb, var(--text) 10%, transparent); overflow: hidden; }
-.tb-fill { height: 100%; width: 0; border-radius: 3px; transition: width .9s linear;
+.tb-fill { height: 100%; width: 100%; border-radius: 3px; transform: translateX(-100%); transition: transform .9s steps(5);
   /* stripes: this is an estimate, not reported progress */
   background-image: repeating-linear-gradient(45deg, rgba(255, 255, 255, .16) 0 6px, transparent 6px 12px),
     linear-gradient(90deg, color-mix(in srgb, var(--accent) 70%, var(--bg)), var(--accent)); }
 .tb-task.tb-over .tb-fill { background-image: repeating-linear-gradient(45deg, rgba(255, 255, 255, .16) 0 6px, transparent 6px 12px),
     linear-gradient(90deg, color-mix(in srgb, var(--warm) 70%, var(--bg)), var(--warm)); }
-.tb-bar.tb-indeterminate .tb-fill { width: 35%; position: absolute; animation: tb-slide 1.4s ease-in-out infinite; }
-@keyframes tb-slide { 0% { left: -35%; } 100% { left: 100%; } }
-@media (prefers-reduced-motion: reduce) { .tb-bar.tb-indeterminate .tb-fill { animation: none; left: 0; width: 100%; opacity: .4; } .tb-fill { transition: none; } }
+.tb-bar.tb-indeterminate .tb-fill { width: 35%; position: absolute; left: 0; transform: translateX(-100%); transition: none;
+  animation: tb-slide 1.4s steps(28) infinite; }
+@keyframes tb-slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(286%); } }
+@media (prefers-reduced-motion: reduce) { .tb-bar.tb-indeterminate .tb-fill { animation: none; transform: none; width: 100%; opacity: .4; } .tb-fill { transition: none; } }
 .tb-output { margin-top: 4px; font-size: 12px; }
 .tb-output summary { cursor: pointer; color: var(--muted); }
 .tb-output pre { max-height: 240px; overflow: auto; white-space: pre-wrap; background: var(--bg); padding: 6px; border-radius: 6px; margin: 4px 0 0; font-family: var(--mono); }
@@ -327,7 +336,7 @@ body.sessions-closed .sessions { margin-left: -236px; opacity: 0; pointer-events
 .sess-item.active .sess-title { color: var(--text); font-weight: 600; }
 .sess-meta { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .sess-folder { font-family: var(--mono); font-size: 10.5px; }
-.sess-item.busy .sess-title::after { content: " ●"; color: var(--accent); animation: state-pulse 1.4s ease-in-out infinite; }
+.sess-item.busy .sess-title::after { content: " ●"; color: var(--accent); animation: state-pulse 1.4s steps(17) infinite; }
 .sess-item.waiting .sess-title::after { color: var(--warm); }
 .sess-x { flex: none; border: none; background: none; color: var(--muted); opacity: .45; font-size: 15px; line-height: 1; padding: 2px 6px; border-radius: 5px; }
 .sess-item:hover .sess-x, .sess-x:focus-visible { opacity: 1; }
@@ -340,7 +349,7 @@ body.sessions-closed .sessions { margin-left: -236px; opacity: 0; pointer-events
 .thinking summary { cursor: pointer; font-size: 12px; user-select: none; }
 .thinking .think-text { white-space: pre-wrap; overflow-wrap: anywhere; font-style: italic; margin-top: 3px; max-height: 220px; overflow-y: auto;
   color: color-mix(in srgb, var(--text) 62%, transparent); line-height: 1.45; }
-.thinking.streaming summary::after { content: " …"; animation: state-pulse 1.4s ease-in-out infinite; }
+.thinking.streaming summary::after { content: " …"; animation: state-pulse 1.4s steps(17) infinite; }
 
 /* ---------------------------------------------------------------- the code panel (code_view.js) */
 .code-view { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--bg); }
@@ -378,7 +387,7 @@ body.sessions-closed .sessions { margin-left: -236px; opacity: 0; pointer-events
 .cv-lsp.has-errors .cv-lsp-text { color: #f14c4c; }
 .cv-lsp.has-warnings .cv-lsp-text { color: #cca700; }
 .cv-lsp.missing .cv-lsp-text, .cv-lsp.needs_setup .cv-lsp-text, .cv-lsp.failed .cv-lsp-text { color: var(--warm); }
-.cv-lsp.installing .cv-lsp-text, .cv-lsp.starting .cv-lsp-text { animation: state-pulse 1.4s ease-in-out infinite; }
+.cv-lsp.installing .cv-lsp-text, .cv-lsp.starting .cv-lsp-text { animation: state-pulse 1.4s steps(17) infinite; }
 .cv-lsp-small { padding: 0 6px; opacity: .55; }
 .cv-lsp-small:hover { opacity: 1; }
 .cv-tab { display: inline-flex; gap: 6px; align-items: center; }
@@ -437,7 +446,7 @@ body.sessions-closed .sessions { margin-left: -236px; opacity: 0; pointer-events
 .ch-item, .ch-act { display: flex; align-items: center; gap: 10px; text-align: left; border: 1px solid transparent; background: none; padding: 7px 8px; border-radius: 8px; }
 .ch-item:hover, .ch-act:hover { background: var(--panel-2); border-color: var(--line); }
 .ch-item.on { background: var(--accent-soft); }
-.ch-busy { color: var(--accent); margin-left: auto; animation: state-pulse 1.4s ease-in-out infinite; }
+.ch-busy { color: var(--accent); margin-left: auto; animation: state-pulse 1.4s steps(17) infinite; }
 .ch-busy.waiting { color: var(--warm); }
 .ch-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
 .ch-text span { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

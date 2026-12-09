@@ -183,7 +183,9 @@ function tickOne(root) {
   if (!start) return;
   const view = progressView(Date.now() - start, Number(root.dataset.expected) || null);
   const fill = root.querySelector(".tb-fill");
-  if (fill && view.fraction != null) fill.style.width = `${(view.fraction * 100).toFixed(1)}%`;
+  // slid, not resized: a transform moves on the GPU without repainting (style.css .tb-fill)
+  if (fill && view.fraction != null) fill.style.transform = `translateX(${((view.fraction - 1) * 100).toFixed(1)}%)`;
+  else if (fill) fill.style.transform = "";
   root.classList.toggle("tb-over", view.over);
   const time = root.querySelector(".tb-time");
   if (time) time.textContent = view.text;

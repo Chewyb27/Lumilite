@@ -28,12 +28,15 @@ Lumilite.exe
       |-- mind_store.rs  memories, knowledge, journal, thoughts (JSON files)
       \-- events.rs      live feed for the mind map  <- mindviz.rs (nodes, meaning map)
     voice.rs + model_fetch.rs   voice setup (bundled uv), model downloads, the speech engine process
-    tts.rs (engines/chatterbox_server.py | Fish Audio)   discord.rs (gateway client) + guard.rs
+    zonos.rs   the voice copied from a clip: bin\zonos3\zonos3-server (ZONOS3-Mini, C++), on the processor
+    tts.rs (engines/chatterbox_server.py | zonos.rs | Fish Audio)   discord.rs (gateway client) + guard.rs
     keystore.rs -> Windows Credential Manager (Win32)    storage.rs + paths.rs (where things go)
 ```
 
 The two voice engines (`engines/chatterbox_server.py`, `engines/voice_design.py`) are the only Python left: they
 run PyTorch models, in private environments that `uv` installs into the voice folder. The app itself has no Python.
+The third, ZONOS3 (`src/zonos.rs`), is native: its server and tool ship in `bin\zonos3\` (built from a pinned commit by
+`scripts/build_zonos3.ps1`) and only its model files are downloaded.
 
 ## A turn
 
@@ -258,7 +261,7 @@ Two folders, chosen at first-run setup (`paths.rs`, `storage.rs`; the choice is 
   conversations, personality sheet and its undo, recall tally), `avatars\`, `voices\`, `uploads\`, `shots\`,
   `task_times.json`, `lumilite.log`.
 - voice (default `%LOCALAPPDATA%\LumiNite\components\`): `python\`, `chatterbox\`, `voicedesign\`, `cache\`,
-  `models\{speech,design}\`, logs.
+  `models\{speech,design}\`, `zonos3\` (ZONOS3 model files and its log), logs.
 
 Plain files the user can read, back up or delete. Keys: Windows Credential Manager.
 

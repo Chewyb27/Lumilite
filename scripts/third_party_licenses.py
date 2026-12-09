@@ -19,12 +19,23 @@ VENDORED = [("three.js r169", "static/vendor/three/LICENSE"), ("@pixiv/three-vrm
             ("marked", "static/vendor/marked/LICENSE.md"), ("DOMPurify (used under Apache-2.0)", "static/vendor/dompurify/LICENSE"),
             ("CodeMirror 6 and Lezer (the code tab's editor)", "static/vendor/codemirror/LICENSE")]
 UV_VERSION = "0.13.7"  # keep in step with scripts/build_windows.ps1
+ZONOS3_COMMIT = "77a3bafdeb2eb2b99d1c15d2bf3339b6062bfc74"  # keep in step with scripts/build_zonos3.ps1
+GGML_COMMIT = "a05c9922613c6a2230dbb1d0de679519ecafb4f0"    # ZONOS3's ggml submodule at that commit
 # texts fetched once and kept in scripts/.licenses_cache.json (so the build needs no network): uv, and crates whose
 # published package has no licence file (webview2-com: MIT, the text from its repository)
 FETCHED = {
     "uv": [("LICENSE-MIT", f"https://raw.githubusercontent.com/astral-sh/uv/{UV_VERSION}/LICENSE-MIT"),
            ("LICENSE-APACHE", f"https://raw.githubusercontent.com/astral-sh/uv/{UV_VERSION}/LICENSE-APACHE")],
     "webview2-com": [("LICENSE (from github.com/wravery/webview2-rs)", "https://raw.githubusercontent.com/wravery/webview2-rs/main/LICENSE")],
+    # the voice server built by scripts/build_zonos3.ps1 (keep the commits in step with it): ZONOS3 itself, the parts
+    # its NOTICE lists that are compiled into the server, ggml and the text normaliser
+    "zonos3": [("LICENSE", f"https://raw.githubusercontent.com/Zyphra/ZONOS3-Mini/{ZONOS3_COMMIT}/LICENSE"),
+               ("NOTICE", f"https://raw.githubusercontent.com/Zyphra/ZONOS3-Mini/{ZONOS3_COMMIT}/NOTICE"),
+               ("nemo-Apache-2.0.txt", f"https://raw.githubusercontent.com/Zyphra/ZONOS3-Mini/{ZONOS3_COMMIT}/third_party/licenses/nemo-Apache-2.0.txt"),
+               ("sacremoses-MIT.txt", f"https://raw.githubusercontent.com/Zyphra/ZONOS3-Mini/{ZONOS3_COMMIT}/third_party/licenses/sacremoses-MIT.txt"),
+               ("unicode-3.0.txt", f"https://raw.githubusercontent.com/Zyphra/ZONOS3-Mini/{ZONOS3_COMMIT}/third_party/licenses/unicode-3.0.txt"),
+               ("ggml LICENSE", f"https://raw.githubusercontent.com/ggml-org/ggml/{GGML_COMMIT}/LICENSE"),
+               ("zyphra-textnorm LICENSE", "https://raw.githubusercontent.com/Zyphra/zyphra-textnorm/v0.3.2/LICENSE")],
 }
 
 
@@ -102,6 +113,7 @@ def build():
     for title, rel in VENDORED:
         section(title, "", [(os.path.basename(rel), open(os.path.join(ROOT, rel), encoding="utf-8").read().strip())])
     section(f"uv {UV_VERSION} (Astral; bundled as bin/uv.exe)", "MIT OR Apache-2.0", fetched("uv"))
+    section(f"ZONOS3-Mini {ZONOS3_COMMIT[:7]} (Zyphra; bundled as bin/zonos3: zonos3-server, zonos3-cli, ggml)", "MIT", fetched("zonos3"))
     return "\n".join(parts).replace("\r\n", "\n") + "\n", missing
 
 

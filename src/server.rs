@@ -11,7 +11,7 @@
 use crate::settings::s;
 use crate::{
     agent, animations, approvals, characters, checkpoints, conversations, discord, events, git_ui, gitdrv, hermes, keystore, llm, local_models, local_plan, local_server, lsp, mind_store, mindviz, paths, persona, settings, shots, storage, sys, tools,
-    tts, turns, update, uploads, voice, voice_history,
+    tts, turns, update, uploads, voice, voice_history, zonos,
 };
 use base64::Engine;
 use serde_json::{Value, json};
@@ -915,6 +915,40 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
             };
             std::fs::write(&path, &wav).map_err(|e| err(500, e.to_string()))?;
             ok(json!({"saved": true, "path": path, "seconds": ((wav.len() as f64 - 44.0) / 48000.0 * 10.0).round() / 10.0}))
+        }
+        // ------------------------------------------------ the voice copied from a clip (zonos.rs)
+        (Get, ["voice", "zonos3"]) => ok(zonos::status()),
+        (Post, ["voice", "zonos3", action]) => {
+            match *action {
+                "setup" => zonos::start_setup().map_err(bad)?,
+                "pause" => zonos::pause(),
+                "remove" => {
+                    zonos::remove(None);
+                    if s(&settings::load(), &["voice", "engine"]) == "zonos3" {
+                        let _ = settings::update(&json!({"voice": {"engine": "none"}}));
+                    }
+                }
+                "remove-copier" => zonos::remove(Some("copy")),
+                "make" => {
+                    let b = read_json(req)?;
+                    let source = b["source"].as_str().unwrap_or("fish");
+                    let file = if source == "file" {
+                        // LUMINITE_TEST_OPEN_FILE: tests name the file instead of a dialog nobody can answer
+                        match std::env::var_os("LUMINITE_TEST_OPEN_FILE") {
+                            Some(f) => Some(PathBuf::from(f)),
+                            None => rfd::FileDialog::new().set_title("Choose a clip of the voice (WAV, 20-60 seconds of one person speaking)").add_filter("WAV audio", &["wav"]).pick_file(),
+                        }
+                    } else {
+                        None
+                    };
+                    if source == "file" && file.is_none() {
+                        return Ok(ok(zonos::status()));
+                    }
+                    zonos::make_voice(source, file).map_err(bad)?
+                }
+                _ => return Err(bad("setup, pause, remove, remove-copier or make")),
+            }
+            ok(zonos::status())
         }
         (Post, ["tts"]) => {
             let b = read_json(req)?;

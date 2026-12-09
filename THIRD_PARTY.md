@@ -34,6 +34,7 @@ Lumilite must be legally distributable in at least New Zealand, the United State
 | CodeMirror 6 and its Lezer grammars (`static/vendor/codemirror`, built by `tools/codemirror`) | MIT | The code tab's editor and syntax colouring -- every bundled package's LICENSE kept alongside |
 
 | uv (Astral, `bin/uv.exe`) | MIT OR Apache-2.0 | Sets up the optional voice engines with a private Python, so the user's PC needs none |
+| ZONOS3-Mini server and tool (Zyphra, `bin/zonos3/`), with ggml (MIT) and zyphra-textnorm (Apache-2.0, ports NVIDIA NeMo grammars) | MIT | The voice copied from a clip (src/zonos.rs). Built from a pinned commit by `scripts/build_zonos3.ps1`; ships with the Microsoft C++ runtime DLLs it needs (Visual C++ redistributable files) |
 | Preset voice samples (`assets/voices/reina.wav`, `neri.wav`, `ember.wav`) | Ours, MIT like the code | Synthetic: made from each preset's written description (`src/characters.rs`) with the Qwen3-TTS VoiceDesign model (Apache-2.0, whose outputs carry no restriction). No recording of any real person. |
 | Preset avatars (`assets/avatars/reina.vrm`, `neri.vrm`, `ember.vrm`) | Ours (author: Chewy); VRM 1.0 licence fields set to: anyone may use, commercial use allowed, redistribution and modification allowed, credit required; sexual, violent, political and antisocial use not allowed | Made by the author: their own VRoid Studio exports (VRoid Studio's preset parts may be used in models for any purpose, commercial included), refined and repainted with the author's own Blender tools. Packed for shipping with `scripts/pack_avatar.py`. No third-party marketplace items. |
 
@@ -47,6 +48,7 @@ are only for Linux builds of wry and are not compiled into the Windows app.
 | --- | --- | --- |
 | chatterbox-tts (Resemble AI) | MIT (code **and** weights) | Default local voice; runs in its own venv with PyTorch (BSD-3-Clause) |
 | qwen-tts + Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign (Alibaba Qwen) | Apache-2.0 (code **and** weights) | Voice design: turns the user's written description into the one sample Chatterbox clones; its own venv |
+| Zyphra/ZONOS3-Mini model files (`backbone-ptq`, `zac-keep2`; `zac-encoder`, `ssl-teacher` only when copying a voice) | Apache-2.0 (weights) | The voice copied from a clip. Pinned Hugging Face revision, each file checked against its SHA-256. A voice copied from a Fish Audio clip stays under Fish Audio's non-commercial terms, and the UI says so |
 
 ## Downloaded only when the user asks (the code tab's "Get ..." button), into the components folder
 

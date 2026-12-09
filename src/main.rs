@@ -48,6 +48,7 @@ mod update;
 mod uploads;
 mod vision;
 mod voice;
+mod zonos;
 mod voice_history;
 mod websearch;
 mod zip;

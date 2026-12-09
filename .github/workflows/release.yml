@@ -32,6 +32,11 @@ jobs:
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # the ZONOS3 voice server takes ~10 minutes to build: reuse it until its pinned commit or flags change
+      - uses: actions/cache@v4
+        with:
+          path: vendor/zonos3/bin
+          key: zonos3-${{ hashFiles('scripts/build_zonos3.ps1') }}
       - name: Inno Setup
         shell: pwsh
         run: |

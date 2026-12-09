@@ -699,8 +699,10 @@ pub fn autostart() {
                 log(&WARNING.lock().unwrap());
             }
         }
-        if settings::s(&st, &["voice", "engine"]) == "chatterbox" {
-            voice::warm_up();
+        match settings::s(&st, &["voice", "engine"]) {
+            "chatterbox" => voice::warm_up(),
+            "zonos3" => crate::zonos::warm_up(),
+            _ => {}
         }
     });
 }

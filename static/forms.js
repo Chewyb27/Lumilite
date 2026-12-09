@@ -233,6 +233,10 @@ export function voiceForm(el, st) {
       <span>You describe the voice in words and it's designed for you -- no recordings of anyone needed. Everything runs on
       this PC and is free (Chatterbox and Qwen3-TTS, MIT / Apache-2.0). Needs a one-time download, set up below; a
       graphics card makes it faster but isn't required.</span></div>
+    <div class="level${v.engine === "zonos3" ? " on" : ""}" data-e="zonos3"><b>A voice on this PC, copied from Fish Audio</b>
+      <span>Sounds much closer to Fish Audio than Chatterbox, but runs on this PC's processor: free, private and works
+      offline. Each character's voice is copied once from a clip of their Fish Audio voice (or a designed voice, or a
+      WAV file). ZONOS3-Mini by Zyphra (MIT / Apache-2.0); needs no graphics card.</span></div>
     <div class="level${v.engine === "fish" ? " on" : ""}" data-e="fish"><b>Fish Audio (cloud, optional)</b>
       <span>Much better, more natural sound than the voice on this PC. Their service, your API key, plus a voice made on
       their website from a short clip. <b class="bad-text">Fish Audio's voice models are licensed for non-commercial use
@@ -260,6 +264,7 @@ export function voiceForm(el, st) {
         </div>
      </div>
     </div>
+    <div class="z3" ${v.engine === "zonos3" ? "" : "hidden"}><p class="hint">Checking this PC…</p></div>
     <div class="fish" ${v.engine === "fish" ? "" : "hidden"}>
       <div class="howto"><b>Much better quality, with one extra step.</b> Fish Audio's voices sound significantly more
         natural than the voice on this PC, but Fish Audio needs a voice reference made on its own website first:
@@ -291,10 +296,89 @@ export function voiceForm(el, st) {
     qa(el, ".level").forEach((x) => x.classList.toggle("on", x === l));
     q(el, ".cb").hidden = engine !== "chatterbox";
     q(el, ".fish").hidden = engine !== "fish";
+    q(el, ".z3").hidden = engine !== "zonos3";
     // choosing an engine is saved straight away, so replies use it without another button to find
     saveSettings({ voice: { engine } }).then(afterSettingsChange).catch((e) => toast(e.message));
     if (engine === "chatterbox") followSetup(true);
+    if (engine === "zonos3") followZ();
   }));
+
+  // ---- the voice copied from a clip (ZONOS3): set up once, then copy each character's voice
+  const z3 = q(el, ".z3");
+  let zTick = null;
+  const zAct = async (action, body) => {
+    try { renderZ(await post(`/api/voice/zonos3/${action}`, body)); }
+    catch (e) { toast(e.message, 9000); }
+    followZ();
+  };
+  const ago = (t) => t ? new Date(t * 1000).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "";
+  function renderZ(st) {
+    const job = st.job || {}, running = job.state === "running", src = st.sources || {}, vo = st.voice || {};
+    let html = "";
+    if (!st.cpu_ok) {
+      html = `<div class="warn">This PC's processor is too old for this voice (it needs AVX2, which processors have had since about 2015). Chatterbox or Fish Audio will work instead.</div>`;
+    } else if (!st.programs) {
+      html = `<div class="warn">This copy of Lumilite is missing its voice programs. Reinstall Lumilite from the download page; ${nm()} and their memories are kept.</div>`;
+    } else if (!st.installed || (job.kind === "setup" && job.state !== "done" && job.state !== "idle")) {
+      const meter = running && job.total_bytes ? `<div class="meter"><i style="width:${Math.min(97, Math.round(100 * job.done_bytes / job.total_bytes))}%"></i></div>
+        <span class="hint">${gb(job.done_bytes || 0)} of ${gb(job.total_bytes)}</span>` : running ? `<div class="meter busy"><i style="width:100%"></i></div>` : "";
+      html = `<h4>Set up this voice</h4>
+        <p class="hint">Downloads the voice model (about <b>${st.speak_gb} GB</b>) into <code>${esc(st.folder || "")}</code>
+          (this drive has ${st.free_gb ?? "?"} GB free). Copying a voice later downloads the voice copier once (about ${st.copy_gb} GB more).</p>
+        ${running ? `<p class="hint">${esc(job.stage || "")}…</p>${meter}<div class="row"><button class="z-pause">Pause</button></div>` : ""}
+        ${job.state === "failed" && job.kind === "setup" ? `<div class="warn">${esc(job.error)}</div>` : ""}
+        ${job.state === "paused" && job.kind === "setup" ? `<p class="hint">Paused. Nothing downloaded so far is lost.</p>` : ""}
+        ${running ? "" : `<div class="row" style="margin-top:8px"><button class="primary z-setup">${job.state === "paused" || job.state === "failed" ? "Continue" : "Set up"}</button></div>`}`;
+    } else {
+      const svc = { ready: "The voice is running.", starting: "The voice is starting up…", stopped: "It starts by itself when it's needed." }[st.service?.state] || "";
+      const how = { fish: "their Fish Audio voice", designed: "the designed voice", file: "a WAV file" }[vo.about?.source] || "a clip";
+      const making = running && job.kind === "make";
+      const secs = making ? Math.round(Date.now() / 1000 - (job.copy_started || job.started)) : 0;
+      const meter = making && job.total_bytes ? `<div class="meter"><i style="width:${Math.min(97, Math.round(100 * job.done_bytes / job.total_bytes))}%"></i></div>
+        <span class="hint">${gb(job.done_bytes || 0)} of ${gb(job.total_bytes)}</span>` : making ? `<div class="meter busy"><i style="width:100%"></i></div><span class="hint">${secs}s</span>` : "";
+      html = `<p class="hint"><span class="ok-text">Set up on this PC.</span> ${esc(svc)}
+          <a href="#" class="z-remove">Remove</a>${st.copier ? ` · <a href="#" class="z-remove-copier">Remove the voice copier (${st.copy_gb} GB)</a>` : ""}</p>
+        <h4>${nm()}'s voice</h4>
+        <p class="hint">${vo.ready ? `Copied from ${how}${vo.about?.made ? ` on ${ago(vo.about.made)}` : ""}.` : `Not copied yet. ${nm()} needs a voice copied from a clip before they can speak.`}
+          ${vo.stale ? ` <b>The Fish Audio voice id has changed since: copy it again to use the new one.</b>` : ""}</p>
+        ${making ? `<p class="hint">${esc(job.stage || "")}…</p>${meter}<div class="row"><button class="z-pause">Stop</button></div>` : `
+        <div class="row">
+          <button class="${vo.ready ? "" : "primary "}z-make" data-src="fish" ${src.fish ? "" : "disabled"}>Copy from Fish Audio</button>
+          <button class="z-make" data-src="designed" ${src.designed ? "" : "disabled"}>Copy the designed voice</button>
+          <button class="z-make" data-src="file">Choose a WAV file…</button>
+        </div>
+        <p class="hint">${src.fish ? `Fish Audio reads a 45-second script in ${nm()}'s Fish voice (one request on your Fish key), and that clip is copied: a few minutes on the processor.`
+          : src.fish_id ? "To copy from Fish Audio, add your Fish Audio key under Keys." : `To copy from Fish Audio, put ${nm()}'s Fish Audio voice id in the Fish Audio option below Voice first.`}
+          ${st.copier ? "" : ` The first copy also downloads the voice copier (about ${st.copy_gb} GB), once.`}
+          A voice copied from Fish Audio is, like Fish Audio itself, for non-commercial use only.</p>`}
+        ${job.state === "failed" && job.kind === "make" ? `<div class="warn">${esc(job.error)}</div>` : ""}
+        ${vo.ready ? `<div class="row" style="margin-top:10px"><button class="try">Hear ${nm()}</button><span class="hint try-msg"></span></div>` : ""}`;
+    }
+    z3.innerHTML = html;
+    q(z3, ".z-setup")?.addEventListener("click", () => zAct("setup"));
+    q(z3, ".z-pause")?.addEventListener("click", () => zAct("pause"));
+    qa(z3, ".z-make").forEach((b) => b.addEventListener("click", () => zAct("make", { source: b.dataset.src })));
+    q(z3, ".z-remove")?.addEventListener("click", async (e) => {
+      e.preventDefault();
+      if (!confirm("Remove this voice's model files from this PC (about 1-7 GB)? Copied voices are kept with their characters.")) return;
+      await zAct("remove");
+      await afterSettingsChange();
+    });
+    q(z3, ".z-remove-copier")?.addEventListener("click", (e) => {
+      e.preventDefault();
+      if (confirm(`Remove the voice copier (${st.copy_gb} GB)? Voices already copied keep working; copying another one downloads it again.`)) zAct("remove-copier");
+    });
+    q(z3, ".try")?.addEventListener("click", tryVoice);
+  }
+  async function followZ() {
+    clearTimeout(zTick);
+    if (!el.isConnected || engine !== "zonos3") return;
+    let st;
+    try { st = await get("/api/voice/zonos3"); } catch (e) { z3.innerHTML = `<p class="bad-text">${esc(e.message)}</p>`; return; }
+    renderZ(st);
+    if (st.job?.state === "running" || st.service?.state === "starting") zTick = setTimeout(followZ, 1500);
+  }
+  if (engine === "zonos3") followZ();
   qa(el, ".idea").forEach((b) => b.addEventListener("click", () => { q(el, ".design-prompt").value = b.dataset.v; }));
   const msg = (t) => { q(el, ".design-msg").textContent = t; };
   const logBox = q(el, ".design-log");
@@ -477,13 +561,14 @@ export function voiceForm(el, st) {
         fish_model: (q(el, ".fish-model").value === "other" ? q(el, ".fish-model-name").value.trim() : q(el, ".fish-model").value) || FISH_DEFAULT } });
     },
   };
-  qa(el, ".try").forEach((b) => b.addEventListener("click", async () => {
-    const note = b.parentElement.querySelector(".try-msg");
+  async function tryVoice(e) {
+    const note = e.currentTarget.parentElement.querySelector(".try-msg");
     await form.save();
     note.textContent = "One moment… (the first line after starting takes longest)";
     await speak(app.state?.settings?.name ? `Hi, I'm ${app.state.settings.name}. This is what I sound like.` : "Hi. This is what I sound like.");
     note.textContent = "";
-  }));
+  }
+  qa(el, ".try").forEach((b) => b.addEventListener("click", tryVoice));
   return form;
 }
 

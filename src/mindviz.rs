@@ -442,6 +442,7 @@ fn services() -> Vec<Value> {
         vec![(pname.into(), "Thinking models", where_, "llm", format!("the model: {}", if model.is_empty() { "(not set)" } else { model }))];
     match s(&st, &["voice", "engine"]) {
         "chatterbox" => out.push(("Chatterbox".into(), "Voice", "PC", "tts", "the local voice (Chatterbox, MIT)".into())),
+        "zonos3" => out.push(("ZONOS3".into(), "Voice", "PC", "tts", "the local voice, copied from a clip (ZONOS3-Mini, MIT / Apache-2.0)".into())),
         "fish" => out.push(("Fish Audio".into(), "Voice", "cloud", "tts", "the voice, from Fish Audio".into())),
         _ => {}
     }

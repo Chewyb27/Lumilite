@@ -14,7 +14,7 @@ pub const ENGINES: &[&str] = &["builtin", "hermes"];
 pub const PROVIDERS: &[&str] = &["nim", "openai", "local", "ollama", "llamacpp", "lmstudio"];
 /// "local" is the model Lumilite runs itself (Settings -> This PC, local_server.rs); the others are servers the user runs.
 pub const LOCAL_PROVIDERS: &[&str] = &["local", "ollama", "llamacpp", "lmstudio"];
-pub const VOICE_ENGINES: &[&str] = &["none", "chatterbox", "fish"];
+pub const VOICE_ENGINES: &[&str] = &["none", "chatterbox", "zonos3", "fish"];
 pub const FALLBACK_NAME: &str = "your AI";
 
 pub fn defaults() -> Value {

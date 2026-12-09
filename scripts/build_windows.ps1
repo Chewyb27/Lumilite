@@ -1,7 +1,8 @@
 # Builds Lumilite for Windows:
 #   dist\Lumilite\Lumilite.exe          the app folder (portable)
 #   dist\Lumilite-Setup-<version>.exe    the one-file installer people download (needs Inno Setup 6)
-# Needs the Rust toolchain (rustup, MSVC build tools). Run:
+# Needs the Rust toolchain (rustup, MSVC build tools) and git; the ZONOS3 voice server is built from source the first
+# time (scripts/build_zonos3.ps1, about 10 minutes) and reused after that. Run:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build_windows.ps1      (or double-click build.bat)
 # ASCII + CRLF on purpose: Windows PowerShell 5.1 misreads UTF-8 punctuation.
 #   -SkipTests       build without running the tests (only for a quick local look)
@@ -61,6 +62,10 @@ if ($have -notlike "uv $UvVersion*") {
     Copy-Item (Get-ChildItem $tmp -Recurse -Filter uv.exe | Select-Object -First 1).FullName $uvExe -Force
 }
 
+Write-Host "==> ZONOS3 voice server (bundled as bin\zonos3)"
+& powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build_zonos3.ps1
+if ($LASTEXITCODE -ne 0) { throw "the ZONOS3 build failed" }
+
 Write-Host "==> App folder"
 $app = "dist\Lumilite"
 if (Test-Path $app) { Remove-Item -Recurse -Force $app }
@@ -73,6 +78,8 @@ Copy-Item assets\voices\*.wav "$app\assets\voices"
 New-Item -ItemType Directory -Force "$app\assets\avatars" | Out-Null
 Copy-Item assets\avatars\*.vrm "$app\assets\avatars"
 Copy-Item $uvExe "$app\bin\uv.exe"
+New-Item -ItemType Directory -Force "$app\bin\zonos3" | Out-Null
+Copy-Item vendor\zonos3\bin\* "$app\bin\zonos3" -Exclude stamp.txt
 Copy-Item LICENSE, THIRD_PARTY.md, THIRD_PARTY_LICENSES.txt $app
 Get-ChildItem -Recurse "$app\engines" -Filter "__pycache__" | Remove-Item -Recurse -Force
 $mb = [math]::Round(((Get-ChildItem -Recurse $app | Measure-Object Length -Sum).Sum / 1MB), 1)

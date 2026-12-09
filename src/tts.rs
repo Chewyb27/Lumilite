@@ -4,10 +4,12 @@
 //!               clip designed from the user's written description. Nobody's voice is ever recorded or uploaded.
 //!   fish        Fish Audio's cloud API, user-opted. Their weights are CC-BY-NC-SA (non-commercial); the UI says so
 //!               at the point of choice and needs an explicit acknowledgement before it is used.
+//!   zonos3      ZONOS3-Mini on the processor (zonos.rs), speaking in a voice copied once from a clip: usually the
+//!               character's Fish Audio voice reading a script, so it sounds close to Fish but runs here, free.
 
 use crate::net::{self, Profile};
 use crate::settings::{b, s};
-use crate::{events, keystore, paths, voice};
+use crate::{events, keystore, paths, voice, zonos};
 use base64::Engine;
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -33,6 +35,7 @@ pub fn synthesize(text: &str, st: &Value) -> Result<(Vec<u8>, &'static str), Str
         "chatterbox" => chatterbox(&text, reference_path(st)),
         "fish" if !b(st, &["voice", "fish_nc_ack"], false) => Err("Fish Audio is non-commercial; confirm that in Settings -> Voice first.".into()),
         "fish" => fish(&text, st),
+        "zonos3" => zonos::speak(&text),
         _ => Err("Voice is off.".into()),
     };
     events::emit("speak", json!({"phase": "end"}));
@@ -155,11 +158,46 @@ fn wav_bytes(ch: u16, rate: u32, bits: u16, pcm: &[u8]) -> Vec<u8> {
 const FISH_DEFAULT_MODEL: &str = "s2.1-pro-free";
 
 fn fish(text: &str, st: &Value) -> Result<(Vec<u8>, &'static str), String> {
+    fish_as(text, st, "mp3").map(|b| (b, "audio/mpeg"))
+}
+
+/// The character's Fish Audio voice reading `text`, as a WAV (for copying the voice to the engine on this PC).
+pub fn fish_clip(text: &str, st: &Value) -> Result<Vec<u8>, String> {
+    if !b(st, &["voice", "fish_nc_ack"], false) {
+        return Err("Fish Audio is non-commercial; confirm that in the Fish Audio section of Settings -> Voice first.".into());
+    }
+    fish_as(text, st, "wav")
+}
+
+/// Join WAV clips of the same format into one, with a short pause between them.
+pub fn join_wavs(wavs: &[Vec<u8>]) -> Result<Vec<u8>, String> {
+    if wavs.len() == 1 {
+        return Ok(wavs[0].clone());
+    }
+    let mut pcm: Vec<u8> = vec![];
+    let mut format: Option<(u16, u32, u16)> = None;
+    for w in wavs {
+        let (fmt, data) = wav_pcm(w).ok_or("The voice sent audio this couldn't read.")?;
+        if format.is_some_and(|f| f != fmt) {
+            return Err("The voice changed its audio format mid-way; try again.".into());
+        }
+        format = Some(fmt);
+        let (ch, rate, bits) = fmt;
+        if !pcm.is_empty() {
+            pcm.extend(std::iter::repeat_n(0u8, (rate as usize * 25 / 100) * ch as usize * (bits as usize / 8)));
+        }
+        pcm.extend_from_slice(data);
+    }
+    let (ch, rate, bits) = format.ok_or("nothing was spoken")?;
+    Ok(wav_bytes(ch, rate, bits, &pcm))
+}
+
+fn fish_as(text: &str, st: &Value, format: &str) -> Result<Vec<u8>, String> {
     let key = keystore::get_secret("fish");
     if key.is_empty() {
         return Err("Add your Fish Audio key under Keys.".into());
     }
-    let mut body = json!({"text": text, "format": "mp3"});
+    let mut body = json!({"text": text, "format": format});
     let rid = s(st, &["voice", "fish_reference_id"]);
     if !rid.is_empty() {
         body["reference_id"] = json!(rid);
@@ -175,7 +213,7 @@ fn fish(text: &str, st: &Value) -> Result<(Vec<u8>, &'static str), String> {
     if code != 200 {
         return Err(fish_error(code, &net::text(&mut r), model));
     }
-    net::bytes(&mut r, 64 << 20).map(|b| (b, "audio/mpeg")).map_err(|e| e.to_string())
+    net::bytes(&mut r, 64 << 20).map_err(|e| e.to_string())
 }
 
 /// What went wrong with Fish Audio, in plain words, with Fish's own message when it sent one.

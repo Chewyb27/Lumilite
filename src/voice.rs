@@ -815,9 +815,11 @@ fn design_line(line: &str) {
     }
 }
 
+/// Stop both local voices (this one and zonos.rs) and anything they were setting up.
 pub fn shutdown() {
     pause_setup();
     stop_service();
+    crate::zonos::shutdown();
 }
 
 #[cfg(test)]

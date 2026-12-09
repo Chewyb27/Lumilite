@@ -59,6 +59,13 @@ fn server_exe() -> PathBuf {
 fn model_path(m: &local_plan::Model) -> PathBuf {
     models_dir().join(m.file)
 }
+/// The chat template inside the downloaded file of the catalog model with this server name (think.rs reads the
+/// thinking levels it takes from it).
+pub fn chat_template(api_name: &str) -> Option<String> {
+    let m = local_plan::CATALOG.iter().find(|m| m.api_name == api_name)?;
+    crate::think::gguf_template(&model_path(m))
+}
+
 /// A model's second file (the engram table), if it has one.
 fn extra_path(m: &local_plan::Model) -> Option<PathBuf> {
     m.extra.as_ref().map(|(name, _, _)| models_dir().join(name))

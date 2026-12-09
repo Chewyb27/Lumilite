@@ -357,6 +357,9 @@ export async function refresh() {
   sel.innerHTML = think.levels.map((l) => `<option value="${l.value}">${l.label}</option>`).join("");
   sel.value = think.level;
   $(".think-toggle").hidden = hermes || think.levels.length < 2;  // Hermes Agent runs its own model and settings
+  // the levels are being read from the model (its template, Ollama, OpenRouter): look again shortly
+  if (!think.known && !hermes && (refresh.thinkTries = (refresh.thinkTries || 0) + 1) <= 5) setTimeout(() => refresh().catch(() => {}), 1500);
+  if (think.known) refresh.thinkTries = 0;
   $(".think-toggle").title = `How hard ${model || "the model"} thinks before answering. Higher is more careful on hard work and `
     + `${local ? "on this PC much slower to the first word" : "slower to the first word"}; off is fastest. It changes with the model.`;
   return st;

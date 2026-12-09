@@ -33,6 +33,12 @@ tokens/s, for about 540 MB more graphics memory. A copy downloaded before that u
 This PC; it keeps working meanwhile. `LUMINITE_NO_MTP=1` switches MTP off, for comparing. With thinking on, Qwen models
 get Qwen's thinking-mode sampling (temperature 1.0, top-p 0.95, no presence penalty) instead of the server's defaults.
 
+The **think** picker under the chat offers the levels the chosen model takes, read from the model itself: a GGUF
+model's chat template (Qwen4: Off, Low, High, Extra high; Bonsai 2.5: Off, Low, Medium, Extra high; Qwen3.x: Off, On),
+Ollama's `/api/show` capabilities (a model that can't think hides the picker; gpt-oss: Low to High), or OpenRouter's
+model list. Other services get Off to High. A saved level becomes the nearest one the next model has, and a model that
+answers "supported efforts are ..." is believed from then on.
+
 The model starts with Lumilite, before the voice, when there is room for both. If another program (a game, Blender)
 has taken the room, it isn't started into a spill: Settings → This PC says why. Files go to the voice and models
 folder (Settings → Storage), under `llama`.

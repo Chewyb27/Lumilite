@@ -8,7 +8,7 @@
 
 use crate::net::{self, NetError, Profile};
 use crate::settings::s;
-use crate::{keystore, local_models, settings};
+use crate::{keystore, local_models, settings, think};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -126,11 +126,6 @@ static NO_EFFORT: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new
 /// (GLM and Qwen: <tool_call>, Nemotron: <TOOLCALL>, Mistral: [TOOL_CALLS]). Text from the first of these on is held
 /// back from the chat and parsed into tool calls when the reply ends.
 const TEXT_TOOL_MARKERS: &[&str] = &["<tool_call>", "<TOOLCALL>", "[TOOL_CALLS]"];
-/// Models whose chat template takes a reasoning_effort of its own (Qwen4: xhigh, high, low or off).
-fn template_efforts(model_lower: &str) -> bool {
-    model_lower.contains("qwen4")
-}
-
 /// Output room for one reply: reasoning and a whole file written in a tool call both come out of it.
 pub const MAX_TOKENS: u32 = 8192;
 /// Providers that refused MAX_TOKENS for a model (HTTP 400): that model is asked with this instead.
@@ -157,6 +152,37 @@ mod tests {
         let a: serde_json::Value = serde_json::from_str(&calls[0].arguments).unwrap();
         assert_eq!(a["path"], "src/a.rs");
         assert_eq!(a["start_line"], 3);
+    }
+
+    /// Against real servers: LUMI_LIVE="kind|base_url|model;..." (cargo test live_think -- --ignored --nocapture).
+    /// Reads each model's levels and asks once at every one of them.
+    #[test]
+    #[ignore]
+    fn live_think_levels() {
+        let spec = std::env::var("LUMI_LIVE").expect("LUMI_LIVE");
+        let q = vec![serde_json::json!({"role": "user", "content": "How many r's are in 'strawberry raspberry'? Answer with a number."})];
+        for one in spec.split(';') {
+            let p: Vec<&str> = one.split('|').collect();
+            let mut c = super::Client::new(p[0], p[1], p[2], "");
+            for _ in 0..100 {
+                if c.think_caps().known {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            let caps = c.think_caps();
+            println!("{} {}: known {}, choices {:?}, wire {:?}", p[0], p[2], caps.known, caps.choices(), caps.wire);
+            for (level, _) in c.think_levels() {
+                c.reasoning = level.into();
+                let t0 = std::time::Instant::now();
+                let cancel = std::sync::atomic::AtomicBool::new(false);
+                match c.stream_max(&q, None, &mut |_| {}, &cancel, 3000) {
+                    Ok(o) => println!("  {level:>7}: {:5.1}s, thought {:5} chars, says {:?}", t0.elapsed().as_secs_f64(), o.reasoning.len(),
+                                      o.content.trim().chars().rev().take(60).collect::<String>().chars().rev().collect::<String>()),
+                    Err(e) => println!("  {level:>7}: FAILED {}", e.message),
+                }
+            }
+        }
     }
 
     #[test]
@@ -278,42 +304,28 @@ impl Client {
         ["glm", "deepseek", "qwen3", "qwen4", "kimi", "minimax", "gpt-oss", "nemotron"].iter().any(|k| m.contains(k))
     }
 
-    /// The thinking levels this model takes, lowest first: (value saved in provider.reasoning, label). The think
-    /// picker under the chat lists these, so it changes with the model.
-    pub fn think_levels(&self) -> Vec<(&'static str, &'static str)> {
-        let m = self.model.to_lowercase();
-        if local_models::is_local(&self.kind) {
-            if self.kind != "ollama" && template_efforts(&m) {
-                return vec![("off", "Off"), ("low", "Low"), ("high", "High"), ("xhigh", "Max")];
-            }
-            if !(self.kind == "ollama" && m.contains("gpt-oss")) {
-                // llama.cpp, LM Studio and most Ollama models: only on or off
-                return vec![("off", "Off"), ("on", "On")];
-            }
-        }
-        vec![("off", "Off"), ("low", "Low"), ("medium", "Medium"), ("high", "High")]
+    /// What this model takes in thinking levels, read from the model where possible (think.rs).
+    pub fn think_caps(&self) -> think::Caps {
+        let template: Option<fn(&str) -> Option<String>> = if self.kind == "local" { Some(crate::local_server::chat_template) } else { None };
+        think::caps(&self.kind, &self.base_url, &self.model, template)
     }
 
-    /// The saved setting as one of this model's levels: the nearest it has (a tie goes up). Unset is off on this PC
-    /// and medium in the cloud.
+    /// The think picker's choices for this model, lowest first: (value saved in provider.reasoning, label).
+    pub fn think_levels(&self) -> Vec<(&'static str, &'static str)> {
+        self.think_caps().choices().into_iter().map(|l| (l, think::label(l))).collect()
+    }
+
+    /// The saved setting as one of this model's levels. Unset is off on this PC and medium in the cloud.
     pub fn think_level(&self) -> &'static str {
-        let levels = self.think_levels();
         let saved = match self.reasoning.as_str() {
             "" => if local_models::is_local(&self.kind) { "off" } else { "medium" },
-            "none" => "off",
             r => r,
         };
-        let rank = |l: &str| -> i32 { match l { "off" => 0, "low" => 1, "on" | "medium" => 2, "high" => 3, "xhigh" => 4, _ => 2 } };
-        if saved == "off" {
-            return "off";
-        }
-        let want = rank(saved);
-        levels.iter().filter(|(v, _)| *v != "off")
-            .min_by_key(|(v, _)| ((rank(v) - want).abs(), rank(v) < want))
-            .map(|(v, _)| *v).unwrap_or("off")
+        self.think_caps().level(saved)
     }
 
     fn effort_for(&self, messages: &[Value]) -> Option<&'static str> {
+        let caps = self.think_caps();
         let level = self.think_level();
         if level == "off" {
             return None;
@@ -326,7 +338,7 @@ impl Client {
             return None;
         }
         let last_user = messages.iter().rev().find(|m| m["role"] == "user").and_then(|m| m["content"].as_str()).unwrap_or("");
-        Some(if !last_user.is_empty() && last_user.trim().chars().count() <= TRIVIAL_CHARS { "low" } else { level })
+        Some(if !last_user.is_empty() && last_user.trim().chars().count() <= TRIVIAL_CHARS { caps.level("low") } else { level })
     }
 
     fn headers(&self) -> Vec<(String, String)> {
@@ -352,11 +364,13 @@ impl Client {
         // Off (the default on a home PC, where reasoning made replies many times slower: 82 s -> 3 s): switched off.
         // On, on this PC: llama.cpp and LM Studio have no effort levels (a reasoning_effort was ignored and the
         // template's own default decided), so thinking is switched on outright.
-        match (self.effort_for(messages).filter(|_| effort), self.kind.as_str()) {
-            (Some(e), "llamacpp" | "local" | "lmstudio") => {
+        // How the level travels depends on the model (think.rs): llama.cpp's template switches, or reasoning_effort.
+        let caps = self.think_caps();
+        match (self.effort_for(messages).filter(|_| effort), &caps.wire) {
+            (Some(e), think::Wire::Template { effort: levels }) => {
                 body["chat_template_kwargs"] = json!({"thinking": true, "enable_thinking": true});
-                if template_efforts(&self.model.to_lowercase()) {
-                    // Qwen4's template takes a level (low, high, xhigh); left out it thinks at high
+                if *levels && e != "on" {
+                    // a template with levels of its own (Qwen4: low/high/xhigh; Bonsai: low/medium/xhigh)
                     body["chat_template_kwargs"]["reasoning_effort"] = json!(e);
                 }
                 // The server starts with Qwen's sampling for replies without thinking (0.7 / 0.8 / presence 1.5).
@@ -369,9 +383,11 @@ impl Client {
                     body["presence_penalty"] = json!(0.0);
                 }
             }
-            (Some(e), _) => body["reasoning_effort"] = json!(if e == "on" { "medium" } else { e }),
-            (None, "nim" | "llamacpp" | "local") => body["chat_template_kwargs"] = json!({"thinking": false, "enable_thinking": false}),
-            (None, "ollama") => body["reasoning_effort"] = json!("none"),
+            (None, think::Wire::Template { .. }) => body["chat_template_kwargs"] = json!({"thinking": false, "enable_thinking": false}),
+            // a model that is only on or off: on is medium on the wire
+            (Some(e), think::Wire::Effort { .. }) => body["reasoning_effort"] = json!(if e == "on" { "medium" } else { e }),
+            (None, think::Wire::Effort { off: Some(off) }) if effort => body["reasoning_effort"] = json!(off),
+            (None, _) if self.kind == "nim" => body["chat_template_kwargs"] = json!({"thinking": false, "enable_thinking": false}),
             _ => {}
         }
         body
@@ -504,6 +520,14 @@ impl Client {
                 Msg::Fail(e, raw) => {
                     let low = raw.to_lowercase();
                     let (effort_retried, max_retried, model) = (racers[i].effort_retried, racers[i].max_retried, racers[i].model.clone());
+                    // a model that names the levels it takes (a template's "Supported efforts are ..."): ask again
+                    // at the nearest of them, once
+                    if winner.is_none() && matches!(e.status, Some(400) | Some(500)) && !effort_retried
+                        && think::learn_from_error(&self.kind, &self.base_url, &model, &raw) {
+                        start(i, &mut racers, true, max_tokens);
+                        racers[i].effort_retried = true;
+                        continue;
+                    }
                     // a provider that doesn't take reasoning_effort: drop it for good and ask again
                     if winner.is_none() && e.status == Some(400) && !effort_retried && low.contains("reasoning") && self.effort_for(messages).is_some() {
                         NO_EFFORT.lock().unwrap().push(self.base_url.clone());
@@ -967,7 +991,7 @@ pub fn think_choices(st: &Value) -> Value {
         c.model = crate::local_plan::model(&cfg.model).map(|m| m.api_name.to_string()).unwrap_or_default();
     }
     let levels: Vec<Value> = c.think_levels().iter().map(|(v, l)| json!({"value": v, "label": l})).collect();
-    json!({"levels": levels, "level": c.think_level()})
+    json!({"levels": levels, "level": c.think_level(), "known": c.think_caps().known || c.model.is_empty()})
 }
 
 pub fn from_settings(st: &Value) -> Client {

@@ -39,6 +39,7 @@ mod settings;
 mod shots;
 mod storage;
 mod sys;
+mod think;
 mod tools;
 mod tts;
 mod turns;

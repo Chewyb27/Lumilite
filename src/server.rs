@@ -993,6 +993,9 @@ pub fn state() -> Value {
         "native": true,
         "lumi_link": crate::lumi_link::status(&st),
         "think": llm::think_choices(&st),
+        // the model Lumilite runs itself (Settings -> This PC): provider.model stays empty for it, so the top bar
+        // names it from here
+        "local_model": local_plan::model(s(&st, &["local", "chat", "model"])).map(|m| m.name).unwrap_or(""),
     })
 }
 

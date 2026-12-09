@@ -303,7 +303,7 @@ const mindPoll = (() => {
 })();
 
 // ---------------------------------------------------------------- top bar
-const PROVIDER_NAMES = { nim: "NVIDIA NIM", openai: "Custom endpoint", ollama: "Ollama", lmstudio: "LM Studio", llamacpp: "llama.cpp" };
+const PROVIDER_NAMES = { local: "this PC", nim: "NVIDIA NIM", openai: "Custom endpoint", ollama: "Ollama", lmstudio: "LM Studio", llamacpp: "llama.cpp" };
 const LOCAL_KINDS = ["local", "ollama", "llamacpp", "lmstudio"];  // settings::LOCAL_PROVIDERS
 const GIT_WORDS = { none: "Look only", commit: "Commit", branch: "Commit + branch", full: "Commit, branch, push" };
 const STATE_WORDS = { idle: "Ready", thinking: "Thinking", working: "Working", waiting: "Waiting for you", replying: "Replying", error: "Something went wrong" };
@@ -340,7 +340,8 @@ export async function refresh() {
   $(".ws-branch").hidden = !ws.branch;
   $(".ws-branch-name").textContent = ws.branch || "";
   const p = s.provider, hermes = s.engine === "hermes";
-  const model = (hermes && s.hermes?.model) || p.model || "";
+  // the model on this PC has no provider.model: its name comes from Settings -> This PC (st.local_model)
+  const model = (hermes && s.hermes?.model) || (p.kind === "local" ? st.local_model : p.model) || "";
   const short = model.split("/").pop();
   $(".brain-name").textContent = hermes ? `Hermes${short ? ` · ${short}` : ""}` : (short || "Choose a model");
   $(".brain-pill").classList.toggle("unset", !hermes && !model);

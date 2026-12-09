@@ -8,7 +8,11 @@ import { get, esc } from "./api.js";
 // on every chart and for as long as it stays on screen; past eight, programs fold into "Other programs".
 const HUES = ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"];
 const OTHER = "Other programs", UNSEEN = "Windows & unlisted";
-const GREY = { [OTHER]: "#5b6573", [UNSEEN]: "#343c47" };
+// What no single program holds (sysmon.rs names these), drawn in greys at the bottom so the hues stay with programs.
+const PAGED = "Kernel paged pool", NONPAGED = "Kernel nonpaged pool", CACHE = "File cache", SHARED = "Shared & driver memory";
+const SYSTEM = [PAGED, NONPAGED, CACHE, SHARED, UNSEEN];      // bottom to top
+const GREY = { [OTHER]: "#5b6573", [UNSEEN]: "#343c47", [PAGED]: "#3e4a5b", [NONPAGED]: "#2b333e", [CACHE]: "#4d5b6e", [SHARED]: "#232a33" };
+const FIXED = new Set([OTHER, ...SYSTEM]);
 const NAMED = 6;            // programs named on each chart; the rest are "Other programs"
 const GAP_S = 3.5;          // readings further apart than this are drawn as a break, not joined
 
@@ -22,7 +26,7 @@ const CHARTS = [
     now: (s) => fmtPct(s.cpu.total) },
   { key: "ram", title: "Memory", fmt: fmtMB, max: (s) => s.ram.total,
     now: (s) => `${fmtMB(s.ram.used)} of ${fmtMB(s.ram.total)}`,
-    note: `Each program's private memory. "${UNSEEN}" is Windows itself, drivers, protected processes and shared memory.` },
+    note: `Each program's private memory. Greys are Windows: the kernel's paged pool (file and registry bookkeeping), nonpaged pool (drivers), the file cache, and memory programs share (DLLs, mapped files) or drivers lock for devices.` },
   { key: "gpu", title: "Graphics card", fmt: fmtPct, max: () => 100,
     now: (s) => fmtPct(s.gpu.total),
     note: "Each program's busiest engine (3D, video, compute...), as Task Manager counts it." },
@@ -89,7 +93,7 @@ export function createSystemView(el) {
     const score = new Map();
     const picks = charts.map((ch) => {
       const sum = new Map();
-      for (const s of samples) for (const [n, v] of s[ch.key]?.map || []) if (n !== OTHER && n !== UNSEEN) sum.set(n, (sum.get(n) || 0) + v);
+      for (const s of samples) for (const [n, v] of s[ch.key]?.map || []) if (!FIXED.has(n)) sum.set(n, (sum.get(n) || 0) + v);
       const last = samples.at(-1), peak = Math.max(...samples.map((s) => s[ch.key] ? [...s[ch.key].map.values()].reduce((a, b) => a + b, 0) : 0));
       const scale = (last?.[ch.key] && ch.max(last, peak)) || 1;
       const top = [...sum].sort((a, b) => b[1] - a[1]).slice(0, NAMED).filter(([, v]) => v > 0);
@@ -105,7 +109,7 @@ export function createSystemView(el) {
       slots.set(n, free); used.add(free);
     }
     charts.forEach((ch, i) => {
-      ch.layers = [UNSEEN, ...picks[i].filter((n) => slots.has(n)), OTHER];   // bottom to top: biggest nearest the baseline
+      ch.layers = [...SYSTEM, ...picks[i].filter((n) => slots.has(n)), OTHER];   // bottom to top: biggest nearest the baseline
     });
   }
 
@@ -130,7 +134,7 @@ export function createSystemView(el) {
       if (!d) { ch.nowEl.textContent = "not available on this PC"; ch.legend.innerHTML = ""; continue; }
       ch.nowEl.textContent = ch.now(last);
       const v = valuesAt(ch, last);
-      ch.legend.innerHTML = [...ch.layers].reverse().filter((n) => n !== OTHER && n !== UNSEEN || v.get(n) > 0)
+      ch.legend.innerHTML = [...ch.layers].reverse().filter((n) => !FIXED.has(n) || v.get(n) > 0)
         .map((n) => `<span class="sys-key"><i style="background:${colorOf(n)}"></i>${esc(n)} <em>${ch.fmt(v.get(n))}</em></span>`).join("");
       draw(ch);
     }
@@ -222,7 +226,7 @@ export function createSystemView(el) {
     const cols = [["cpu", "Processor", fmtPct], ["ram", "Memory", fmtMB], ["gpu", "Graphics", fmtPct], ["vram", "Video mem", fmtMB], ["disk", "Disk", fmtRate]]
       .filter(([k]) => s[k]);
     const names = new Set();
-    for (const [k] of cols) for (const [n] of s[k].map) if (n !== OTHER && n !== UNSEEN) names.add(n);
+    for (const [k] of cols) for (const [n] of s[k].map) if (!FIXED.has(n)) names.add(n);
     const rows = [...names].map((n) => ({ n, v: Object.fromEntries(cols.map(([k]) => [k, s[k].map.get(n)])) }))
       .sort((a, b) => (b.v[sortKey] || 0) - (a.v[sortKey] || 0)).slice(0, 15);
     const t = el.querySelector(".sys-table");

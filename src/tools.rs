@@ -8,7 +8,7 @@
 pub fn is_read_only(name: &str) -> bool {
     matches!(
         name,
-        "read_file" | "read_upload" | "list_dir" | "glob" | "search" | "git_status" | "git_diff" | "git_log" | "recall" | "web_search" | "read_page"
+        "read_file" | "read_upload" | "list_dir" | "glob" | "search" | "git_status" | "git_diff" | "git_log" | "recall" | "web_search" | "read_page" | "system_stats"
     )
 }
 
@@ -335,6 +335,7 @@ fn run_tool(name: &str, a: &Value, ctx: &mut Ctx) -> Result<String, Fail> {
             let hits = crate::websearch::search(q, n).map_err(Fail::Failed)?;
             Ok(crate::websearch::format(q, &hits))
         }
+        "system_stats" => Ok(crate::sysmon::report(a_int(a, "seconds").unwrap_or(60).max(0) as u64)),
         "read_page" => {
             let page = crate::websearch::fetch(need_str(a, "url")?).map_err(Fail::Failed)?;
             Ok(crate::websearch::format_page(&page, a_int(a, "start").unwrap_or(0).max(0) as usize))
@@ -681,6 +682,13 @@ fn gate(name: &str, a: &Value, ctx: &Ctx) -> Result<(String, String, String, boo
             crate::websearch::check_url(url).map_err(Fail::Refused)?;
             Ok((format!("read {}", url.chars().take(150).collect::<String>()), format!("Downloads this page and reads its text: {url}"), String::new(), false, String::new()))
         }
+        "system_stats" => {
+            let secs = a_int(a, "seconds").unwrap_or(60).clamp(5, 300);
+            Ok((format!("check this PC's resource use (last {secs} s)"),
+                "Reads how busy this PC's processor, memory, graphics card, video memory and disk are, and which programs \
+(by name) are using them, as on the System tab. The program names and numbers go to the model.".into(),
+                String::new(), false, String::new()))
+        }
         "recall" => Ok((format!("recall {}", a_str(a, "query").chars().take(60).collect::<String>()), String::new(), String::new(), false, String::new())),
         _ => Err(Fail::Failed(format!("There's no tool called {name}."))),
     }
@@ -769,7 +777,7 @@ pub fn register_builtin_tools(reg: &mut crate::tool_trait::Registry) {
 pub const NAMES: &[&str] = &[
     "read_file", "read_upload", "screenshot", "list_dir", "glob", "search", "write_file", "edit_file", "delete_file", "run_command",
     "git_status", "git_diff", "git_log", "git_commit", "git_branch", "git_merge", "git_push", "remember", "recall",
-    "web_search", "read_page",
+    "web_search", "read_page", "system_stats",
 ];
 
 fn f(name: &str, desc: &str, props: Value, required: &[&str]) -> Value {
@@ -817,6 +825,14 @@ and its process id, and keeps running; the result says how to read more output a
         "git_push" => f(name, "Push the current branch (never forced).", json!({"remote": s, "branch": s}), &[]),
         "remember" => f(name, "Save something worth keeping: a short fact (text), or a titled note (title + text).", json!({"text": s, "title": s, "category": s}), &["text"]),
         "recall" => f(name, "Search your memories and notes.", json!({"query": s}), &["query"]),
+        "system_stats" => f(
+            name,
+            "See how this PC is doing right now, as the System tab shows it: processor, memory, graphics card, video memory and disk use, \
+each now, on average and at its peak over the last `seconds` (default 60, 5 to 300), with the programs using the most of each, and free space per drive. \
+Use it when your user asks why the PC or a program is slow, what is using memory or the graphics card, or whether there is room to run something.",
+            json!({"seconds": i}),
+            &[],
+        ),
         "web_search" => f(
             name,
             "Search the web (DuckDuckGo) for current information: documentation, error messages, library versions, APIs. Returns titles, links and short snippets. Write a short, specific query, as you would type it into a search engine. Never put code, file contents, keys or anything private in the query. count: how many results (default 8, max 15).",

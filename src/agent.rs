@@ -812,7 +812,7 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
     let main_model = client.model.clone();
     let ws = s(st, &["workspace"]).to_string();
     let ws_for_budget = ws.clone();
-    let mut names: Vec<String> = if ws.is_empty() { vec!["remember".into(), "recall".into(), "read_upload".into(), "web_search".into(), "read_page".into()] } else { crate::tool_trait::registry().names() };
+    let mut names: Vec<String> = if ws.is_empty() { vec!["remember".into(), "recall".into(), "read_upload".into(), "web_search".into(), "read_page".into(), "system_stats".into()] } else { crate::tool_trait::registry().names() };
     if names.iter().any(|n| n == "screenshot") && shots::find_browser().is_none() {
         names.retain(|n| n != "screenshot");
     }

@@ -176,7 +176,10 @@ impl Manager {
             return Err(Refused(g.refuse.clone()));
         }
         let st = settings::load();
-        let policy = st["approvals"][g.tool].as_str().unwrap_or_else(|| default_policy(g.tool)).to_string();
+        let policy = st["approvals"][g.tool]
+            .as_str()
+            .unwrap_or_else(|| if crate::mcp::is_mcp(g.tool) { crate::mcp::default_policy_for(g.tool, &g.key) } else { default_policy(g.tool) })
+            .to_string();
         let scoped = if g.key.is_empty() { g.tool.to_string() } else { format!("{}:{}", g.tool, g.key) };
         if g.dangerous {
             return self.ask(g, &scoped, true);

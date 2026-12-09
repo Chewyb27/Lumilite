@@ -132,6 +132,7 @@ pub fn mcp_server(st: &Value) -> Option<crate::mcp::ServerCfg> {
         hint: "your memories, knowledge base and journal, and your body (it's the same body your avatar here shows)".into(),
         headers: vec![("X-Lumi-Passcode".into(), passcode())],
         only: TOOLS.iter().map(|s| s.to_string()).collect(),
+        promote: vec![],
     })
 }
 

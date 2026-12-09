@@ -28,6 +28,17 @@ const TOOLS_TTL: Duration = Duration::from_secs(120);
 const RETRY_AFTER: Duration = Duration::from_secs(20);
 const MAX_RESULT: usize = 24_000;
 
+/// Unreal toolsets offered as ordinary tools (mcp__unreal__QuickTools_read_graph...) instead of only through call_tool.
+pub const DEFAULT_PROMOTE: [&str; 2] = ["quick_tools.QuickTools", "BlueprintToolsets.BlueprintDslToolset"];
+
+const UNREAL_HINT: &str = "Unreal Engine editor tools. For Blueprints and assets use the direct tools first: \
+mcp__unreal__QuickTools_* take plain names like BP_Player (blueprint_overview and read_graph explain a Blueprint in readable \
+text; create_blueprint, create_asset, add_component and add_variable make things), and mcp__unreal__BlueprintDslToolset_* \
+(Read, then Edit with its revision) change graph logic. Call them like any other tool, with their own arguments. For anything \
+else: list_toolsets, then describe_tools for a tool's arguments, then call_tool (toolset_name, tool_name, arguments). Read \
+each result: a failed edit doesn't always raise an error. Changes in the editor can't always be undone, so ask your user to \
+save first before big changes.";
+
 /// Ready-made entries the settings page can add with one click.
 pub fn presets() -> Value {
     json!([{
@@ -36,13 +47,10 @@ pub fn presets() -> Value {
         "transport": "http",
         "url": "http://127.0.0.1:8000/mcp",
         "enabled": true,
-        "read_only": ["list_toolsets", "describe_toolsets", "describe_tools"],
-        "hint": "Unreal Engine editor tools. Find what you need with list_toolsets, then describe_toolsets for tool names and \
-describe_tools for a tool's arguments, then run it with call_tool (toolset_name, tool_name, arguments). For Blueprints and \
-assets, start with the quick_tools.QuickTools toolset when it is listed: it takes plain names like BP_Player, and its \
-blueprint_overview and read_graph tools explain a Blueprint in readable text. Read each result: a \
-failed edit doesn't always raise an error. Changes in the editor can't always be undone, so ask your user to save first \
-before big changes.",
+        "read_only": ["list_toolsets", "describe_toolsets", "describe_tools", "BlueprintDslToolset_Read",
+                      "BlueprintDslToolset_Docs", "BlueprintDslToolset_Schema"],
+        "promote": DEFAULT_PROMOTE,
+        "hint": UNREAL_HINT,
         "help": "In the editor: enable the ModelContextProtocol and AllToolsets plugins, then run ModelContextProtocol.StartServer in the console (or set bAutoStartServer=True)."
     }])
 }
@@ -61,6 +69,8 @@ pub struct ServerCfg {
     pub headers: Vec<(String, String)>,
     /// Offer only these of its tools (empty: all of them).
     pub only: Vec<String>,
+    /// Toolsets behind a call_tool dispatcher (Unreal's) whose tools are offered directly, each with its own schema.
+    pub promote: Vec<String>,
 }
 
 /// A server id as it can appear in a tool name: letters, digits, '-' and '_' only.
@@ -80,6 +90,12 @@ pub fn configured(st: &Value) -> Vec<ServerCfg> {
         if id.is_empty() || out.iter().any(|s| s.id == id) {
             continue;
         }
+        let promote = match e["promote"].as_array() {
+            Some(a) => a.iter().filter_map(|x| x.as_str().map(String::from)).collect(),
+            // an Unreal connection added before promotion existed
+            None if id == "unreal" => DEFAULT_PROMOTE.iter().map(|s| s.to_string()).collect(),
+            None => vec![],
+        };
         out.push(ServerCfg {
             name: e["name"].as_str().filter(|n| !n.trim().is_empty()).unwrap_or(&id).to_string(),
             id,
@@ -89,6 +105,7 @@ pub fn configured(st: &Value) -> Vec<ServerCfg> {
             hint: e["hint"].as_str().unwrap_or("").to_string(),
             headers: vec![],
             only: vec![],
+            promote,
         });
     }
     if let Some(cfg) = crate::lumi_link::mcp_server(st) {
@@ -319,6 +336,39 @@ impl Session {
         }
         Ok(all)
     }
+
+    /// The tools of `toolsets`, asked of the server's describe_toolsets and shaped as ordinary tools that call_tool runs.
+    /// Empty when the server has no such dispatcher.
+    fn promoted(&mut self, toolsets: &[String]) -> Result<Vec<Value>, McpError> {
+        let has = |n: &str| self.tools.iter().any(|t| t["name"] == n);
+        if toolsets.is_empty() || !has("call_tool") || !has("describe_toolsets") {
+            return Ok(vec![]);
+        }
+        let r = self.rpc("tools/call", json!({"name": "describe_toolsets", "arguments": {"toolset_names": toolsets, "include_schemas": true}}), false)?;
+        let text: String = r["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()).collect();
+        Ok(promoted_tools(&serde_json::from_str::<Value>(&text).unwrap_or(Value::Null)))
+    }
+}
+
+/// describe_toolsets output (with schemas) as ordinary tools named `<Toolset>_<tool>`, each carrying
+/// "_route": {toolset, tool} for call_tool.
+fn promoted_tools(described: &Value) -> Vec<Value> {
+    let mut out = vec![];
+    for (toolset, v) in described["toolsets"].as_object().into_iter().flatten() {
+        let short = toolset.rsplit('.').next().unwrap_or(toolset);
+        for t in v["tools"].as_array().into_iter().flatten() {
+            let Some(full) = t["name"].as_str() else { continue };
+            let tool = full.strip_prefix(&format!("{toolset}.")).unwrap_or(full);
+            out.push(json!({
+                "name": format!("{short}_{tool}"),
+                "description": t["description"],
+                "inputSchema": t["inputSchema"],
+                "annotations": {"readOnlyHint": t["annotations"]["accessMode"] == "read"},
+                "_route": {"toolset": toolset, "tool": tool},
+            }));
+        }
+    }
+    out
 }
 
 fn connect(cfg: &ServerCfg) -> Result<Session, McpError> {
@@ -406,6 +456,10 @@ fn tools_of(cfg: &ServerCfg, force: bool) -> Result<(Vec<Value>, String), McpErr
     with_session(cfg, force, |s| {
         if force || s.tools_at.is_none_or(|t| t.elapsed() > TOOLS_TTL) {
             s.tools = s.list_tools()?;
+            match s.promoted(&cfg.promote) {
+                Ok(extra) => s.tools.extend(extra),
+                Err(e) => sys::log(&format!("mcp: {}: couldn't describe {:?}: {e}", cfg.name, cfg.promote)),
+            }
             s.tools_at = Some(Instant::now());
         }
         Ok((s.tools.clone(), s.instructions.clone()))
@@ -512,7 +566,12 @@ pub fn gate(name: &str, args: &Value, st: &Value) -> Result<(String, String, Str
     // a dispatcher (like Unreal's call_tool) names the real tool in its arguments: show it, and scope "always" to it
     let inner = ["tool_name", "name"].iter().find_map(|k| args[*k].as_str()).unwrap_or("");
     let set = ["toolset_name", "toolset"].iter().find_map(|k| args[*k].as_str()).unwrap_or("");
+    let route = cached_tool(server, tool).map(|t| t["_route"].clone()).filter(|r| r.is_object());
     let target = match (set, inner) {
+        _ if route.is_some() => {
+            let r = route.as_ref().unwrap();
+            format!("{}.{}", r["toolset"].as_str().unwrap_or(""), r["tool"].as_str().unwrap_or(""))
+        }
         ("", "") => String::new(),
         ("", t) => t.to_string(),
         (s, t) => format!("{s}.{t}"),
@@ -528,14 +587,38 @@ pub fn call(name: &str, args: &Value, st: &Value) -> Result<(String, Vec<Value>)
     let (server, tool) = split(name).ok_or_else(|| format!("There's no tool called {name}."))?;
     let cfg = cfg_for(st, server).ok_or_else(|| format!("The MCP server '{server}' isn't connected."))?;
     // the model sees sanitised names: call the server by the name it gave
-    let real = cached_tool(server, tool).and_then(|t| t["name"].as_str().map(String::from)).unwrap_or_else(|| tool.to_string());
+    let cached = cached_tool(server, tool);
+    let real = cached.as_ref().and_then(|t| t["name"].as_str().map(String::from)).unwrap_or_else(|| tool.to_string());
+    // a promoted tool runs through the server's dispatcher
+    let request = match cached.as_ref().map(|t| &t["_route"]).filter(|r| r.is_object()) {
+        Some(r) => json!({"name": "call_tool", "arguments": {"toolset_name": r["toolset"], "tool_name": r["tool"], "arguments": args}}),
+        None => json!({"name": real, "arguments": args}),
+    };
     events::emit("step", json!({"proc": "mcp", "server": cfg.name}));
-    let r = with_session(&cfg, false, |s| s.rpc("tools/call", json!({"name": real, "arguments": args}), true)).map_err(|e| match e {
+    let r = with_session(&cfg, false, |s| s.rpc("tools/call", request.clone(), true)).map_err(|e| match e {
         McpError::Unreachable(why) => format!("{} isn't reachable ({why}). Is the program running with its MCP server started?", cfg.name),
         other => format!("{}: {other}", cfg.name),
     })?;
     let (text, images) = render(&r, &cfg.name);
     if r["isError"].as_bool() == Some(true) { Err(text) } else { Ok((text, images)) }
+}
+
+/// Unreal answers {"returnValue": x}: a string comes back as plain text (real line breaks), a list of strings as lines,
+/// anything else as indented JSON.
+fn unwrap_return(text: &str) -> String {
+    if !text.trim_start().starts_with("{\"returnValue\"") {
+        return text.to_string();
+    }
+    match serde_json::from_str::<Value>(text.trim()) {
+        Ok(Value::Object(m)) if m.len() == 1 => match &m["returnValue"] {
+            Value::String(s) => s.clone(),
+            Value::Null => "(done)".into(),
+            Value::Array(a) if a.is_empty() => "(an empty list)".into(),
+            Value::Array(a) if a.iter().all(|x| x.is_string()) => a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join("\n"),
+            v => serde_json::to_string_pretty(v).unwrap_or_default(),
+        },
+        _ => text.to_string(),
+    }
 }
 
 /// A tools/call result as text for the model; images are saved as screenshots.
@@ -544,7 +627,7 @@ fn render(r: &Value, server: &str) -> (String, Vec<Value>) {
     let mut images = vec![];
     for c in r["content"].as_array().into_iter().flatten() {
         match c["type"].as_str().unwrap_or("") {
-            "text" => parts.push(c["text"].as_str().unwrap_or("").to_string()),
+            "text" => parts.push(unwrap_return(c["text"].as_str().unwrap_or(""))),
             "image" => {
                 use base64::Engine;
                 let data = base64::engine::general_purpose::STANDARD.decode(c["data"].as_str().unwrap_or("")).unwrap_or_default();
@@ -708,6 +791,104 @@ mod tests {
         forget("fakeunreal");
     }
 
+    #[test]
+    fn return_values_are_unwrapped() {
+        assert_eq!(unwrap_return(r#"{"returnValue":"line 1\nline 2"}"#), "line 1\nline 2");
+        assert_eq!(unwrap_return(r#"{"returnValue":["a","b"]}"#), "a\nb");
+        assert_eq!(unwrap_return(r#"{"returnValue":null}"#), "(done)");
+        assert_eq!(unwrap_return(r#"{"returnValue":[]}"#), "(an empty list)");
+        assert!(unwrap_return(r#"{"returnValue":{"dsl":"x","revision":"r1"}}"#).contains("\"revision\": \"r1\""));
+        // anything else is left alone
+        assert_eq!(unwrap_return(r#"{"returnValue":1,"other":2}"#), r#"{"returnValue":1,"other":2}"#);
+        assert_eq!(unwrap_return("plain text"), "plain text");
+    }
+
+    #[test]
+    fn toolsets_become_direct_tools() {
+        let d = json!({"toolsets": {"quick_tools.QuickTools": {"tools": [
+            {"name": "quick_tools.QuickTools.read_graph", "description": "Shows logic.", "annotations": {"accessMode": "read"},
+             "inputSchema": {"type": "object", "properties": {"blueprint": {"type": "string"}}, "required": ["blueprint"]}},
+            {"name": "quick_tools.QuickTools.add_variable", "description": "Adds.", "annotations": {"accessMode": "write"},
+             "inputSchema": {"type": "object", "properties": {}}}]}}});
+        let t = promoted_tools(&d);
+        assert_eq!(t.len(), 2);
+        assert_eq!(t[0]["name"], "QuickTools_read_graph");
+        assert_eq!(t[0]["inputSchema"]["required"][0], "blueprint");
+        assert_eq!(t[0]["annotations"]["readOnlyHint"], true);
+        assert_eq!(t[1]["annotations"]["readOnlyHint"], false);
+        assert_eq!(t[0]["_route"], json!({"toolset": "quick_tools.QuickTools", "tool": "read_graph"}));
+        assert!(promoted_tools(&Value::Null).is_empty());
+    }
+
+    #[test]
+    fn unreal_connections_promote_by_default() {
+        let st = json!({"mcp": {"servers": [{"id": "unreal", "url": "http://127.0.0.1:8000/mcp", "enabled": true},
+                                            {"id": "other", "url": "http://127.0.0.1:8001/mcp", "enabled": true},
+                                            {"id": "u2", "url": "http://127.0.0.1:8002/mcp", "enabled": true, "promote": []}]}});
+        let c = configured(&st);
+        assert_eq!(c[0].promote, DEFAULT_PROMOTE.to_vec());
+        assert!(c[1].promote.is_empty());
+        assert!(c[2].promote.is_empty());
+    }
+
+    /// A fake editor with describe_toolsets: a promoted tool is offered with its own schema, and calling it sends
+    /// call_tool with the toolset, the tool and the arguments.
+    #[test]
+    fn promoted_tools_go_through_call_tool() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        let h = std::thread::spawn(move || {
+            let mut calls = vec![];
+            for _ in 0..5 {
+                let Ok(mut req) = server.recv() else { break };
+                let mut body = String::new();
+                req.as_reader().read_to_string(&mut body).unwrap();
+                let m: Value = serde_json::from_str(&body).unwrap();
+                let jh = tiny_http::Header::from_bytes("Content-Type", "application/json").unwrap();
+                let result = match m["method"].as_str().unwrap_or("") {
+                    "initialize" => json!({"protocolVersion": PROTOCOL, "capabilities": {"tools": {}}}),
+                    "notifications/initialized" => {
+                        req.respond(tiny_http::Response::from_string("").with_status_code(202)).unwrap();
+                        continue;
+                    }
+                    "tools/list" => json!({"tools": [
+                        {"name": "call_tool", "inputSchema": {"type": "object"}},
+                        {"name": "describe_toolsets", "inputSchema": {"type": "object"}}]}),
+                    _ => {
+                        let p = &m["params"];
+                        calls.push(p.clone());
+                        let text = if p["name"] == "describe_toolsets" {
+                            json!({"toolsets": {"quick_tools.QuickTools": {"tools": [{"name": "quick_tools.QuickTools.read_graph",
+                                "description": "Shows logic.", "annotations": {"accessMode": "read"},
+                                "inputSchema": {"type": "object", "properties": {"blueprint": {"type": "string"}, "name": {"type": "string"}}}}]}}})
+                            .to_string()
+                        } else {
+                            json!({"returnValue": "event Tick():\n    Jump()"}).to_string()
+                        };
+                        json!({"content": [{"type": "text", "text": text}]})
+                    }
+                };
+                req.respond(tiny_http::Response::from_string(json!({"jsonrpc": "2.0", "id": m["id"], "result": result}).to_string()).with_header(jh)).unwrap();
+            }
+            calls
+        });
+        let url = format!("http://127.0.0.1:{port}/mcp");
+        let st = json!({"mcp": {"servers": [{"id": "fakeue", "url": url, "enabled": true, "promote": ["quick_tools.QuickTools"]}]}});
+        let o = offer(&st);
+        let direct = o.schemas.iter().find(|s| s["function"]["name"] == "mcp__fakeue__QuickTools_read_graph").expect("offered directly");
+        assert_eq!(direct["function"]["parameters"]["properties"]["blueprint"]["type"], "string");
+        assert_eq!(default_policy("mcp__fakeue__QuickTools_read_graph"), "allow");
+        let args = json!({"blueprint": "BP_Player", "name": "Tick"});
+        let (summary, _, key, _) = gate("mcp__fakeue__QuickTools_read_graph", &args, &st).unwrap();
+        assert_eq!(key, "quick_tools.QuickTools.read_graph");
+        assert!(summary.contains("quick_tools.QuickTools.read_graph"), "{summary}");
+        let (text, _) = call("mcp__fakeue__QuickTools_read_graph", &args, &st).unwrap();
+        assert_eq!(text, "event Tick():\n    Jump()");
+        let calls = h.join().unwrap();
+        assert_eq!(calls[1], json!({"name": "call_tool", "arguments": {"toolset_name": "quick_tools.QuickTools", "tool_name": "read_graph", "arguments": args}}));
+        forget("fakeue");
+    }
+
     /// Against a real Unreal editor with its MCP server on port 8000: `cargo test real_unreal -- --ignored`.
     /// Read-only (lists toolsets).
     #[test]
@@ -719,6 +900,12 @@ mod tests {
         let (text, _) = call("mcp__unreal__list_toolsets", &json!({}), &st).unwrap();
         println!("{}", text.chars().take(1500).collect::<String>());
         assert!(!text.trim().is_empty());
+        // the QuickTools toolset, when the project has it, is offered directly
+        if o.schemas.iter().any(|s| s["function"]["name"] == "mcp__unreal__QuickTools_read_graph") {
+            let (text, _) = call("mcp__unreal__QuickTools_find_assets", &json!({"name": "BP_Player"}), &st).unwrap();
+            println!("{text}");
+            assert!(text.contains("BP_Player"));
+        }
     }
 
     #[test]

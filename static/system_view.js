@@ -4,15 +4,18 @@
 
 import { get, esc } from "./api.js";
 
-// Eight categorical hues, dark-surface steps, assigned in this order and never cycled. A program keeps its colour
-// on every chart and for as long as it stays on screen; past eight, programs fold into "Other programs".
-const HUES = ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"];
+// Eight categorical hues spread round the colour wheel (blue, orange, teal, red, purple, gold, pink, green), stepped
+// for the dark background and checked for colour-blind separation between neighbours. Assigned in this order and
+// never cycled: a program keeps its colour on every chart while it stays on screen; past eight, programs fold into
+// "Other programs".
+const HUES = ["#3a86f0", "#e66a22", "#1fa8b8", "#e5484d", "#9466e8", "#b98a0a", "#e0488f", "#2fa84a"];
 const OTHER = "Other programs", UNSEEN = "Windows & unlisted";
-// What no single program holds (sysmon.rs names these), drawn in greys at the bottom so the hues stay with programs.
+// What no single program holds (sysmon.rs names these), drawn muted at the bottom so the hues stay with programs.
 const PAGED = "Kernel paged pool", NONPAGED = "Kernel nonpaged pool", CACHE = "File cache", SHARED = "Shared & driver memory";
 const SYSTEM = [PAGED, NONPAGED, CACHE, SHARED, UNSEEN];      // bottom to top
-const GREY = { [OTHER]: "#5b6573", [UNSEEN]: "#343c47", [PAGED]: "#3e4a5b", [NONPAGED]: "#2b333e", [CACHE]: "#4d5b6e", [SHARED]: "#232a33" };
-// the grey bands' outlines a step lighter than their fill, so they read as lines
+// Windows' own parts get muted tints (not more greys) so they read as background but stay tellable apart.
+const GREY = { [OTHER]: "#5b6573", [UNSEEN]: "#3a414c", [PAGED]: "#4f7a88", [NONPAGED]: "#76628f", [CACHE]: "#857a4e", [SHARED]: "#8a5e66" };
+// the muted bands' outlines a step lighter than their fill, so they read as lines
 const mixGrey = (h) => "#" + [1, 3, 5].map((i) => Math.min(255, parseInt(h.slice(i, i + 2), 16) + 40).toString(16).padStart(2, "0")).join("");
 const FIXED = new Set([OTHER, ...SYSTEM]);
 const NAMED = 6;            // programs named on each chart; the rest are "Other programs"
@@ -28,7 +31,7 @@ const CHARTS = [
     now: (s) => fmtPct(s.cpu.total) },
   { key: "ram", title: "Memory", fmt: fmtMB, max: (s) => s.ram.total,
     now: (s) => `${fmtMB(s.ram.used)} of ${fmtMB(s.ram.total)}`,
-    note: `Each program's private memory. Greys are Windows: the kernel's paged pool (file and registry bookkeeping), nonpaged pool (drivers), the file cache, and memory programs share (DLLs, mapped files) or drivers lock for devices.` },
+    note: `Each program's private memory. The muted bands at the bottom are Windows: the kernel's paged pool (file and registry bookkeeping), nonpaged pool (drivers), the file cache, and memory programs share (DLLs, mapped files) or drivers lock for devices.` },
   { key: "gpu", title: "Graphics card", fmt: fmtPct, max: () => 100,
     now: (s) => fmtPct(s.gpu.total),
     note: "Each program's busiest engine (3D, video, compute...), as Task Manager counts it." },

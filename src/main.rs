@@ -40,6 +40,7 @@ mod settings;
 mod shots;
 mod storage;
 mod sys;
+mod sysmon;
 mod think;
 mod tools;
 mod tts;

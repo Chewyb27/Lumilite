@@ -7,6 +7,7 @@ import { api, get, post, stream, esc, toast, hasToken } from "./api.js";
 import { createMindMap } from "./mind_map.js";
 import { createRoom } from "./room.js";
 import { createCodeView } from "./code_view.js";
+import { createSystemView } from "./system_view.js";
 import { renderChanges } from "./changes_card.js";
 import { openGit } from "./git_panel.js";
 import { initCharacterMenu } from "./characters.js";
@@ -1097,6 +1098,8 @@ function setPanel(p, save = true) {
   $(".mind").hidden = p !== "mind";
   $(".code-view").hidden = p !== "code";
   $(".notes-view").hidden = p !== "notes";
+  $(".sys-view").hidden = p !== "system";
+  if (p === "system") app.sys?.show(); else app.sys?.hide();
   document.querySelectorAll(".work-seg button").forEach((b) => {
     b.classList.toggle("on", b.dataset.panel === p);
     if (b.dataset.panel === p) b.classList.remove("dot");
@@ -1147,7 +1150,8 @@ async function start() {
       if (panel !== "code") $('.work-seg [data-panel="code"]').classList.add("dot");
     },
   });
-  setPanel(["code", "notes"].includes(st.settings.ui?.panel) ? st.settings.ui.panel : "mind", false);
+  app.sys = createSystemView($(".sys-view"));
+  setPanel(["code", "notes", "system"].includes(st.settings.ui?.panel) ? st.settings.ui.panel : "mind", false);
   document.querySelectorAll(".work-seg button").forEach((b) => b.addEventListener("click", () => setPanel(b.dataset.panel)));
   await loadHistory();
   const attachments = createAttachments({ button: $(".attach-btn"), input: $(".attach-input"), tray: $(".attach-tray"),

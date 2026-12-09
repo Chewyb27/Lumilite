@@ -300,6 +300,7 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
         // ------------------------------------------------ connections to other programs (mcp.rs)
         (Get, ["mcp"]) => ok(crate::mcp::status(&settings::load())),
         // ------------------------------------------------ storage (where things go)
+        (Get, ["sysmon"]) => ok(crate::sysmon::samples(q.get("since").and_then(|v| v.parse().ok()).unwrap_or(0))),
         (Get, ["storage"]) => ok(storage::status(q.get("measure").is_some_and(|v| v == "true"))),
         (Post, ["storage"]) => {
             let b = read_json(req)?;

@@ -12,6 +12,8 @@ const OTHER = "Other programs", UNSEEN = "Windows & unlisted";
 const PAGED = "Kernel paged pool", NONPAGED = "Kernel nonpaged pool", CACHE = "File cache", SHARED = "Shared & driver memory";
 const SYSTEM = [PAGED, NONPAGED, CACHE, SHARED, UNSEEN];      // bottom to top
 const GREY = { [OTHER]: "#5b6573", [UNSEEN]: "#343c47", [PAGED]: "#3e4a5b", [NONPAGED]: "#2b333e", [CACHE]: "#4d5b6e", [SHARED]: "#232a33" };
+// the grey bands' outlines a step lighter than their fill, so they read as lines
+const mixGrey = (h) => "#" + [1, 3, 5].map((i) => Math.min(255, parseInt(h.slice(i, i + 2), 16) + 40).toString(16).padStart(2, "0")).join("");
 const FIXED = new Set([OTHER, ...SYSTEM]);
 const NAMED = 6;            // programs named on each chart; the rest are "Other programs"
 const GAP_S = 3.5;          // readings further apart than this are drawn as a break, not joined
@@ -114,6 +116,8 @@ export function createSystemView(el) {
   }
 
   const colorOf = (n) => GREY[n] || HUES[slots.get(n)];
+  // legend keys look like the bands: a coloured outline around a see-through fill
+  const swatch = (n) => { const c = colorOf(n), o = GREY[n] ? mixGrey(c) : c; return `border:1.5px solid ${o};background:${c}${GREY[n] ? "88" : "40"}`; };
 
   // A reading's values on this chart's layers; programs not named go into "Other programs".
   function valuesAt(ch, s) {
@@ -135,7 +139,7 @@ export function createSystemView(el) {
       ch.nowEl.textContent = ch.now(last);
       const v = valuesAt(ch, last);
       ch.legend.innerHTML = [...ch.layers].reverse().filter((n) => !FIXED.has(n) || v.get(n) > 0)
-        .map((n) => `<span class="sys-key"><i style="background:${colorOf(n)}"></i>${esc(n)} <em>${ch.fmt(v.get(n))}</em></span>`).join("");
+        .map((n) => `<span class="sys-key"><i style="${swatch(n)}"></i>${esc(n)} <em>${ch.fmt(v.get(n))}</em></span>`).join("");
       draw(ch);
     }
     table(last);
@@ -167,6 +171,9 @@ export function createSystemView(el) {
       g.strokeStyle = line; g.lineWidth = 1; g.beginPath(); g.moveTo(0, y); g.lineTo(plotW, y); g.stroke();
       g.fillText(ch.fmt(max * f), plotW + 5, y);
     }
+    g.strokeStyle = line; g.lineWidth = 1;
+    for (let m = 1; m < span / 60; m++) { const x = Math.round(X(tEnd - m * 60)) + 0.5; g.beginPath(); g.moveTo(x, top); g.lineTo(x, top + plotH); g.stroke(); }
+    g.strokeRect(0.5, top + 0.5, plotW - 1, plotH);
     g.textBaseline = "alphabetic";
     g.fillText(`${Math.round(span / 60)} min ago`, 2, h - 2);
     g.textAlign = "right"; g.fillText("now", plotW, h - 2); g.textAlign = "left";
@@ -186,11 +193,12 @@ export function createSystemView(el) {
           g.beginPath();
           run.forEach((r, i) => (i ? g.lineTo : g.moveTo).call(g, X(r.s.t), Y(topv[i])));
           for (let i = run.length - 1; i >= 0; i--) g.lineTo(X(run[i].s.t), Y(base[i]));
-          g.closePath(); g.fillStyle = colorOf(n); g.fill();
-          // a thin gap of background between layers
+          g.closePath(); g.fillStyle = colorOf(n);
+          // Task Manager style: a see-through fill under a strong outline along the band's top
+          g.globalAlpha = GREY[n] ? 0.35 : 0.2; g.fill(); g.globalAlpha = 1;
           g.beginPath();
           run.forEach((r, i) => (i ? g.lineTo : g.moveTo).call(g, X(r.s.t), Y(topv[i])));
-          g.strokeStyle = bg; g.lineWidth = 1.5; g.stroke();
+          g.strokeStyle = GREY[n] ? mixGrey(colorOf(n)) : colorOf(n); g.lineWidth = 1.5; g.lineJoin = "round"; g.stroke();
         }
         topv.forEach((v, i) => (base[i] = v));
       }
@@ -207,7 +215,7 @@ export function createSystemView(el) {
     const shown = [...ch.layers].reverse().filter((n) => best.v.get(n) > 0);
     const folded = [...d.map].filter(([n]) => !ch.layers.includes(n) && n !== OTHER).slice(0, 4);
     ch.tip.innerHTML = `<div class="sys-tip-h">${ago ? `${ago} s ago` : "now"} · ${esc(ch.now(best.s))}</div>` +
-      shown.map((n) => `<div><i style="background:${colorOf(n)}"></i>${esc(n)}<em>${ch.fmt(best.v.get(n))}</em></div>` +
+      shown.map((n) => `<div><i style="${swatch(n)}"></i>${esc(n)}<em>${ch.fmt(best.v.get(n))}</em></div>` +
         (n === OTHER && folded.length ? folded.map(([fn, fv]) => `<div class="sys-tip-sub">${esc(fn)}<em>${ch.fmt(fv)}</em></div>`).join("") : "")).join("");
     ch.tip.hidden = false;
     const tw = ch.tip.offsetWidth;
@@ -231,7 +239,7 @@ export function createSystemView(el) {
       .sort((a, b) => (b.v[sortKey] || 0) - (a.v[sortKey] || 0)).slice(0, 15);
     const t = el.querySelector(".sys-table");
     t.innerHTML = `<thead><tr><th>Program</th>${cols.map(([k, label]) => `<th data-k="${k}" class="${k === sortKey ? "on" : ""}">${label}</th>`).join("")}</tr></thead>` +
-      `<tbody>${rows.map((r) => `<tr><td>${slots.has(r.n) ? `<i style="background:${colorOf(r.n)}"></i>` : `<i></i>`}${esc(r.n)}</td>` +
+      `<tbody>${rows.map((r) => `<tr><td>${slots.has(r.n) ? `<i style="${swatch(r.n)}"></i>` : `<i></i>`}${esc(r.n)}</td>` +
         cols.map(([k, , f]) => `<td>${r.v[k] != null ? f(r.v[k]) : "–"}</td>`).join("") + "</tr>").join("")}</tbody>`;
     t.querySelectorAll("th[data-k]").forEach((th) => th.addEventListener("click", () => { sortKey = th.dataset.k; table(s); }));
   }

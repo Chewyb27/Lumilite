@@ -44,6 +44,11 @@ pub struct Turn {
     pub workspace: String,
     pub started: f64,
     pub cancel: AtomicBool,
+    /// A task Lumi handed over from her server (lumi_link/delegate.rs): what it may do, "read" | "edit" | "all".
+    /// None for every ordinary turn.
+    pub delegated: Mutex<Option<String>>,
+    /// The last few steps, in plain words ("edit_file src/agent.rs", "thinking"), for a cheap look at how it's going.
+    steps: Mutex<Vec<String>>,
     log: Mutex<Log>,
     cv: Condvar,
     inbox: Mutex<Inbox>,
@@ -57,6 +62,16 @@ thread_local! {
 
 impl Turn {
     pub fn emit(&self, ev: Value) {
+        if let Some(step) = step_words(&ev) {
+            let mut s = self.steps.lock().unwrap();
+            if s.last() != Some(&step) {
+                s.push(step);
+                let n = s.len();
+                if n > 12 {
+                    s.drain(..n - 12);
+                }
+            }
+        }
         let mut l = self.log.lock().unwrap();
         if ev["type"] == "error" {
             l.failed = true;
@@ -134,11 +149,33 @@ impl Turn {
         std::mem::take(&mut i.taken)
     }
 
+    /// The last few steps, oldest first.
+    pub fn steps(&self) -> Vec<String> {
+        self.steps.lock().unwrap().clone()
+    }
+
     /// For the window: which turn, where, and how it stands.
     pub fn info(&self) -> Value {
         let l = self.log.lock().unwrap();
         json!({"id": self.id, "character": self.character, "conversation": self.conversation, "started": self.started,
                "done": l.ended.is_some(), "failed": l.failed})
+    }
+}
+
+/// A turn event as a step in plain words, or None for events that aren't steps (text arriving, rates...).
+fn step_words(ev: &Value) -> Option<String> {
+    let s = |k: &str| ev[k].as_str().unwrap_or("");
+    match (s("type"), s("phase")) {
+        ("tool", "start") => {
+            let summary = if s("summary").is_empty() || s("summary") == s("name") { s("name").replace('_', " ") } else { s("summary").to_string() };
+            Some(summary.chars().take(160).collect())
+        }
+        ("tool", "end") if ev["ok"] == false => Some(format!("{} failed", s("name").replace('_', " "))),
+        ("phase", "thinking") => Some("thinking".into()),
+        ("phase", "writing") => Some(format!("writing ({})", s("tool").replace('_', " "))),
+        ("approval", _) => Some(format!("waiting for approval: {}", s("summary").chars().take(120).collect::<String>())),
+        ("error", _) => Some(format!("error: {}", s("message").chars().take(160).collect::<String>())),
+        _ => None,
     }
 }
 
@@ -160,6 +197,8 @@ pub fn begin(character: &str, conversation: &str, workspace: &str) -> Result<Arc
         workspace: workspace.into(),
         started: crate::sys::now(),
         cancel: AtomicBool::new(false),
+        delegated: Mutex::new(None),
+        steps: Mutex::default(),
         log: Mutex::default(),
         cv: Condvar::new(),
         inbox: Mutex::default(),

@@ -254,6 +254,8 @@ async function loadAvatar(settings) {
 // Lumi (lumi_link.js): only when this PC has the link switched on and she's the active character
 let lumiLink = null, lumiLinkLoading = null, lumiMapOn = false;
 async function syncLumiLink(st) {
+  // the Host banner: on whenever the link exists here, whichever character is active
+  if (st.lumi_link?.character) import("./lumi_link.js").then((m) => m.watchHosting());
   let on = !!st.lumi_link?.character && st.lumi_link.active;
   if (on && !lumiLink) {
     lumiLinkLoading ||= import("./lumi_link.js").then((m) => m.createLumiLink());

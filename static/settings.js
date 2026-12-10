@@ -9,7 +9,7 @@ import { localConfigForm } from "./local_config.js";
 import { connectionsForm } from "./connections.js";
 
 const TABS = [
-  ["brain", "Brain & engine", async (el, st) => {
+  ["brain", "Brain and keys", async (el, st) => {
     const a = document.createElement("div"), b = document.createElement("div"), c = document.createElement("div");
     el.append(a, b, c);
     const forms = [f.keysForm(a, st), f.engineForm(b, st), f.otherKeysForm(c, st)];
@@ -19,8 +19,8 @@ const TABS = [
   ["characters", "Characters", charactersForm],
   ["approvals", "Approvals", f.approvalsForm],
   ["connections", "Connections", connectionsForm],
-  // only on a PC with the link switched on (src/lumi_link.rs)
-  ["lumi", "Lumi", async (el, st) => (await import("./lumi_link.js")).lumiLinkForm(el, st)],
+  // only on a PC with the link switched on (src/lumi_link)
+  ["lumi", "Link and sharing", async (el, st) => (await import("./lumi_link.js")).lumiLinkForm(el, st)],
   ["work", "Work rules", f.workForm],
   ["git", "Git", f.gitForm],
   ["look", "Look", f.lookForm],
@@ -102,6 +102,25 @@ const TABS = [
   }],
 ];
 
+// The tabs, grouped in the side list. Tab ids never change (openSettings("local") and others open them by id).
+const GROUPS = [
+  ["Companions", ["characters", "personality", "memory", "avatar", "voice"]],
+  ["Models", ["brain", "local"]],
+  ["Work", ["work", "approvals", "git", "connections"]],
+  ["Lumi", ["lumi"]],     // shown only with the link switched on (src/lumi_link)
+  ["App", ["look", "discord", "storage", "about"]],
+];
+
+function navHtml() {
+  const shown = (id) => id !== "lumi" || app.state?.lumi_link;
+  const label = (id) => TABS.find((t) => t[0] === id)?.[1] || id;
+  return GROUPS.map(([group, ids]) => {
+    const tabs = ids.filter(shown);
+    if (!tabs.length) return "";
+    return `<div class="tab-group" role="group" aria-label="${group}"><div class="tab-group-label">${group}</div>${tabs.map((id) => `<button data-id="${id}">${label(id)}</button>`).join("")}</div>`;
+  }).join("");
+}
+
 let current = null, form = null;
 const modal = () => document.querySelector(".modal.settings");
 
@@ -134,7 +153,7 @@ export async function openSettings(tab = "brain") {
   m.innerHTML = `
     <div class="sheet">
       <header><h2>Settings</h2><div class="spacer"></div><button class="icon x" title="Close (Esc)">✕</button></header>
-      <div class="body"><nav class="tabs">${TABS.filter(([id]) => id !== "lumi" || app.state?.lumi_link).map(([id, t]) => `<button data-id="${id}">${t}</button>`).join("")}</nav>
+      <div class="body"><nav class="tabs">${navHtml()}</nav>
         <div class="pane"></div></div>
     </div>`;
   m.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("click", async () => {

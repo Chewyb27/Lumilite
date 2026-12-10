@@ -349,6 +349,10 @@ fn strip_think(t: &str) -> String {
 /// works for the turn's character, in its conversation and folder, whatever the window switches to meanwhile.
 /// Returns the reply.
 pub fn run_turn(text: &str, turn: &Arc<turns::Turn>, attachments: &[String]) -> Result<String, String> {
+    // Lumi's link (lumi_link/host.rs): while this PC's model is lent to her, an own turn waits here until it's back
+    if crate::lumi_link::enabled() {
+        crate::lumi_link::host::hold_if_lent(turn)?;
+    }
     let t = turn.clone();
     let emit: Emit = Arc::new(move |ev: Value| t.emit(ev));
     let mut st = settings::load();
@@ -431,10 +435,11 @@ pub fn run_turn(text: &str, turn: &Arc<turns::Turn>, attachments: &[String]) -> 
             stats["seconds"] = json!((started.elapsed().as_secs_f64() * 10.0).round() / 10.0);
             stats["tools"] = json!(used.as_array().map(|a| a.len()).unwrap_or(0));
             emit(json!({"type": "done", "reply": reply, "stats": stats}));
-            if linked {
-                // her own server grows her personality from what was said; no second sheet here
-                crate::lumi_link::said(&st, &asked, &reply);
-            } else {
+            if linked && turn.delegated.lock().unwrap().is_none() {
+                // her own server grows her personality from what was said, and hears what she did here (a task she
+                // handed over reports back by itself, lumi_link/delegate.rs); no second sheet here
+                crate::lumi_link::said(&st, &asked, &reply, &crate::lumi_link::did_from(&turn.steps()), thought.as_deref());
+            } else if !linked {
                 maybe_evolve(&st, &conv);
             }
             Ok(reply)

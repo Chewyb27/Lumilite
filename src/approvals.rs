@@ -34,6 +34,20 @@ pub fn default_policy(tool: &str) -> &'static str {
     }
 }
 
+/// What a delegated task may do with a tool, by its level: read (look, never change), edit (change files; commands
+/// and git still ask) or all (everything without asking; destructive actions still always ask). None keeps the
+/// usual policy.
+pub fn delegated_policy(level: &str, tool: &str) -> Option<&'static str> {
+    const CHANGES: &[&str] = &["write_file", "edit_file", "delete_file", "run_command", "git_commit", "git_branch", "git_merge", "git_push", "screenshot"];
+    match level {
+        "read" if CHANGES.contains(&tool) => Some("deny"),
+        "edit" if matches!(tool, "write_file" | "edit_file") => Some("allow"),
+        "edit" if CHANGES.contains(&tool) => Some("ask"),
+        "all" if CHANGES.contains(&tool) => Some("allow"),
+        _ => None,
+    }
+}
+
 const DANGER_PATTERNS: &[&str] = &[
     r"\bgit\s+push\b.*(--force\b|-f\b|--force-with-lease\b|--mirror\b|--delete\b|\s:\S)",
     r"\bgit\s+reset\b.*--hard\b",
@@ -180,6 +194,11 @@ impl Manager {
             .as_str()
             .unwrap_or_else(|| if crate::mcp::is_mcp(g.tool) { crate::mcp::default_policy_for(g.tool, &g.key) } else { default_policy(g.tool) })
             .to_string();
+        // a task Lumi handed over (lumi_link/delegate.rs) carries its own level, set on the Lumi page
+        let policy = crate::turns::current()
+            .and_then(|t| t.delegated.lock().unwrap().clone())
+            .and_then(|level| delegated_policy(&level, g.tool).map(str::to_string))
+            .unwrap_or(policy);
         let scoped = if g.key.is_empty() { g.tool.to_string() } else { format!("{}:{}", g.tool, g.key) };
         if g.dangerous {
             return self.ask(g, &scoped, true);

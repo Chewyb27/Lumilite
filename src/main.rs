@@ -94,6 +94,7 @@ fn main() {
     // the model on this PC first (if one is set up and there's room for it), then the speech engine, both in the
     // background, so the first reply isn't kept waiting and speech never takes the card the model needs
     local_server::autostart();
+    lumi_link::socket::start(); // her link (dormant without LUMINITE_LUMI_LINK=1)
 
     if serve {
         attach_console();

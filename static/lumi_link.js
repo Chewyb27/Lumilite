@@ -4,9 +4,10 @@
 //                      character, and keeps her outfit current
 //   wrap               room.js's motion wrap: her relayed pose over the normal animator, which takes back over
 //                      whenever no frame has come for a second (no window of hers open, her server unreachable)
-//   lumiLinkForm       Settings -> Lumi
+//   lumiLinkForm       Settings -> Lumi -> Link and sharing: her server, and what she may do here
+//   watchHosting       the banner while this PC's model is lent to her (Host), with "Take it back"
 
-import { post, esc, toast, stream } from "./api.js";
+import { get, post, esc, toast, stream } from "./api.js";
 
 const STALE_MS = 1000;
 const AVATAR_EVERY_MS = 10 * 60 * 1000;
@@ -122,15 +123,48 @@ function mirror({ THREE, vrm, motion, frame }) {
 // ---------------------------------------------------------------- Settings -> Lumi
 export function lumiLinkForm(el, st) {
   const link = st.lumi_link || {};
+  const share = link.share || { delegate: false, host: false, task_level: "edit" };
   el.innerHTML = `
-    <h3>Lumi</h3>
+    <h3>Link and sharing</h3>
     <p class="lead">Lumi as one of your characters: her own memories, knowledge base and journal, her outfit, and her body
       copying what she's doing at home. She talks through whatever model you choose for her here.</p>
     <label class="field"><span>Her server</span><input type="text" class="l-url" value="${esc(link.url || "")}" placeholder="http://100.83.144.90:8080"></label>
     <label class="field"><span>Passcode</span><input type="password" class="l-code" placeholder="${link.passcode ? "saved (leave empty to keep it)" : "her remote-access passcode"}" autocomplete="off"></label>
     <div class="row"><button class="primary l-save">${link.character ? "Save and check" : "Add Lumi"}</button><span class="hint l-status"></span></div>
-    <p class="hint">${link.character ? "She's in the character menu. Her avatar follows her body while a window of hers is open at home; otherwise she idles here." : ""}</p>`;
+    <p class="hint">${link.character ? "She's in the character menu. Her avatar follows her body while a window of hers is open at home; otherwise she idles here." : ""}</p>
+    <div class="l-share" ${link.character ? "" : "hidden"}>
+      <h4>What Lumi may do here</h4>
+      <p class="hint">She chooses between Side by side, Delegate and Host with the switch by her chat at home. These say what this PC allows.</p>
+      <label class="check"><input type="checkbox" class="l-delegate" ${share.delegate ? "checked" : ""}> Let Lumi hand tasks to me here (Delegate)</label>
+      <p class="hint">Each task runs as her, in a conversation of its own in her list, and reports back to her as it goes.</p>
+      <div class="field"><span>Her tasks may</span>
+        <div class="seg l-level" role="radiogroup" aria-label="What her tasks may do">
+          ${[["read", "Only read"], ["edit", "Edit, ask for commands"], ["all", "Run commands too"]].map(([v, t]) =>
+            `<button type="button" role="radio" data-level="${v}" class="${share.task_level === v ? "on" : ""}" aria-checked="${share.task_level === v}">${t}</button>`).join("")}
+        </div></div>
+      <label class="check"><input type="checkbox" class="l-host" ${share.host ? "checked" : ""}> Let Lumi use this PC's model (Host)</label>
+      <p class="hint">While she does, your own messages here wait until you take the model back. Needs the model on This PC running.</p>
+      <p class="hint l-now" role="status"></p>
+    </div>`;
   const q = (s) => el.querySelector(s);
+  const now = (l) => {
+    const mode = { side_by_side: "Side by side", delegate: "Delegate", host: "Host" }[l.mode] || l.mode;
+    const hosting = { active: "she's using this PC's model", waiting: "she's waiting for the current reply to finish" }[l.hosting];
+    q(".l-now").textContent = l.connected ? `Connected to her server · her switch is on ${mode}${hosting ? ` · ${hosting}` : ""}` : "Not connected to her server right now.";
+  };
+  now(link);
+  let level = share.task_level || "edit";
+  const saveShare = async () => {
+    try { now(await post("/api/lumi-link/share", { delegate: q(".l-delegate").checked, host: q(".l-host").checked, task_level: level })); }
+    catch (e) { toast(e.message); }
+  };
+  q(".l-delegate").addEventListener("change", saveShare);
+  q(".l-host").addEventListener("change", saveShare);
+  el.querySelectorAll(".l-level button").forEach((b) => b.addEventListener("click", () => {
+    level = b.dataset.level;
+    el.querySelectorAll(".l-level button").forEach((x) => { x.classList.toggle("on", x === b); x.setAttribute("aria-checked", x === b); });
+    saveShare();
+  }));
   q(".l-save").addEventListener("click", async () => {
     q(".l-save").disabled = true;
     q(".l-status").textContent = "Checking…";
@@ -147,4 +181,36 @@ export function lumiLinkForm(el, st) {
     q(".l-save").disabled = false;
   });
   return {};
+}
+
+// ---------------------------------------------------------------- Host: the banner while the model is lent to her
+let hostTimer = 0;
+export function watchHosting() {
+  if (hostTimer) return;
+  const tick = async () => { try { showHostBanner(await get("/api/lumi-link")); } catch { /* next tick */ } };
+  tick();
+  hostTimer = setInterval(tick, 3000);
+}
+
+function showHostBanner(l) {
+  let b = document.querySelector(".lumi-host-banner");
+  const on = l && l.hosting && l.hosting !== "off";
+  if (!on) { b?.remove(); return; }
+  if (!b) {
+    b = document.createElement("div");
+    b.className = "lumi-host-banner";
+    b.setAttribute("role", "status");
+    document.querySelector(".topbar")?.after(b);
+  }
+  const text = l.hosting === "active"
+    ? "Lumi is using this PC's model. Messages you send here wait until you take it back."
+    : "Lumi asked to use this PC's model. It's hers as soon as the current reply finishes.";
+  if (b.dataset.state !== l.hosting) {
+    b.dataset.state = l.hosting;
+    b.innerHTML = `<span>${esc(text)}</span><button class="primary">Take it back</button>`;
+    b.querySelector("button").addEventListener("click", async () => {
+      try { showHostBanner(await post("/api/lumi-link/take-back")); toast("The model is back here. Lumi's switch is on Side by side."); }
+      catch (e) { toast(e.message); }
+    });
+  }
 }

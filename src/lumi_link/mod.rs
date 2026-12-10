@@ -7,6 +7,10 @@
 //! body copies what her body there is doing (the /api/nite/pose relay, passed on to the window as a stream).
 //! Settings: `lumi_link.url` (shared); the passcode is in the keystore.
 
+pub mod delegate;
+pub mod host;
+pub mod socket;
+
 use crate::{characters, keystore, net, paths, settings, sys};
 use serde_json::{Value, json};
 use std::io::Write;
@@ -39,6 +43,10 @@ fn headers(code: &str) -> Vec<(&'static str, &str)> {
     vec![("X-Lumi-Passcode", code)]
 }
 
+fn headers_owned(code: &str) -> Vec<(&'static str, String)> {
+    vec![("X-Lumi-Passcode", code.to_string())]
+}
+
 // ---------------------------------------------------------------- her prompt
 
 /// Her last prompt, for when her server can't be reached (she's still herself, just without this turn's recall).
@@ -59,7 +67,13 @@ pub fn context(st: &Value, message: &str) -> Result<(String, String), String> {
         });
     match fetched {
         Ok(v) => {
-            let system = v["system"].as_str().unwrap_or("").to_string();
+            let mut system = v["system"].as_str().unwrap_or("").to_string();
+            // how she talks at home, so the model answering here sounds like her (her server sends a few replies)
+            let voice: Vec<&str> = v["voice"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+            if !voice.is_empty() {
+                system.push_str("\n\n[How you talk -- a few of your own recent replies at home, for your voice, not to repeat:]\n");
+                system.push_str(&voice.iter().map(|r| format!("- {r}")).collect::<Vec<_>>().join("\n"));
+            }
             let _ = paths::write_atomic_bytes(&cache_file(), system.as_bytes());
             Ok((system, v["turn"].as_str().unwrap_or("").to_string()))
         }
@@ -74,10 +88,16 @@ pub fn context(st: &Value, message: &str) -> Result<(String, String), String> {
     }
 }
 
-/// After a reply: the exchange goes back to her server, in the background.
-pub fn said(st: &Value, user: &str, reply: &str) {
+/// What a turn did, from its steps (turns.rs), as short lines for her stream: the tools, not the thinking.
+pub fn did_from(steps: &[String]) -> Vec<String> {
+    steps.iter().filter(|s| !(s.as_str() == "thinking" || s.starts_with("writing ("))).take(10).cloned().collect()
+}
+
+/// After a reply: the exchange goes back to her server, in the background, with what she did here (`did`, short
+/// lines) and what she thought (`thought`), so it's her own day there too, not a transcript she overheard.
+pub fn said(st: &Value, user: &str, reply: &str, did: &[String], thought: Option<&str>) {
     let Some(url) = base(st) else { return };
-    let body = json!({"user": user, "reply": reply});
+    let body = json!({"user": user, "reply": reply, "did": did, "thought": thought.unwrap_or("")});
     std::thread::spawn(move || {
         let code = passcode();
         if let Err(e) = net::post_json(net::Profile::Normal, &format!("{url}/api/nite/said"), &headers(&code), &body) {
@@ -146,7 +166,10 @@ pub fn status(st: &Value) -> Value {
     }
     let her = characters::list_ids().into_iter().find(|id| characters::read(id)["lumi_link"].as_bool() == Some(true));
     let active = her.as_deref() == Some(paths::active_character().as_str());
-    json!({"url": st["lumi_link_url"].as_str().unwrap_or(""), "passcode": !passcode().is_empty(), "character": her, "active": active})
+    let (delegate, host_ok, level) = socket::share(st);
+    json!({"url": st["lumi_link_url"].as_str().unwrap_or(""), "passcode": !passcode().is_empty(), "character": her, "active": active,
+           "connected": socket::connected(), "mode": socket::mode(), "hosting": host::state(),
+           "share": {"delegate": delegate, "host": host_ok, "task_level": level}, "tasks": delegate::list()})
 }
 
 /// Save the address and passcode (empty passcode: keep the one saved), check them, and make her character if there
@@ -379,6 +402,14 @@ mod tests {
         assert!(!is_linked(&json!({"lumi_link": true, "lumi_link_url": "http://x"})));
         assert!(mcp_server(&json!({"lumi_link": true, "lumi_link_url": "http://x"})).is_none());
         assert!(status(&json!({})).is_null());
+        socket::start(); // returns at once: nothing connects without the switch
+        assert!(!socket::connected());
+    }
+
+    #[test]
+    fn did_leaves_out_the_thinking() {
+        let steps = vec!["thinking".to_string(), "edit_file src/a.rs".into(), "writing (edit file)".into(), "run command".into()];
+        assert_eq!(did_from(&steps), vec!["edit_file src/a.rs".to_string(), "run command".into()]);
     }
 
     #[test]

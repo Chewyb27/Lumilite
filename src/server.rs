@@ -297,6 +297,25 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
             ok(json!({"changed": crate::lumi_link::refresh_avatar(&id).map_err(bad)?}))
         }
         (Get, ["lumi-link", "pose"]) => Out::LumiPose,
+        // what she may do here (Delegate, Host, what tasks may do); turning Host off here also takes the model back
+        (Post, ["lumi-link", "share"]) => {
+            let b = read_json(req)?;
+            let level = match b["task_level"].as_str() {
+                Some(l @ ("read" | "edit" | "all")) => l,
+                _ => return Err(bad("task_level must be read, edit or all")),
+            };
+            let host_ok = b["host"].as_bool().unwrap_or(false);
+            settings::update(&json!({"lumi_link_share": {"delegate": b["delegate"].as_bool().unwrap_or(false), "host": host_ok, "task_level": level}}))
+                .map_err(bad)?;
+            if !host_ok && crate::lumi_link::host::paused() {
+                crate::lumi_link::host::take_back();
+            }
+            ok(crate::lumi_link::status(&settings::load()))
+        }
+        (Post, ["lumi-link", "take-back"]) => {
+            crate::lumi_link::host::take_back();
+            ok(crate::lumi_link::status(&settings::load()))
+        }
         // ------------------------------------------------ connections to other programs (mcp.rs)
         (Get, ["mcp"]) => ok(crate::mcp::status(&settings::load())),
         // ------------------------------------------------ storage (where things go)

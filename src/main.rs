@@ -39,6 +39,7 @@ mod server;
 mod settings;
 mod shots;
 mod storage;
+mod strata;
 mod sys;
 mod sysmon;
 mod think;

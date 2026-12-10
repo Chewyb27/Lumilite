@@ -43,6 +43,39 @@ The model starts with Lumilite, before the voice, when there is room for both. I
 has taken the room, it isn't started into a spill: Settings → This PC says why. Files go to the voice and models
 folder (Settings → Storage), under `llama`.
 
+### Strata, a faster engine for Qwen4
+
+For Qwen4 35B-A3B, Settings → This PC offers a second **Engine**: [Strata](https://github.com/Niko1221/Strata)
+(MIT). It keeps the experts the model uses most on the graphics card, holds the rest in system memory, and works on
+the misses with the processor using its own kernels. On an RTX 3060 Ti 8 GB with a Ryzen 9 5950X and 48 GB of memory:
+
+| | Writing speed | First word | Context |
+| --- | --- | --- | --- |
+| llama.cpp | about 26 tokens/s | 15-57 s on a long prompt | 128K |
+| Strata | 72-82 tokens/s | 0.1-0.4 s (it reuses the conversation's earlier prompt) | 128K (77 tokens/s at 112K full) |
+
+**Download Strata** fetches its Control program and the engine for the card (CUDA 13, or CUDA 12 on older drivers),
+pinned to release v0.2.29 and checked against their SHA-256, into `strata` under the voice and models folder. The
+first **Start** prepares the model (it writes about 16 GB of prepared files next to it, in `llama\models\qwen4-35b-a3b\prepared`
+and `llama\packs`) and takes several minutes; later starts take about a minute. Lumilite then talks to it like any
+other local server, with thinking levels and tools unchanged.
+
+| Setting | What it changes |
+| --- | --- |
+| **Processor cores working on experts** | How many cores, one each, work on the experts not on the card. Default: half the physical cores, at most 8. All 16 on a 5950X froze one PC outright (no picture, power button only), most likely its board's power circuits (VRMs) overheating; 8 was as fast in practice. |
+| **Graphics memory kept free** | What Strata leaves for Windows and other programs. 1 GB is the default. |
+| **MTP sidecar** | Off by default. Strata always drafts ahead with the model's own MTP head (2 tokens). The sidecar drafts 3 ahead but takes about 1 GB more graphics memory, which on an 8 GB card pushes experts off it: 60 instead of 81 tokens/s. |
+
+Strata also wants about 21 GB of free memory when it starts, for its own copy of the experts (about 14 GB of it is
+page-locked, which Task Manager shows as **shared GPU memory**: the card reads the experts from there, by design). If
+that much isn't free it still runs, reading the experts from the disk instead, but slower (47 instead of 72 tokens/s):
+Settings → This PC then says so, and closing programs and pressing **Restart** fixes it.
+
+Under the settings, a monitor shows the last reply's speed and first-word time, how many experts were found on the
+card, how many drafts were accepted, the card's load, temperature and power, the processor and memory, small graphs
+of the last minutes, and Strata's log. **Stop** stops it; it also stops when Lumilite closes. With Strata chosen, the
+memory bars give way to that monitor, because Strata measures and places the model itself.
+
 ## Running your own server
 
 Three servers you run yourself are supported too. Pick one:

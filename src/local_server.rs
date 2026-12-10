@@ -9,7 +9,7 @@
 use crate::local_plan::{self, Config, Hw};
 use crate::model_fetch::{self, FileInfo};
 use crate::net::{self, Profile};
-use crate::{paths, settings, sys, voice, zip};
+use crate::{paths, settings, strata, sys, voice, zip};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -58,6 +58,10 @@ fn server_exe() -> PathBuf {
 }
 fn model_path(m: &local_plan::Model) -> PathBuf {
     models_dir().join(m.file)
+}
+/// The folder that holds a model's files (Strata is given the folder and finds the shards in it).
+pub fn model_dir(m: &local_plan::Model) -> PathBuf {
+    model_path(m).parent().map(Path::to_path_buf).unwrap_or_else(models_dir)
 }
 /// The chat template inside the downloaded file of the catalog model with this server name (think.rs reads the
 /// thinking levels it takes from it).
@@ -200,6 +204,7 @@ pub fn plan(cfg: &Config) -> Value {
         }
     }
     p["build"] = json!({"kind": build, "installed": !need_build});
+    p["strata"] = strata::info();
     p["status"] = status();
     p["install"] = install_status();
     p["warning"] = json!(WARNING.lock().unwrap().clone());
@@ -543,6 +548,13 @@ pub fn mtp_drafts(m: &local_plan::Model, cfg: &Config) -> Option<u32> {
 /// Start the configured model (stopping one that is running). Returns at once; it loads in the background.
 pub fn start(cfg: &Config) -> Result<(), String> {
     let m = local_plan::model(&cfg.model).ok_or("Choose a model first.")?;
+    // Strata, when it is the chosen engine for this model: it measures and places the model itself
+    if strata::wanted(&settings::load(), m.id) {
+        stop_llama();
+        NOTE.lock().unwrap().clear();
+        WARNING.lock().unwrap().clear();
+        return strata::start(m.id, cfg.ctx);
+    }
     let bin = server_exe();
     if !bin.is_file() || !model_installed(m) {
         return Err(format!("{} isn't downloaded yet. Press \"Download\" first.", m.name));
@@ -593,7 +605,13 @@ fn launch(l: &Launch, low: bool, retry_armed: bool, vram: f64, ram: f64) -> Resu
     Ok(GEN.fetch_add(1, Ordering::SeqCst) + 1)
 }
 
+/// Stop whichever engine runs the model (llama-server or Strata).
 pub fn stop() {
+    stop_llama();
+    strata::stop();
+}
+
+fn stop_llama() {
     let mut g = RUN.lock().unwrap();
     GEN.fetch_add(1, Ordering::SeqCst);
     if let Some(mut r) = g.take() {
@@ -618,6 +636,9 @@ fn log_tail(file: &Path, n: usize) -> String {
 }
 
 pub fn status() -> Value {
+    if strata::engaged() {
+        return strata::status();
+    }
     let note = NOTE.lock().unwrap().clone();
     let name = |id: &str| local_plan::model(id).map(|m| m.name).unwrap_or("");
     let Some((port, model)) = alive() else {
@@ -641,6 +662,9 @@ pub fn status() -> Value {
 
 /// The address and model name for llm.rs (provider kind "local"), whether or not it has finished loading.
 pub fn endpoint() -> Option<(String, String)> {
+    if let Some(e) = strata::endpoint() {
+        return Some(e);
+    }
     let (port, model) = alive()?;
     Some((format!("http://127.0.0.1:{port}/v1"), local_plan::model(model)?.api_name.to_string()))
 }
@@ -682,7 +706,16 @@ pub fn autostart() {
         } else {
             None
         };
-        if let Some(m) = wanted {
+        if wanted.is_some_and(|m| strata::wanted(&st, m.id)) {
+            // Strata: one still serving from the last session is used as it is; otherwise it is started when downloaded
+            if !strata::adopt() && strata::installed() {
+                if let Err(e) = start(&cfg) {
+                    *WARNING.lock().unwrap() = e;
+                } else {
+                    wait_ready(Duration::from_secs(1800));
+                }
+            }
+        } else if let Some(m) = wanted {
             let p = plan(&cfg);
             if p["fits"] == true {
                 if let Err(e) = start(&cfg) {
@@ -709,7 +742,8 @@ pub fn autostart() {
 
 pub fn shutdown() {
     cancel_install();
-    stop();
+    strata::shutdown();
+    stop_llama();
 }
 
 #[cfg(test)]
@@ -853,7 +887,7 @@ mod tests {
             if case == "exit" {
                 assert!(std::fs::read_to_string(&l.server_log).unwrap().contains("failed to allocate"));
             }
-            stop();
+            stop_llama();
         }
 
         // works with -lm none: nothing restarted, no note
@@ -864,7 +898,7 @@ mod tests {
         assert_eq!(started(&l).len(), 1);
         assert!(NOTE.lock().unwrap().is_empty());
         assert!(RUN.lock().unwrap().as_ref().is_some_and(|r| r.no_mmap && !r.retry_armed));
-        stop();
+        stop_llama();
 
         // the memory-mapped retry fails too: no third try
         let exe = fake_server("both", "exit", "--load-mode");
@@ -879,7 +913,7 @@ mod tests {
         // a stop while it loads: the watcher leaves it alone
         let l = fake_launch(&fake_server("stopped", "hang", "--load-mode"));
         let generation = launch(&l, true, true, 0.0, 0.0).unwrap();
-        stop();
+        stop_llama();
         watch_low_ram(generation, fake_launch(&l.exe), ready(&l), Duration::from_secs(1));
         assert_eq!(started(&l).len(), 1);
         assert!(RUN.lock().unwrap().is_none());

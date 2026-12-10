@@ -65,6 +65,7 @@ are only for Linux builds of wry and are not compiled into the Windows app.
 | Component | License | Note |
 | --- | --- | --- |
 | llama.cpp server, Prism ML build `prism-b12232-f702476` (github.com/PrismML-Eng/llama.cpp) | MIT | Runs the chosen model. Pinned release, checked against its SHA-256 before use. Its CUDA builds include NVIDIA's CUDA runtime libraries (cudart, cuBLAS), which NVIDIA's CUDA EULA allows to be redistributed with applications; Lumilite fetches Prism's release as published and doesn't ship them itself. |
+| Strata v0.2.29: Control 0.1.77 and the q4-lite engine 0.1.77 for CUDA 13 or 12 (github.com/Niko1221/Strata) | MIT | Optional engine for Qwen4 35B-A3B. Pinned release assets, checked against their SHA-256 before use. Control carries its own Python runtime (PSF license); the engine builds include NVIDIA's CUDA runtime libraries, redistributable under NVIDIA's CUDA EULA. Lumilite fetches the release as published and doesn't ship it. |
 | Ternary Bonsai 2.5 27B (prism-ml, from Qwen3.8-27B) | Apache-2.0 | Model weights, from Hugging Face, checksum-checked |
 | Qwen3.6 35B-A3B, Qwen3.5 9B, Qwen3.5 4B (Alibaba Qwen; GGUF files by Unsloth) | Apache-2.0 | Model weights, from Hugging Face, checksum-checked |
 

@@ -413,7 +413,8 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
             let cfg = local_plan::Config::from_settings(&st);
             // what this setup would be with Lumilite's own engines stopped: they are about to be restarted
             let p = local_server::plan(&cfg);
-            if p["fits"] != true {
+            // Strata measures the card and memory and places the model itself; the estimate is llama.cpp's
+            if p["fits"] != true && !crate::strata::wanted(&st, &cfg.model) {
                 return Err(bad("That setup doesn't fit in this PC's memory right now. Lower the context, move speech to the processor, or offload more."));
             }
             voice::stop_service();
@@ -434,6 +435,18 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
             }
             ok(json!({"server": local_server::status()}))
         }
+        // Strata, the other engine for Qwen4 (strata.rs): its download, and what the monitor shows
+        (Post, ["local", "strata", "install"]) => {
+            let b = read_json(req)?;
+            if b["cancel"].as_bool().unwrap_or(false) {
+                crate::strata::cancel_install();
+            } else {
+                crate::strata::install().map_err(bad)?;
+            }
+            ok(crate::strata::install_status())
+        }
+        (Get, ["local", "strata", "metrics"]) => ok(crate::strata::metrics()),
+        (Get, ["local", "strata", "log"]) => ok(crate::strata::logs()),
         (Post, ["local", "stop"]) => {
             local_server::stop();
             ok(json!({"server": local_server::status()}))

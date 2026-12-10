@@ -22,16 +22,23 @@ const SPEECH = [["auto", "Automatic", "On the card when there's room left, else 
   ["gpu", "Graphics card", "Fast: speaks as quickly as it writes."], ["cpu", "Processor", "Slower: short pauses between sentences."],
   ["off", "Off", "No speech engine at all."]];
 const LOADS = [["auto", "Auto"], ["low_ram", "Low RAM"], ["mmap", "Memory-mapped"]];
+const ENGINES = [["llama", "llama.cpp", "Lumilite's usual engine. Uses the settings above (where it runs, how much stays in memory)."],
+  ["strata", "Strata", "Keeps the experts read most on the card and runs the rest on the processor with its own kernels: about 3× faster on a mid-range card. It places the model itself."]];
+const RESERVES = [[512, "0.5 GB"], [1024, "1 GB (recommended)"], [1536, "1.5 GB"], [2048, "2 GB"]];
 
 export async function localConfigForm(el, st, { setup = false } = {}) {
   const saved = st.settings.local || {};
   const cfg = {
     model: saved.chat?.model || "", device: saved.chat?.device || "gpu", ctx: saved.chat?.ctx || 16384,
     cache: saved.chat?.cache || "q4_0", offload: saved.chat?.offload ?? 0, speech: saved.speech?.device || "auto",
-    load: saved.chat?.load || "auto",
+    load: saved.chat?.load || "auto", engine: saved.chat?.engine || "llama",
+    strata: { workers: saved.strata?.workers ?? null, vram_reserve_mib: saved.strata?.vram_reserve_mib ?? 1024, mtp_sidecar: saved.strata?.mtp_sidecar ?? false },
   };
   const voiceOn = st.settings.voice?.engine === "chatterbox";
-  let plan = null, alt = {}, seq = 0, timer = null, poll = null, dirty = false, fitOffload = false;
+  let plan = null, alt = {}, seq = 0, timer = null, poll = null, dirty = false, fitOffload = false, monTimer = null, showLog = false;
+  // Strata runs this model (and this PC can run Strata)
+  const strataFor = (id) => !!plan?.strata?.available && (plan.strata.models || []).includes(id);
+  const isStrata = () => strataFor(cfg.model) && cfg.engine === "strata";
 
   el.innerHTML = `
     <h3>What runs on this PC</h3>
@@ -46,7 +53,8 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
     <div class="lc-tune"></div>
     <div class="group-title">Voice</div>
     <div class="lc-speech"></div>
-    <div class="lc-actions"></div>`;
+    <div class="lc-actions"></div>
+    <div class="lc-monitor"></div>`;
 
   const query = (over = {}) => {
     const c = { ...cfg, ...over };
@@ -73,6 +81,13 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
         <div class="lc-track speed"><i class="seg" style="width:${(100 * (bar || 0)).toFixed(1)}%"></i></div></div>`;
   }
   function renderBars() {
+    if (isStrata()) {
+      const hw = plan.hw;
+      q(el, ".lc-bars").innerHTML = `<p class="hint lc-note">${esc(hw.gpu.replace(/^NVIDIA (GeForce )?/, "") || "No graphics card")}${hw.vram_gb ? `, ${hw.vram_gb} GB` : ""} · ${hw.ram_gb} GB of memory.
+        With Strata, the model's place on the card and in memory is measured and decided by Strata itself when it starts, so there are no
+        estimates here: its monitor below shows what it really uses.</p>`;
+      return;
+    }
     const colors = { other: "color-mix(in srgb, var(--muted) 55%, var(--panel-2))", chat: "var(--accent)", speech: "var(--accent-2)" };
     const hw = plan.hw;
     const speechNote = !voiceOn ? (st.settings.voice?.engine === "fish" ? "in the cloud: takes nothing on this PC" : "voice is off") : plan.speech.device === "off" ? "" : (plan.speech.device === "gpu" ? "on the card" : "on the processor");
@@ -91,15 +106,19 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
     const none = `<div class="level lc-model${cfg.model ? "" : " on"}" data-id="" role="button" tabindex="0"><b>None</b>
       <span>Use a model in the cloud, or a server you run yourself (Settings → Brain).</span></div>`;
     q(el, ".lc-models").innerHTML = none + plan.options.map((o) => {
-      const any = o.modes.some((m) => m.fits);
+      // with Strata as this model's engine, llama.cpp's estimate doesn't hold it back (and a running Strata counts
+      // as "other programs" in it, so the estimate would even say it doesn't fit while it runs)
+      const viaStrata = strataFor(o.id) && cfg.engine === "strata";
+      const any = viaStrata || o.modes.some((m) => m.fits);
       const why = any ? "" : "close other programs, or choose a smaller model";
       const modes = o.modes.map((m) => {
         const chosen = cfg.model === o.id && cfg.device === m.device;
-        return `<button type="button" class="lc-mode${chosen ? " on" : ""}" data-id="${o.id}" data-device="${m.device}" ${m.fits ? "" : "disabled"}
+        const ok = m.fits || viaStrata;
+        return `<button type="button" class="lc-mode${chosen ? " on" : ""}" data-id="${o.id}" data-device="${m.device}" ${ok ? "" : "disabled"}
             title="${esc(m.fits ? DEVICES[m.device][1] : `Doesn't fit: ${m.why}`)}">
             <span>${DEVICES[m.device][0]}</span>
             <span class="lc-mini"><i style="width:${(100 * (m.fits ? m.bar : 0)).toFixed(0)}%"></i></span>
-            <span class="${m.fits ? "hint" : "bad-text lc-small"}">${m.fits ? esc(m.word) : esc(m.why)}</span></button>`;
+            <span class="${m.fits || viaStrata ? "hint" : "bad-text lc-small"}">${viaStrata ? "Strata places it" : m.fits ? esc(m.word) : esc(m.why)}</span></button>`;
       }).join("");
       return `<div class="level lc-model${cfg.model === o.id ? " on" : ""}${any ? "" : " off"}" data-id="${o.id}">
           <div class="row"><b>${esc(o.name)}</b>${o.installed ? (o.update_gb ? '<span class="lc-tag">update available</span>' : '<span class="lc-tag ok">downloaded</span>') : `<span class="lc-tag">${o.download_gb} GB download</span>`}
@@ -129,27 +148,48 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
     const o = plan.options.find((x) => x.id === cfg.model);
     if (!o) { box.innerHTML = ""; return; }
     const steps = CTX_STEPS.filter((c) => c <= o.max_ctx);
-    const maxFit = plan.limits?.max_ctx || 0;
+    const strata = isStrata();
+    // Strata measures the card itself: every context step is offered (128K was measured at 77 tokens/s on an 8 GB card)
+    const maxFit = strata ? o.max_ctx : plan.limits?.max_ctx || 0;
     const idx = Math.max(0, steps.indexOf(cfg.ctx));
     const lastFit = steps.filter((c) => c <= maxFit).length - 1;
     const unit = o.moe ? "expert layers" : "layers";
     const minOff = plan.limits?.min_offload;
+    const S = plan.strata || {}, so = { ...S.opts, ...Object.fromEntries(Object.entries(cfg.strata).filter(([, v]) => v != null)) };
+    const maxW = Math.max(1, (S.cores || 2) - 1);
+    const engineBox = strataFor(o.id) ? `
+        <label class="field"><span>Engine</span>
+          <div class="lc-speech-opts lc-engines">${ENGINES.map(([v, t, d]) => `<button type="button" class="lc-sp lc-eng${cfg.engine === v ? " on" : ""}" data-v="${v}" title="${esc(d)}">
+            <b>${t}</b><span class="hint">${esc(d)}</span></button>`).join("")}</div></label>` : "";
+    const strataBox = strata ? `
+        <label class="field"><span>Processor cores working on experts <b class="lc-val lc-w">${so.workers} of ${S.cores} cores</b></span>
+          <input type="range" class="lc-workers" min="1" max="${maxW}" step="1" value="${Math.min(so.workers, maxW)}">
+          <span class="hint">The experts not on the card are worked on by this many cores, one a core. More is a little faster but
+            loads the processor's power circuits (VRMs) hard: with all ${S.cores} working, one PC froze outright. ${S.default_workers} is the
+            default here and was as fast in practice.</span></label>
+        <label class="field"><span>Graphics memory kept free</span><select class="lc-reserve">
+          ${RESERVES.map(([v, t]) => `<option value="${v}" ${+so.vram_reserve_mib === v ? "selected" : ""}>${t}</option>`).join("")}</select>
+          <span class="hint">Left for Windows, the display and other programs. Less leaves more of the experts on the card (faster);
+            below 1 GB Windows may start moving graphics memory to RAM.</span></label>
+        <label class="row hint"><input type="checkbox" class="lc-mtp" ${so.mtp_sidecar ? "checked" : ""}> Draft with Strata's MTP sidecar
+          instead of the model's own MTP head (3 words ahead instead of 2, but about 1 GB more graphics memory: on an 8 GB card
+          that pushed experts off the card and was slower)</label>` : "";
     box.innerHTML = `
-      <div class="lc-tunebox">
+      <div class="lc-tunebox">${engineBox}${strataBox}
         <label class="field"><span>Context: how much of the conversation and files it can keep in mind at once
           <b class="lc-val">${ctxLabel(cfg.ctx)} tokens</b></span>
           <input type="range" class="lc-ctx" min="0" max="${steps.length - 1}" step="1" value="${idx}">
           <span class="lc-ticks">${steps.map((c, i) => `<i class="${i > lastFit ? "no" : ""}">${ctxLabel(c)}</i>`).join("")}</span>
           <span class="hint">${nm()} sends about 4-6K tokens with every message (persona, tools, memory); 16K is a good
             start, more helps long coding tasks. ${lastFit < steps.length - 1 ? `Above ${ctxLabel(steps[Math.max(lastFit, 0)])} doesn't fit this setup.` : ""}</span></label>
-        <label class="field"><span>Context memory precision</span><select class="lc-cache">
+        ${strata ? "" : `<label class="field"><span>Context memory precision</span><select class="lc-cache">
           ${CACHES.map(([v, t]) => `<option value="${v}" ${cfg.cache === v ? "selected" : ""}>${t}</option>`).join("")}</select>
           <span class="hint">Smaller lets the context grow further on the same card, at a slight cost in accuracy.</span></label>
         <label class="field"><span>Model loading</span><select class="lc-load">
           ${LOADS.map(([v, t]) => `<option value="${v}" ${cfg.load === v ? "selected" : ""}>${t}</option>`).join("")}</select>
           <span class="hint">Auto saves several GB of RAM when the model fits on your graphics card. Low RAM always loads it
-            that way (needs a page file as large as the model); Memory-mapped is the old way.</span></label>
-        ${cfg.device === "split" ? `
+            that way (needs a page file as large as the model); Memory-mapped is the old way.</span></label>`}
+        ${cfg.device === "split" && !strata ? `
         <label class="field"><span>${o.moe ? "Experts" : "Layers"} kept in system memory <b class="lc-val">${cfg.offload} of ${o.units} ${unit}</b></span>
           <input type="range" class="lc-off" min="0" max="${o.units}" step="1" value="${cfg.offload}">
           <span class="hint">${o.moe ? "Each expert layer moved to memory frees about 360 MB of graphics memory. Experts are only partly read for each word, so this costs less speed than it sounds." : "Each layer moved to memory frees graphics memory but slows every word."}
@@ -163,13 +203,18 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
       q(box, ".lc-val").textContent = `${ctxLabel(cfg.ctx)} tokens`;
       changed();
     });
-    q(box, ".lc-cache").addEventListener("change", (e) => { cfg.cache = e.target.value; changed(true); });
-    q(box, ".lc-load").addEventListener("change", (e) => { cfg.load = e.target.value; dirty = true; });
+    q(box, ".lc-cache")?.addEventListener("change", (e) => { cfg.cache = e.target.value; changed(true); });
+    q(box, ".lc-load")?.addEventListener("change", (e) => { cfg.load = e.target.value; dirty = true; });
+    qa(box, ".lc-eng").forEach((b) => b.addEventListener("click", () => { cfg.engine = b.dataset.v; changed(true); }));
+    const w = q(box, ".lc-workers");
+    w?.addEventListener("input", () => { cfg.strata.workers = +w.value; q(box, ".lc-w").textContent = `${w.value} of ${S.cores} cores`; dirty = true; });
+    q(box, ".lc-reserve")?.addEventListener("change", (e) => { cfg.strata.vram_reserve_mib = +e.target.value; dirty = true; });
+    q(box, ".lc-mtp")?.addEventListener("change", (e) => { cfg.strata.mtp_sidecar = e.target.checked; dirty = true; });
     const off = q(box, ".lc-off");
     off?.addEventListener("input", () => {
       if (minOff != null && +off.value < minOff) off.value = minOff;
       cfg.offload = +off.value;
-      qa(box, ".lc-val")[1].textContent = `${cfg.offload} of ${o.units} ${unit}`;
+      q(off.closest(".field"), ".lc-val").textContent = `${cfg.offload} of ${o.units} ${unit}`;
       changed();
     });
   }
@@ -199,9 +244,20 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
     const o = plan.options.find((x) => x.id === cfg.model);
     const job = plan.install || {}, srv = plan.status || {};
     const running = srv.state === "ready" || srv.state === "starting";
-    const mine = running && srv.model === cfg.model;
+    const strata = isStrata(), S = plan.strata || {}, sjob = S.install || {};
+    const mine = running && srv.model === cfg.model && (srv.engine === "strata") === strata;
+    const fits = plan.fits || strata;
     let main = "";
-    if (job.state === "running") {
+    if (strata && sjob.state === "running") {
+      const pct = sjob.total ? Math.round(100 * sjob.done / sjob.total) : 0;
+      main = `<div class="meter"><i style="width:${pct}%"></i></div>
+        <div class="row hint" style="margin-top:4px">Downloading Strata · ${gb(sjob.done / 1048576)} of ${gb(sjob.total / 1048576)} GB (${pct}%)
+          <button type="button" class="lc-scancel">Pause</button></div>`;
+    } else if (strata && o?.installed && !S.installed) {
+      main = `<div class="row"><button type="button" class="primary lc-sdl">Download Strata (${gb(S.download_mb)} GB)</button>
+        <span class="hint">Strata ${esc(S.release || "")} from its GitHub release, checked when it arrives. On its first start it also writes a
+          prepared copy of the model (about 16 GB) next to the model files, which takes a few minutes.</span></div>`;
+    } else if (job.state === "running") {
       const done = job.steps.reduce((a, s) => a + s.done, 0), total = job.steps.reduce((a, s) => a + s.total, 0);
       const pct = total ? Math.round(100 * done / total) : 0;
       main = `<div class="meter"><i style="width:${pct}%"></i></div>
@@ -212,7 +268,7 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
         <span class="hint">${plan.build.installed ? "" : "Includes the model server itself. "}Checked when it arrives; it carries on if the connection drops.</span></div>`;
     } else if (o) {
       main = `<div class="row">
-          <button type="button" class="primary lc-start" ${plan.fits ? "" : "disabled"}>${mine ? "Restart with these settings" : running ? `Switch to ${esc(o.name)}` : `Start ${esc(o.name)}`}</button>
+          <button type="button" class="primary lc-start" ${fits ? "" : "disabled"}>${mine ? "Restart with these settings" : running ? `Switch to ${esc(o.name)}${strata ? " on Strata" : ""}` : `Start ${esc(o.name)}${strata ? " on Strata" : ""}`}</button>
           ${running ? '<button type="button" class="lc-stop">Stop</button>' : ""}
           <label class="row hint"><input type="checkbox" class="lc-use" ${st.settings.provider?.kind === "local" ? "checked disabled" : "checked"}> ${nm()} thinks with it</label></div>
         ${o.update_gb ? `<div class="row" style="margin-top:6px"><button type="button" class="lc-dl" ${mine ? "disabled" : ""}>Update ${esc(o.name)} (${o.update_gb} GB)</button>
@@ -220,10 +276,13 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
     } else if (running) {
       main = `<div class="row"><button type="button" class="lc-stop">Stop the model on this PC</button></div>`;
     }
-    const state = { ready: `<span class="ok-text">${esc(srv.name)} is running.</span>`, starting: `<span class="hint">${esc(srv.name)} is loading…</span>`,
+    const on = srv.engine === "strata" ? " on Strata" : "";
+    const state = { ready: `<span class="ok-text">${esc(srv.name)} is running${on}.</span>`,
+      starting: `<span class="hint">${esc(srv.name)} is loading${on}…${srv.progress ? ` ${esc(srv.progress)}` : ""}</span>`,
       failed: `<span class="bad-text">${esc(srv.error || "The model server stopped.")}</span>` }[srv.state] || "";
     box.innerHTML = `${main}${job.state === "failed" ? `<p class="bad-text">${esc(job.error)}</p>` : ""}
-      ${!plan.fits && o ? `<p class="bad-text">This setup doesn't fit right now. Lower the context, move the voice to the processor, ${cfg.device === "split" ? "keep more in memory" : "or choose Card + memory"}.</p>` : ""}
+      ${sjob.state === "failed" && strata ? `<p class="bad-text">${esc(sjob.error)}</p>` : ""}
+      ${!fits && o ? `<p class="bad-text">This setup doesn't fit right now. Lower the context, move the voice to the processor, ${cfg.device === "split" ? "keep more in memory" : "or choose Card + memory"}.</p>` : ""}
       <p class="lc-state">${state}</p>
       ${srv.note ? `<p class="hint lc-note">${esc(srv.note)}</p>` : ""}`;
     q(box, ".lc-dl")?.addEventListener("click", async () => {
@@ -231,13 +290,18 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
       watch();
     });
     q(box, ".lc-cancel")?.addEventListener("click", () => post("/api/local/install", { cancel: true }).then(refresh));
+    q(box, ".lc-sdl")?.addEventListener("click", async () => {
+      try { await save(); await post("/api/local/strata/install", {}); } catch (e) { toast(e.message, 10000); }
+      watch();
+    });
+    q(box, ".lc-scancel")?.addEventListener("click", () => post("/api/local/strata/install", { cancel: true }).then(refresh));
     q(box, ".lc-start")?.addEventListener("click", async (e) => {
       e.target.disabled = true;
       try {
         await save();
         await post("/api/local/start", { use_for_chat: q(box, ".lc-use")?.checked ?? false });
         if (q(box, ".lc-use")?.checked) app.state.settings.provider = { ...app.state.settings.provider, kind: "local" };
-        toast("Starting. A large model takes a minute to load the first time.", 6000);
+        toast(isStrata() ? "Starting Strata. The first start prepares the model and takes several minutes; later ones about a minute." : "Starting. A large model takes a minute to load the first time.", 8000);
       } catch (x) { toast(x.message, 12000); }
       watch();
     });
@@ -253,6 +317,68 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
     renderTune();
     renderSpeech();
     renderActions();
+    monitor();
+  }
+
+  // ---- Strata's monitor: live figures from its /metrics while it runs
+  function monitor() {
+    const box = q(el, ".lc-monitor");
+    const srv = plan?.status || {};
+    if (srv.engine !== "strata" || srv.state !== "ready") { clearInterval(monTimer); monTimer = null; box.innerHTML = ""; return; }
+    if (!monTimer) { monTimer = setInterval(drawMonitor, 2000); drawMonitor(); }
+  }
+  const num = (v, d = 0) => (v == null || Number.isNaN(+v) ? "--" : (+v).toFixed(d));
+  function spark(vals, max, color) {
+    const v = (vals || []).map((x) => +x || 0);
+    if (v.length < 2) return "";
+    const top = max || Math.max(1, ...v);
+    const pts = v.map((y, i) => `${(100 * i / (v.length - 1)).toFixed(1)},${(30 - 28 * Math.min(y, top) / top).toFixed(1)}`).join(" ");
+    return `<svg class="lc-spark" viewBox="0 0 100 30" preserveAspectRatio="none"><polyline points="${pts}" fill="none" stroke="${color}" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg>`;
+  }
+  async function drawMonitor() {
+    const box = q(el, ".lc-monitor");
+    if (!el.isConnected) { clearInterval(monTimer); monTimer = null; return; }
+    let m;
+    try { m = await get("/api/local/strata/metrics"); } catch { return; }
+    if (!m.running) { clearInterval(monTimer); monTimer = null; box.innerHTML = ""; refresh(); return; }
+    const e = m.engine || {}, h = m.hardware || {}, L = m.last || {}, live = m.live || {}, t = m.totals || {};
+    const busy = live.state && live.state !== "idle";
+    // the frame (title, figures, graphs, log button) is built once; every 2 s only its contents change, so the
+    // button stays the same element and a click on it isn't lost to a redraw
+    if (!q(box, ".lc-mon")) {
+      box.innerHTML = `<div class="group-title">Strata <span class="hint lc-mon-head"></span></div>
+        <div class="lc-mon"></div><div class="lc-sparks"></div>
+        <p class="hint"><span class="lc-mon-totals"></span> <button type="button" class="lc-logbtn"></button></p>
+        <pre class="lc-log" hidden></pre>`;
+      q(box, ".lc-logbtn").addEventListener("click", () => { showLog = !showLog; drawMonitor(); });
+    }
+    const stat = (label, value, note = "") => `<div class="lc-stat"><span class="hint">${label}</span><b>${value}</b>${note ? `<span class="hint">${note}</span>` : ""}</div>`;
+    const gbB = (b) => (b / 1073741824).toFixed(1);
+    q(box, ".lc-mon-head").textContent = `engine ${e.version || ""} · ${num((e.context || 0) / 1024)}K context · ${e.pool_workers ?? "--"} cores`;
+    q(box, ".lc-mon").innerHTML = `
+        ${stat(busy ? "Writing now" : "Last reply", `${num(busy ? live.tok_s : L.decode_tok_s, 1)} <small>tok/s</small>`, busy ? esc(live.phase || live.state) : L.output_tokens ? `${L.output_tokens} tokens` : "")}
+        ${stat("First word after", `${num(L.first_token_s, 1)} <small>s</small>`, L.prompt_tokens ? `${num(L.prompt_tokens)} tokens read${L.reused ? `, ${num(L.reused)} reused` : ""}` : "")}
+        ${stat("Experts found on the card", `${num(100 * (L.hit_rate || 0))}<small>%</small>`, `${num(e.expert_cache_mib / 1024, 1)} GB of them there`)}
+        ${stat("Drafts accepted", `${num(L.drafts_pct ?? t.drafts_pct)}<small>%</small>`, e.mtp_max ? `MTP, ${e.mtp_max} words ahead` : "MTP off")}
+        ${stat("Graphics card", `${num(h.gpu_util)}<small>%</small> · ${num(h.gpu_temp)}<small>°C</small>`, `${num(h.gpu_power)} of ${num(h.gpu_power_limit)} W · ${gbB(h.gpu_mem_used || 0)} of ${gbB(h.gpu_mem_total || 0)} GB`)}
+        ${stat("Processor · memory", `${num(h.cpu)}<small>%</small>`, `${gbB(h.ram_used || 0)} of ${gbB(h.ram_total || 0)} GB RAM`)}
+`;
+    q(box, ".lc-sparks").innerHTML = `
+        <div><span class="hint">Tokens a second</span>${spark(m.history?.tok_s, 0, "var(--accent)")}</div>
+        <div><span class="hint">Card temperature</span>${spark(m.history?.gpu_temp, 100, "var(--warm)")}</div>
+        <div><span class="hint">Processor load</span>${spark(m.history?.cpu, 100, "var(--accent-2)")}</div>`;
+    q(box, ".lc-mon-totals").textContent = `${num(t.requests)} replies, ${num(t.output_tokens)} tokens written since it started.`;
+    q(box, ".lc-logbtn").textContent = `${showLog ? "Hide" : "Show"} the log`;
+    const pre = q(box, ".lc-log");
+    pre.hidden = !showLog;
+    if (showLog) {
+      try {
+        const lg = await get("/api/local/strata/log");
+        const atEnd = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 8;
+        pre.textContent = [...lg.engine.slice(-30), "", "--- Lumilite's start log ---", ...lg.launch.slice(-12)].join("\n");
+        if (atEnd) pre.scrollTop = pre.scrollHeight;
+      } catch {}
+    }
   }
 
   async function refresh() {
@@ -267,7 +393,7 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
         if (plan.limits.min_offload !== cfg.offload) { cfg.offload = plan.limits.min_offload; return refresh(); }
       }
       // keep the choice inside what fits: shrink the context, or keep more in memory, rather than show a setup that spills
-      if (!plan.fits && plan.limits && cfg.model) {
+      if (!plan.fits && plan.limits && cfg.model && !isStrata()) {
         let moved = false;
         if (plan.limits.max_ctx && cfg.ctx > plan.limits.max_ctx) { cfg.ctx = plan.limits.max_ctx; moved = true; }
         if (cfg.device === "split" && plan.limits.min_offload != null && cfg.offload < plan.limits.min_offload) { cfg.offload = plan.limits.min_offload; moved = true; }
@@ -286,17 +412,19 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
     poll = setInterval(async () => {
       if (!el.isConnected) { clearInterval(poll); poll = null; return; }
       await refresh();
-      const busy = plan?.install?.state === "running" || plan?.status?.state === "starting";
+      const busy = plan?.install?.state === "running" || plan?.status?.state === "starting" || plan?.strata?.install?.state === "running";
       if (!busy) { clearInterval(poll); poll = null; }
     }, 1500);
   }
   async function save() {
     if (!dirty) return;
-    await post("/api/local/config", { chat: { model: cfg.model, device: cfg.device, ctx: cfg.ctx, cache: cfg.cache, offload: cfg.offload, load: cfg.load }, speech: { device: cfg.speech } });
+    const strata = Object.fromEntries(Object.entries(cfg.strata).filter(([, v]) => v != null));
+    await post("/api/local/config", { chat: { model: cfg.model, device: cfg.device, ctx: cfg.ctx, cache: cfg.cache, offload: cfg.offload, load: cfg.load, engine: cfg.engine },
+      speech: { device: cfg.speech }, strata });
     dirty = false;
   }
 
   await refresh();
-  if (plan?.install?.state === "running" || plan?.status?.state === "starting") watch();
+  if (plan?.install?.state === "running" || plan?.status?.state === "starting" || plan?.strata?.install?.state === "running") watch();
   return { save };
 }

@@ -56,7 +56,8 @@ pub fn defaults() -> Value {
         // Settings -> Connections: programs whose tools the companion can use (mcp.rs)
         "mcp": {"servers": []},
         // Settings -> This PC: the model Lumilite runs itself and where speech runs (local_plan.rs explains the fields)
-        "local": {"chat": {"model": "", "device": "gpu", "ctx": 16384, "cache": "q4_0", "offload": 0, "load": "auto"},
+        // chat.engine: llama (llama-server) or strata (strata.rs, Qwen4 only); local.strata holds Strata's own options
+        "local": {"chat": {"model": "", "device": "gpu", "ctx": 16384, "cache": "q4_0", "offload": 0, "load": "auto", "engine": "llama"},
                   "speech": {"device": "auto"}, "margin_mb": 400}
     })
 }
@@ -201,6 +202,12 @@ fn validate(st: &Value) -> Result<(), String> {
     one_of(s(st, &["local", "chat", "device"]), &["gpu", "split", "cpu"], "local.chat.device")?;
     one_of(s(st, &["local", "chat", "cache"]), &["f16", "q8_0", "q4_0"], "local.chat.cache")?;
     one_of(s(st, &["local", "chat", "load"]), &["auto", "low_ram", "mmap"], "local.chat.load")?;
+    one_of(s(st, &["local", "chat", "engine"]), &["llama", "strata"], "local.chat.engine")?;
+    let sw = &l["strata"]["workers"];
+    let sv = &l["strata"]["vram_reserve_mib"];
+    if !(sw.is_null() || sw.as_u64().is_some_and(|w| (1..=256).contains(&w))) || !(sv.is_null() || sv.as_u64().is_some_and(|v| (512..=4096).contains(&v))) {
+        return Err("local.strata.workers must be 1-256 and local.strata.vram_reserve_mib 512-4096".into());
+    }
     one_of(s(st, &["local", "speech", "device"]), &["auto", "gpu", "cpu", "off"], "local.speech.device")?;
     match l["chat"]["ctx"].as_u64() {
         Some(c) if (2048..=262144).contains(&c) => {}

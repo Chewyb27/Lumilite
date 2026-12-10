@@ -16,7 +16,8 @@ Lumilite.exe
     agent.rs ---- llm.rs (ureq) ----------> NIM | OpenAI-compatible | Ollama | LM Studio | llama.cpp
       |           \-- local_models.rs     find local servers, start Ollama, download a model
       |           \-- local_plan.rs       catalog + memory/speed estimate for Settings -> This PC (pure, tested)
-      |           \-- local_server.rs     download, start and stop Lumilite's own llama-server
+      |           |-- local_server.rs     download, start and stop Lumilite's own llama-server
+      |           \-- strata.rs           the optional Strata engine for Qwen4: install, start, stop, metrics
       |   \------ hermes.rs (tungstenite) -> Hermes dashboard (TUI gateway WebSocket)
       |-- persona.rs   prompt, thoughts, personality sheet, reflection
       |-- tools.rs --- approvals.rs         every tool call is approved first

@@ -503,6 +503,15 @@ body.sessions-closed .sessions { margin-left: -236px; opacity: 0; pointer-events
 .lc-actions { margin-top: 14px; }
 .lc-state { min-height: 1em; margin: 6px 0 0; }
 .lc-small { font-size: 11px; }
+.lc-engines { grid-template-columns: 1fr 1fr; }
+.lc-monitor .group-title .hint { font-weight: normal; text-transform: none; letter-spacing: 0; }
+.lc-mon { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin: 6px 0; }
+.lc-stat { display: flex; flex-direction: column; gap: 2px; border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; background: var(--panel-2); }
+.lc-stat b { font-size: 18px; color: var(--accent-ink); font-variant-numeric: tabular-nums; }
+.lc-stat b small { font-size: 11px; color: var(--muted); font-weight: normal; margin-left: 2px; }
+.lc-sparks { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.lc-spark { display: block; width: 100%; height: 34px; background: var(--panel-2); border-radius: 6px; }
+.lc-log { max-height: 240px; overflow: auto; font-size: 11px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px; white-space: pre-wrap; }
 .msg.error .retry-row { margin-top: 8px; }
 .msg.error .retry { border-color: var(--danger); color: var(--text); }
 

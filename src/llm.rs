@@ -262,6 +262,36 @@ mod tests {
     }
 
     #[test]
+    fn host_shapes_her_thinking_level() {
+        let msgs = serde_json::json!([{"role": "user", "content": "how does the parser work?"}]);
+        let mut q4 = super::Client::new("local", "http://127.0.0.1:8090/v1", "qwen4-35b-a3b", "");
+        // her plain "max" becomes Qwen4's nearest template level, with thinking's sampling; the plain field goes
+        let mut b = serde_json::json!({"messages": msgs, "reasoning_effort": "max", "temperature": 0.6, "stream": true});
+        q4.shape_thinking(&mut b);
+        assert!(b.get("reasoning_effort").is_none());
+        assert_eq!(b["chat_template_kwargs"]["enable_thinking"], true);
+        assert_eq!(b["chat_template_kwargs"]["reasoning_effort"], "xhigh");
+        assert_eq!(b["temperature"], 1.0);
+        assert_eq!(b["stream"], true);
+        // off: switched off outright (llama-server would otherwise think by default), her temperature kept
+        let mut b = serde_json::json!({"messages": msgs, "reasoning_effort": "off", "temperature": 0.6});
+        q4.shape_thinking(&mut b);
+        assert_eq!(b["chat_template_kwargs"]["enable_thinking"], false);
+        assert_eq!(b["temperature"], 0.6);
+        // an on/off model: any level is on
+        let mut q36 = super::Client::new("local", "http://127.0.0.1:8090/v1", "qwen3.6-35b-a3b", "");
+        let mut b = serde_json::json!({"messages": msgs, "reasoning_effort": "low"});
+        q36.shape_thinking(&mut b);
+        assert_eq!(b["chat_template_kwargs"]["enable_thinking"], true);
+        assert!(b["chat_template_kwargs"].get("reasoning_effort").is_none());
+        // nothing asked: the body is left exactly as it came
+        let mut b = serde_json::json!({"messages": msgs, "temperature": 0.6});
+        let before = b.clone();
+        q36.shape_thinking(&mut b);
+        assert_eq!(b, before);
+    }
+
+    #[test]
     fn other_text_tool_formats_parse() {
         // Qwen / Hermes
         let (before, calls) = super::text_tool_calls("On it.\n<tool_call>\n{\"name\": \"read_file\", \"arguments\": {\"path\": \"a.js\"}}\n</tool_call>");
@@ -328,6 +358,27 @@ impl Client {
             r => r,
         };
         self.think_caps().level(saved)
+    }
+
+    /// Host (lumi_link/host.rs): a request written elsewhere asks for a level in plain words (`reasoning_effort`:
+    /// off, low, medium, high, max...). It's replaced by what this model actually takes, the same fields this app's
+    /// own requests get: llama.cpp's template switches (and Qwen's thinking sampling), or reasoning_effort.
+    pub fn shape_thinking(&mut self, body: &mut Value) {
+        let Some(asked) = body.get("reasoning_effort").and_then(Value::as_str).map(str::to_string) else { return };
+        if let Some(o) = body.as_object_mut() {
+            o.remove("reasoning_effort");
+        }
+        self.reasoning = asked;
+        let messages = body["messages"].as_array().cloned().unwrap_or_default();
+        let mine = self.body_with(&messages, None, false, 0, 0.0, true);
+        for k in ["chat_template_kwargs", "reasoning_effort", "top_p", "top_k", "presence_penalty"] {
+            if let Some(v) = mine.get(k) {
+                body[k] = v.clone();
+            }
+        }
+        if mine.get("top_p").is_some() {
+            body["temperature"] = mine["temperature"].clone(); // thinking's own sampling came with it
+        }
     }
 
     fn effort_for(&self, messages: &[Value]) -> Option<&'static str> {

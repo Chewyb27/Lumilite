@@ -139,6 +139,9 @@ pub fn serve(id: String, body: Value) {
         };
         let mut body = body;
         body["model"] = json!(model); // whatever name her side used, it's this PC's model
+        // her thinking level, asked in plain words, in the shape this model takes (its reasoning streams back as
+        // reasoning_content, with everything else, chunk by chunk)
+        crate::llm::Client::new("local", &url, &model, "").shape_thinking(&mut body);
         let streaming = body["stream"].as_bool().unwrap_or(false);
         let r = match net::post_json(net::Profile::Model, &format!("{url}/chat/completions"), &[], &body) {
             Ok(r) => r,

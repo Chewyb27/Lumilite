@@ -29,9 +29,10 @@ const RETRY_AFTER: Duration = Duration::from_secs(20);
 const MAX_RESULT: usize = 24_000;
 
 /// Unreal tools offered as ordinary tools (mcp__unreal__QuickTools_read_graph...) instead of only through call_tool: whole
-/// toolsets, or single tools ("Toolset.Tool") where the toolset is large. About 5k tokens of schemas in all.
+/// toolsets, or single tools ("Toolset.Tool") where the toolset is large. About 8k tokens of schemas in all.
 pub const DEFAULT_PROMOTE: &[&str] = &[
     "quick_tools.QuickTools",
+    "quick_engine.QuickEngine",
     "BlueprintToolsets.BlueprintDslToolset.Read",
     "BlueprintToolsets.BlueprintDslToolset.Edit",
     "BlueprintToolsets.BlueprintDslToolset.Write",
@@ -61,6 +62,13 @@ const UNREAL_HINT: &str = "Unreal Engine editor tools. Use the direct tools; eac
 readable text; search_blueprints finds where something is used; find_assets, create_blueprint, create_asset (also input \
 actions and mapping contexts), add_component, add_variable, compile_blueprint; map_input binds keys; get_properties and \
 set_properties read and change a Blueprint's defaults, one of its components (\"BP_Player.CameraBoom\") or any asset.
+  - QuickEngine_*: C++, playing, levels and pictures. cpp_class outlines any C++ class, engine or project (header, \
+UPROPERTYs, UFUNCTIONs, real signatures); find_cpp searches code; compile_cpp compiles with Live Coding and lists errors; \
+after new classes or header changes use rebuild_editor (the editor closes, builds and reopens: wait, then last_build); \
+create_cpp_class starts a class. play runs the game with input (\"IA_Jump\", \"W for 2\") and reports position, log \
+errors and a picture; stop_play ends it. level_actors, inspect_actor, edit_actor, place_actor, remove_actor and \
+open_level work on the level. look shows an actor, asset, the viewport or the game; run_tests and check_blueprints \
+verify. Check your work with play or look instead of assuming it worked.
   - BlueprintDslToolset_Read / Edit / Write change graph logic: Read first, Edit with the revision Read gave (Docs explains the format).
   - PythonScriptingTools_execute_python runs editor Python: pass the code as a plain string, the last expression is the result. \
 search_symbols and get_symbol look up the unreal Python API before you guess at it.
@@ -1004,19 +1012,38 @@ code that never finishes. Don't retry in a loop or close windows with keystrokes
     }
 }
 
+/// Drops the placeholders Unreal leaves where a picture was taken out of a result (the picture itself comes as its own
+/// content item), and empty lists left behind.
+fn without_picture_refs(v: &Value) -> Option<Value> {
+    match v {
+        Value::String(s) if s.starts_with("urn:toolresult:") => None,
+        Value::Array(a) => {
+            let kept: Vec<Value> = a.iter().filter_map(without_picture_refs).collect();
+            if kept.is_empty() && !a.is_empty() { None } else { Some(Value::Array(kept)) }
+        }
+        Value::Object(m) => Some(Value::Object(m.iter().filter_map(|(k, x)| without_picture_refs(x).map(|x| (k.clone(), x))).collect())),
+        other => Some(other.clone()),
+    }
+}
+
 /// Unreal answers {"returnValue": x}: a string comes back as plain text (real line breaks), a list of strings as lines,
-/// anything else as indented JSON.
+/// a {"report": ..., "images": [...]} answer as its report, anything else as indented JSON.
 fn unwrap_return(text: &str) -> String {
     if !text.trim_start().starts_with("{\"returnValue\"") {
         return text.to_string();
     }
     match serde_json::from_str::<Value>(text.trim()) {
-        Ok(Value::Object(m)) if m.len() == 1 => match &m["returnValue"] {
+        Ok(Value::Object(m)) if m.len() == 1 => match without_picture_refs(&m["returnValue"]).unwrap_or_else(|| json!("(a picture)")) {
+            Value::Object(o) if o.get("report").is_some_and(|r| r.is_string()) && o.iter().all(|(k, v)| k == "report" || v == &json!([])) => {
+                o["report"].as_str().unwrap_or_default().to_string()
+            }
+            v => match &v {
             Value::String(s) => s.clone(),
             Value::Null => "(done)".into(),
             Value::Array(a) if a.is_empty() => "(an empty list)".into(),
             Value::Array(a) if a.iter().all(|x| x.is_string()) => a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join("\n"),
             v => serde_json::to_string_pretty(v).unwrap_or_default(),
+            },
         },
         _ => text.to_string(),
     }
@@ -1199,6 +1226,12 @@ mod tests {
         assert_eq!(unwrap_return(r#"{"returnValue":null}"#), "(done)");
         assert_eq!(unwrap_return(r#"{"returnValue":[]}"#), "(an empty list)");
         assert!(unwrap_return(r#"{"returnValue":{"dsl":"x","revision":"r1"}}"#).contains("\"revision\": \"r1\""));
+        // a picture report reads as its text; the picture's placeholder is dropped (the picture is its own content item)
+        assert_eq!(unwrap_return(r#"{"returnValue":{"images":["urn:toolresult:quick_engine.QuickEngine.look:1:/returnValue/images/0"],"report":"A cube."}}"#), "A cube.");
+        assert_eq!(unwrap_return(r#"{"returnValue":{"images":[],"report":"Playing"}}"#), "Playing");
+        assert_eq!(unwrap_return(r#"{"returnValue":"urn:toolresult:EditorToolset.EditorAppToolset.CaptureAssetImage:1:/returnValue"}"#), "(a picture)");
+        let mixed = unwrap_return(r#"{"returnValue":{"image":"urn:toolresult:x:/returnValue/image","width":640}}"#);
+        assert!(mixed.contains("\"width\": 640") && !mixed.contains("urn:"), "{mixed}");
         // anything else is left alone
         assert_eq!(unwrap_return(r#"{"returnValue":1,"other":2}"#), r#"{"returnValue":1,"other":2}"#);
         assert_eq!(unwrap_return("plain text"), "plain text");
@@ -1475,6 +1508,14 @@ mod tests {
             let (text, _) = call("mcp__unreal__QuickTools_find_assets", &json!({"name": "BP_Player"}), &st).unwrap();
             println!("{text}");
             assert!(text.contains("BP_Player"));
+        }
+        if direct.contains(&"mcp__unreal__QuickEngine_look") {
+            let (text, images) = call("mcp__unreal__QuickEngine_look", &json!({"target": "Sphere"}), &st).unwrap();
+            println!("look -> {text} ({} picture)", images.len());
+            assert!(text.starts_with("A render of /Engine/BasicShapes/Sphere") && !text.contains("urn:"), "{text}");
+            assert_eq!(images.len(), 1);
+            let (text, _) = call("mcp__unreal__QuickEngine_cpp_class", &json!({"name": "ACharacter", "filter": "Jump"}), &st).unwrap();
+            assert!(text.contains("virtual void Jump()"), "{text}");
         }
         forget("unreal");
     }

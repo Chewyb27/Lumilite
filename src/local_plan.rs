@@ -59,6 +59,9 @@ pub struct Model {
     /// the next tokens and the model checks them in one pass, so it writes faster with the same output.
     pub mtp_mib: f64,
     pub mtp_experts_mib: f64,
+    /// Its picture reader (a llama.cpp "mmproj" projector), if it can see: (file in the repo, bytes, sha256). Optional:
+    /// downloaded and loaded only when Settings -> This PC's "Let it see images" is on (local.chat.vision).
+    pub vision: Option<(&'static str, u64, &'static str)>,
 }
 
 pub const CATALOG: &[Model] = &[
@@ -90,6 +93,7 @@ pub const CATALOG: &[Model] = &[
         extra: None,
         overrides: &[],
         old_sha256: None,
+        vision: None,
         mtp_mib: 0.0,
         mtp_experts_mib: 0.0,
     },
@@ -121,6 +125,7 @@ pub const CATALOG: &[Model] = &[
         extra: None,
         overrides: &[],
         old_sha256: None,
+        vision: None,
         mtp_mib: 0.0,
         mtp_experts_mib: 0.0,
     },
@@ -157,6 +162,8 @@ pub const CATALOG: &[Model] = &[
         // 2026-12-07: Qwen's official MTP head replaced the first file's (same size). On the RTX 3060 Ti, 2 drafts,
         // all experts in memory: 26.3 -> 30.6 tokens/s (the old head: 28.7); 79% of drafts accepted (old: 66%).
         old_sha256: Some("5dd9d1b30830d9573649aa1d2d2e5a6533e2f6c8eba27bd6e042c6a2adb50ecb"),
+        // Unsloth's BF16 projector, the same bytes Strata pins for this model (it reads it with strata-vision)
+        vision: Some(("mmproj-BF16.gguf", 902_822_144, "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e")),
         mtp_mib: 930.0,       // measured: +930 MiB on the card with 2 drafts
         mtp_experts_mib: 392.0, // +538 once its experts are in memory too
     },
@@ -188,6 +195,7 @@ pub const CATALOG: &[Model] = &[
         extra: None,
         overrides: &[],
         old_sha256: None,
+        vision: None,
         mtp_mib: 0.0,
         mtp_experts_mib: 0.0,
     },
@@ -219,6 +227,7 @@ pub const CATALOG: &[Model] = &[
         extra: None,
         overrides: &[],
         old_sha256: None,
+        vision: None,
         mtp_mib: 0.0,
         mtp_experts_mib: 0.0,
     },
@@ -304,6 +313,8 @@ pub struct Config {
     pub local_chat: bool,
     /// Whether the speech engine really runs here (voice.engine == "chatterbox"); a cloud voice takes nothing.
     pub local_speech: bool,
+    /// Load the model's picture reader too, if it has one (local.chat.vision).
+    pub vision: bool,
 }
 
 impl Config {
@@ -321,6 +332,7 @@ impl Config {
             load: c["load"].as_str().unwrap_or("auto").into(),
             local_chat: st["provider"]["kind"].as_str() == Some("local"),
             local_speech: st["voice"]["engine"].as_str() == Some("chatterbox"),
+            vision: c["vision"].as_bool().unwrap_or(false),
         }
     }
 }
@@ -332,6 +344,15 @@ pub struct Cost {
     /// Per token: MiB read from the card and from memory.
     pub read_gpu: f64,
     pub read_ram: f64,
+}
+
+/// The picture reader goes on the card only on cards this large; on smaller ones it runs on the processor, so it
+/// takes no room from the model there (Strata's rule for Qwen4, which llama.cpp's --no-mmproj-offload follows too).
+pub const VISION_GPU_MIN_MIB: f64 = 23.0 * 1024.0;
+/// What the picture reader costs where it runs: the 861 MiB projector and the working space for one picture.
+pub const VISION_MIB: f64 = 1200.0;
+pub fn vision_on_gpu(vram_total: f64) -> bool {
+    vram_total >= VISION_GPU_MIN_MIB
 }
 
 /// What one chat model costs in a given setup. Units beyond the model's count are clamped.
@@ -407,7 +428,12 @@ pub fn plan(cfg: &Config, hw: &Hw, own_vram: f64, own_ram: f64) -> Value {
     let device = if has_gpu { cfg.device.as_str() } else { "cpu" };
     // The named model only costs memory when the brain really runs it here; with the brain in the
     // cloud the card is free, so "auto" speech can have it.
-    let cost = if cfg.local_chat { chat.map(|m| chat_cost(m, device, cfg.ctx, &cfg.cache, cfg.offload)) } else { None };
+    let mut cost = if cfg.local_chat { chat.map(|m| chat_cost(m, device, cfg.ctx, &cfg.cache, cfg.offload)) } else { None };
+    if let (Some(c), Some(m)) = (cost.as_mut(), chat) {
+        if cfg.vision && m.vision.is_some() {
+            if device != "cpu" && vision_on_gpu(hw.vram_total) { c.vram += VISION_MIB } else { c.ram += VISION_MIB }
+        }
+    }
     let (cv, cr) = cost.as_ref().map(|c| (c.vram, c.ram)).unwrap_or((0.0, 0.0));
 
     // speech: "auto" takes the card when what's left there fits it, else the processor
@@ -510,13 +536,35 @@ pub fn plan(cfg: &Config, hw: &Hw, own_vram: f64, own_ram: f64) -> Value {
 mod tests {
     use super::*;
 
+    #[test]
+    fn picture_reader_costs_where_it_runs() {
+        let chat = |p: &Value, k: &str| p[k]["parts"][1]["mib"].as_f64().unwrap();
+        let mut c = cfg("qwen4-35b-a3b", "split", 16384, "q4_0", 40, "cpu");
+        let base = plan(&c, &pc(), 0.0, 0.0);
+        c.vision = true;
+        // an 8 GB card: the reader runs on the processor, so memory pays and the card doesn't
+        let with = plan(&c, &pc(), 0.0, 0.0);
+        assert_eq!(chat(&with, "ram") - chat(&base, "ram"), VISION_MIB);
+        assert_eq!(chat(&with, "vram"), chat(&base, "vram"));
+        // a 24 GB card: on the card
+        let big = Hw { vram_total: 24576.0, ..pc() };
+        let (b0, b1) = (plan(&Config { vision: false, ..c.clone() }, &big, 0.0, 0.0), plan(&c, &big, 0.0, 0.0));
+        assert_eq!(chat(&b1, "vram") - chat(&b0, "vram"), VISION_MIB);
+        // a model without a picture reader costs the same either way
+        let mut b = cfg("bonsai25-27b", "gpu", 16384, "q4_0", 0, "cpu");
+        let before = plan(&b, &pc(), 0.0, 0.0);
+        b.vision = true;
+        assert_eq!(chat(&plan(&b, &pc(), 0.0, 0.0), "ram"), chat(&before, "ram"));
+        assert!(model("qwen4-35b-a3b").unwrap().vision.is_some() && model("bonsai25-27b").unwrap().vision.is_none());
+    }
+
     fn pc() -> Hw {
         // the PC the numbers were measured on: RTX 3060 Ti, desktop + window holding ~1.2 GB, 32 GB DDR4-3000 x4
         Hw { gpu: "NVIDIA GeForce RTX 3060 Ti".into(), vram_total: 8192.0, vram_used: 1200.0, ram_total: 32768.0, ram_used: 9000.0,
              threads: 32, gpu_gbs: 448.0, ram_gbs: ram_gbs(3000, 4) }
     }
     fn cfg(model: &str, device: &str, ctx: u32, cache: &str, offload: u32, speech: &str) -> Config {
-        Config { model: model.into(), device: device.into(), ctx, cache: cache.into(), offload, speech: speech.into(), margin: DEFAULT_MARGIN_MIB, load: "auto".into(), local_chat: true, local_speech: true }
+        Config { model: model.into(), device: device.into(), ctx, cache: cache.into(), offload, speech: speech.into(), margin: DEFAULT_MARGIN_MIB, load: "auto".into(), local_chat: true, local_speech: true, vision: false }
     }
     fn near(got: f64, want: f64) {
         assert!((got - want).abs() <= want * 0.10, "estimate {got:.0} is more than 10% from measured {want:.0}");

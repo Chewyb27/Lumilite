@@ -31,7 +31,7 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
   const cfg = {
     model: saved.chat?.model || "", device: saved.chat?.device || "gpu", ctx: saved.chat?.ctx || 16384,
     cache: saved.chat?.cache || "q4_0", offload: saved.chat?.offload ?? 0, speech: saved.speech?.device || "auto",
-    load: saved.chat?.load || "auto", engine: saved.chat?.engine || "llama",
+    load: saved.chat?.load || "auto", engine: saved.chat?.engine || "llama", vision: saved.chat?.vision ?? false,
     strata: { workers: saved.strata?.workers ?? null, vram_reserve_mib: saved.strata?.vram_reserve_mib ?? 1024, mtp_sidecar: saved.strata?.mtp_sidecar ?? false },
   };
   const voiceOn = st.settings.voice?.engine === "chatterbox";
@@ -58,7 +58,7 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
 
   const query = (over = {}) => {
     const c = { ...cfg, ...over };
-    return `/api/local/plan?model=${encodeURIComponent(c.model)}&device=${c.device}&ctx=${c.ctx}&cache=${c.cache}&offload=${c.offload}&speech=${c.speech}`;
+    return `/api/local/plan?model=${encodeURIComponent(c.model)}&device=${c.device}&ctx=${c.ctx}&cache=${c.cache}&offload=${c.offload}&speech=${c.speech}&vision=${c.vision ? 1 : 0}`;
   };
 
   // ---- the bars
@@ -174,8 +174,14 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
         <label class="row hint"><input type="checkbox" class="lc-mtp" ${so.mtp_sidecar ? "checked" : ""}> Draft with Strata's MTP sidecar
           instead of the model's own MTP head (3 words ahead instead of 2, but about 1 GB more graphics memory: on an 8 GB card
           that pushed experts off the card and was slower)</label>` : "";
+    // the model's picture reader (Qwen4): off by default, it is one more download
+    const visionBox = o.vision_gb ? `
+        <label class="row hint"><input type="checkbox" class="lc-vision" ${cfg.vision ? "checked" : ""}> Let it see images: attached
+          pictures and screenshots go to the model itself instead of being described by another model first
+          (${o.vision_installed ? "its picture reader is downloaded" : `downloads its ${o.vision_gb} GB picture reader`}; on cards under 24 GB the
+          reader runs on the processor, so it takes about 1.2 GB of RAM and no graphics memory)</label>` : "";
     box.innerHTML = `
-      <div class="lc-tunebox">${engineBox}${strataBox}
+      <div class="lc-tunebox">${engineBox}${strataBox}${visionBox}
         <label class="field"><span>Context: how much of the conversation and files it can keep in mind at once
           <b class="lc-val">${ctxLabel(cfg.ctx)} tokens</b></span>
           <input type="range" class="lc-ctx" min="0" max="${steps.length - 1}" step="1" value="${idx}">
@@ -210,6 +216,7 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
     w?.addEventListener("input", () => { cfg.strata.workers = +w.value; q(box, ".lc-w").textContent = `${w.value} of ${S.cores} cores`; dirty = true; });
     q(box, ".lc-reserve")?.addEventListener("change", (e) => { cfg.strata.vram_reserve_mib = +e.target.value; dirty = true; });
     q(box, ".lc-mtp")?.addEventListener("change", (e) => { cfg.strata.mtp_sidecar = e.target.checked; dirty = true; });
+    q(box, ".lc-vision")?.addEventListener("change", (e) => { cfg.vision = e.target.checked; changed(true); });
     const off = q(box, ".lc-off");
     off?.addEventListener("input", () => {
       if (minOff != null && +off.value < minOff) off.value = minOff;
@@ -264,7 +271,7 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
         <div class="row hint" style="margin-top:4px">Downloading ${esc(job.steps.filter((s) => s.done < s.total).map((s) => s.label).join(" and ") || "…")} · ${gb(done / 1048576)} of ${gb(total / 1048576)} GB (${pct}%)
           <button type="button" class="lc-cancel">Pause</button></div>`;
     } else if (o && !o.installed) {
-      main = `<div class="row"><button type="button" class="primary lc-dl" ${plan.fits ? "" : "disabled"}>Download ${esc(o.name)} (${o.download_gb} GB)</button>
+      main = `<div class="row"><button type="button" class="primary lc-dl" ${fits ? "" : "disabled"}>Download ${o.only_vision ? `its picture reader` : esc(o.name)} (${o.download_gb} GB)</button>
         <span class="hint">${plan.build.installed ? "" : "Includes the model server itself. "}Checked when it arrives; it carries on if the connection drops.</span></div>`;
     } else if (o) {
       main = `<div class="row">
@@ -419,7 +426,7 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
   async function save() {
     if (!dirty) return;
     const strata = Object.fromEntries(Object.entries(cfg.strata).filter(([, v]) => v != null));
-    await post("/api/local/config", { chat: { model: cfg.model, device: cfg.device, ctx: cfg.ctx, cache: cfg.cache, offload: cfg.offload, load: cfg.load, engine: cfg.engine },
+    await post("/api/local/config", { chat: { model: cfg.model, device: cfg.device, ctx: cfg.ctx, cache: cfg.cache, offload: cfg.offload, load: cfg.load, engine: cfg.engine, vision: cfg.vision },
       speech: { device: cfg.speech }, strata });
     dirty = false;
   }

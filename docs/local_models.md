@@ -24,6 +24,7 @@ Anything that wouldn't fit is greyed out with the reason, and the sliders stop w
 | **Context** | How much of the conversation and files the model keeps in mind. 16K is a good start; your AI sends 4-6K with every message. |
 | **Context memory precision** | 4-bit lets the context grow furthest on the same card, at a slight cost in accuracy. |
 | **Model loading** | **Auto** (default) reads the model file instead of memory-mapping it when every layer is on the card (`-lm none`), which saves several GB of memory (Bonsai: 5.9 GB → 0.8 GB, same speed). If that start fails (usually a small or disabled page file: it commits the model's full size), it is started again memory-mapped, once, with a note. **Low RAM** always uses `-lm none`, also with layers in system memory, and shows a failure as it is. **Memory-mapped** is the old way. Only builds whose `--help` lists `--load-mode` get the flag. |
+| **Let it see images** | Only for models that can see (Qwen4). Downloads the model's 0.9 GB picture reader (Unsloth's `mmproj-BF16.gguf`, checksum-checked) and loads it with the model, so attached pictures and screenshots go to the model itself instead of being described by another model first. Off by default. On cards under 24 GB the reader runs on the processor (llama.cpp `--no-mmproj-offload`, Strata `--vision cpu`): about 1.2 GB of memory and none of the card. |
 | **Voice** | Automatic puts the voice on the card when there is room left and on the processor otherwise. On the processor it is about four times slower, so there are short pauses between sentences. |
 
 Qwen4 writes with its multi-token-prediction (MTP) head when it runs on the card (`--spec-type draft-mtp
@@ -189,6 +190,13 @@ the server does not need one.
 
 ## Seeing images
 
-A local chat model usually cannot look at images. Attached images are then described by a free NVIDIA NIM vision model
+The model Lumilite runs itself sees images when **Let it see images** is on in Settings → This PC (Qwen4 only for now):
+pictures go straight to it, on llama.cpp or Strata. Measured on an RTX 3060 Ti 8 GB with Strata: a 640×400 picture with
+text and shapes was read correctly in 4.4 s (a follow-up question about the same picture: 1.3 s), and writing stayed at
+74 tokens/s, the same as without it. The reader uses every processor thread for the second or so it takes to read a
+picture. Left to choose for itself, Strata's engine put the reader on the card, which took 0.9 GB from the experts
+(56 tokens/s) and read the picture in 19.7 s, so Lumilite always names the processor on cards under 24 GB.
+
+Otherwise, a local chat model usually cannot look at images. Attached images are then described by a free NVIDIA NIM vision model
 if you have added a NIM key, and otherwise your AI says it could not look. If your local model *can* see, set
 `vision.local_model` to its name in `settings.json` and it is used directly.

@@ -20,6 +20,10 @@ pub fn chat_model_sees(st: &Value) -> bool {
         "no" => false,
         _ => {
             let model = s(st, &["provider", "model"]);
+            // the model Lumilite runs itself: it sees when it was started with its picture reader
+            if s(st, &["provider", "kind"]) == "local" {
+                return crate::local_server::sees();
+            }
             if s(st, &["provider", "kind"]) == "nim" {
                 st["vision"]["models"].as_array().is_some_and(|m| m.iter().any(|x| x.as_str() == Some(model)))
             } else {
@@ -37,6 +41,9 @@ pub fn clients(st: &Value) -> Vec<Client> {
     if kind == "nim" {
         let key = llm::key_for("nim", base);
         return st["vision"]["models"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|m| !m.is_empty()).map(|m| Client::new("nim", base, m, &key)).collect();
+    }
+    if kind == "local" {
+        return if crate::local_server::sees() { vec![llm::from_settings(st)] } else { vec![] };
     }
     let local = s(st, &["vision", "local_model"]);
     if !local.is_empty() {

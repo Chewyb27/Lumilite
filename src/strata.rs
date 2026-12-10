@@ -148,12 +148,15 @@ fn ctx_label(ctx: u32) -> String {
 }
 
 /// The arguments of `strata launch` for a setup.
-pub fn launch_args(model_dir: &Path, model_id: &str, ctx: u32, port: u16, o: &Opts, threads: usize) -> Vec<String> {
+/// `vision`: where the picture reader (strata-vision with the projector next to the model files) runs: "cpu", "gpu",
+/// or None for no pictures. It is always named: for Qwen4 a bare `--vision on` leaves the device to the engine, which
+/// put it on the card and took 0.9 GB from the experts on an 8 GB card (56 instead of 74 tokens/s).
+pub fn launch_args(model_dir: &Path, model_id: &str, ctx: u32, port: u16, vision: Option<&str>, o: &Opts, threads: usize) -> Vec<String> {
     let (_, family, size) = MODELS.iter().find(|(id, _, _)| *id == model_id).copied().unwrap_or(MODELS[0]);
     let mut a: Vec<String> = vec![];
     let mut push = |xs: &[&str]| a.extend(xs.iter().map(|s| s.to_string()));
     push(&["launch", "--model-path", &model_dir.to_string_lossy(), "--model", size, "--family", family]);
-    push(&["--context", &ctx_label(ctx), "--vision", "off", "--tune", "skip", "--access", "local", "--port", &port.to_string()]);
+    push(&["--context", &ctx_label(ctx), "--vision", vision.unwrap_or("off"), "--tune", "skip", "--access", "local", "--port", &port.to_string()]);
     push(&["--pool-cores", &pool_cores(o.workers, threads), "--set", &format!("vram-reserve-mib={}", o.vram_reserve_mib)]);
     // For Qwen4 "--mtp" is only the sidecar: off still drafts, with the head inside the model file (--spec 2). Strata's
     // own default is the sidecar once it has made one, so it is always said.
@@ -287,8 +290,10 @@ struct State {
     /// What `strata launch` said last while it starts.
     progress: String,
     error: String,
+    /// Started with its picture reader: images go to it directly.
+    vision: bool,
 }
-static ST: Mutex<State> = Mutex::new(State { phase: "stopped", port: 0, model: "", progress: String::new(), error: String::new() });
+static ST: Mutex<State> = Mutex::new(State { phase: "stopped", port: 0, model: "", progress: String::new(), error: String::new(), vision: false });
 static CANCEL_START: AtomicBool = AtomicBool::new(false);
 /// Bumped on every start and stop, so a start thread from before a stop leaves the state alone.
 static GEN: AtomicU64 = AtomicU64::new(0);
@@ -317,7 +322,7 @@ pub fn engaged() -> bool {
 }
 
 /// Start (or restart with new settings) Strata for this setup. Returns at once; it prepares and loads in the background.
-pub fn start(model_id: &'static str, ctx: u32) -> Result<(), String> {
+pub fn start(model_id: &'static str, ctx: u32, vision: Option<&'static str>) -> Result<(), String> {
     if !supports(model_id) {
         return Err("Strata runs Qwen4 35B-A3B only.".into());
     }
@@ -339,11 +344,11 @@ pub fn start(model_id: &'static str, ctx: u32) -> Result<(), String> {
     } else {
         std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map(|a| a.port()).map_err(|e| e.to_string())?
     };
-    let args = launch_args(&model_dir, model_id, ctx, port, &o, threads);
+    let args = launch_args(&model_dir, model_id, ctx, port, vision, &o, threads);
     let generation = GEN.fetch_add(1, Ordering::SeqCst) + 1;
     CANCEL_START.store(false, Ordering::Relaxed);
-    *ST.lock().unwrap() = State { phase: "starting", port, model: m.id, progress: "Starting Strata…".into(), error: String::new() };
-    let _ = std::fs::write(run_file(), json!({"port": port, "model": m.id}).to_string());
+    *ST.lock().unwrap() = State { phase: "starting", port, model: m.id, progress: "Starting Strata…".into(), error: String::new(), vision: vision.is_some() };
+    let _ = std::fs::write(run_file(), json!({"port": port, "model": m.id, "vision": vision.is_some()}).to_string());
     let _ = std::fs::write(launch_log(), format!("$ strata {}\n", args.join(" ")));
     log(&format!("starting: strata {}", args.join(" ")));
     std::thread::spawn(move || run_launch(generation, args, port));
@@ -420,7 +425,7 @@ pub fn adopt() -> bool {
         let _ = std::fs::remove_file(run_file());
         return false;
     }
-    *ST.lock().unwrap() = State { phase: "ready", port, model, progress: String::new(), error: String::new() };
+    *ST.lock().unwrap() = State { phase: "ready", port, model, progress: String::new(), error: String::new(), vision: v["vision"] == true };
     log(&format!("found Strata serving on port {port}"));
     true
 }
@@ -431,11 +436,17 @@ pub fn status() -> Value {
     let name = local_plan::model(st.model).map(|m| m.name).unwrap_or("");
     match st.phase {
         "starting" => json!({"state": "starting", "engine": "strata", "port": st.port, "model": st.model, "name": name, "note": "", "progress": st.progress}),
-        "ready" if loaded(st.port) => json!({"state": "ready", "engine": "strata", "port": st.port, "model": st.model, "name": name, "note": ram_short_note()}),
+        "ready" if loaded(st.port) => json!({"state": "ready", "engine": "strata", "port": st.port, "model": st.model, "name": name, "note": ram_short_note(), "vision": st.vision}),
         "ready" => json!({"state": "failed", "engine": "strata", "error": format!("Strata stopped. {}", engine_log_tail(3).join(" | ")), "note": ""}),
         "failed" => json!({"state": "failed", "engine": "strata", "error": st.error, "note": ""}),
         _ => json!({"state": "stopped", "engine": "strata"}),
     }
+}
+
+/// Whether the running Strata was started with its picture reader (local_server::sees).
+pub fn sees() -> bool {
+    let st = ST.lock().unwrap();
+    st.phase == "ready" && st.vision
 }
 
 /// The address and model name for llm.rs while Strata runs for Lumilite. The name is the catalog's: Strata answers to
@@ -584,13 +595,13 @@ mod tests {
     #[test]
     fn launch_arguments() {
         let o = Opts { workers: 8, vram_reserve_mib: 1024, mtp_sidecar: false };
-        let a = launch_args(Path::new(r"C:\m\UD-IQ3_XXS"), "qwen4-35b-a3b", 131072, 8095, &o, 32).join(" ");
+        let a = launch_args(Path::new(r"C:\m\UD-IQ3_XXS"), "qwen4-35b-a3b", 131072, 8095, None, &o, 32).join(" ");
         assert!(a.starts_with(r"launch --model-path C:\m\UD-IQ3_XXS --model ud-iq3_xxs --family qwen4-35b-a3b"), "{a}");
         assert!(a.contains("--context 128k") && a.contains("--port 8095") && a.contains("--access local"), "{a}");
         assert!(a.contains("--pool-cores 2-16:2") && a.contains("--set vram-reserve-mib=1024") && a.contains("--mtp off"), "{a}");
-        assert!(a.ends_with("--restart --yes --no-tui"), "{a}");
-        let side = launch_args(Path::new("x"), "qwen4-35b-a3b", 16384, 1, &Opts { mtp_sidecar: true, ..o }, 32).join(" ");
-        assert!(side.contains("--context 16k") && side.contains("--mtp on"), "{side}");
+        assert!(a.ends_with("--restart --yes --no-tui") && a.contains("--vision off"), "{a}");
+        let side = launch_args(Path::new("x"), "qwen4-35b-a3b", 16384, 1, Some("cpu"), &Opts { mtp_sidecar: true, ..o }, 32).join(" ");
+        assert!(side.contains("--context 16k") && side.contains("--mtp on") && side.contains("--vision cpu"), "{side}");
     }
 
     #[test]

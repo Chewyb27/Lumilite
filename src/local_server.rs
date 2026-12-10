@@ -75,6 +75,21 @@ fn extra_path(m: &local_plan::Model) -> Option<PathBuf> {
     m.extra.as_ref().map(|(name, _, _)| models_dir().join(name))
 }
 
+/// The model's picture reader, if it has one: next to its files, where Strata looks for it too.
+pub fn vision_path(m: &local_plan::Model) -> Option<PathBuf> {
+    m.vision.as_ref().map(|(name, _, _)| model_dir(m).join(name))
+}
+pub fn vision_installed(m: &local_plan::Model) -> bool {
+    m.vision.as_ref().is_some_and(|&(_, bytes, _)| vision_path(m).and_then(|p| p.metadata().ok()).is_some_and(|x| x.len() == bytes))
+}
+/// The setup wants pictures, the model can see, and its picture reader isn't downloaded yet.
+fn vision_missing(m: &local_plan::Model, want: bool) -> bool {
+    want && m.vision.is_some() && !vision_installed(m)
+}
+fn vision_bytes(m: &local_plan::Model) -> u64 {
+    m.vision.as_ref().map(|&(_, b, _)| b).unwrap_or(0)
+}
+
 /// Which build suits this PC, from the NVIDIA driver's version ("cpu" with no NVIDIA card).
 pub fn build_for(driver: &str, has_gpu: bool) -> &'static str {
     let major: u32 = driver.split('.').next().and_then(|x| x.parse().ok()).unwrap_or(0);
@@ -194,10 +209,17 @@ pub fn plan(cfg: &Config) -> Value {
         for o in opts {
             let m = local_plan::model(o["id"].as_str().unwrap_or("")).unwrap();
             // ready to start only when both the model and this PC's server build are here
-            o["installed"] = json!(model_installed(m) && !need_build);
+            // (and its picture reader, when "Let it see images" is on)
+            let pictures = vision_missing(m, cfg.vision);
+            o["installed"] = json!(model_installed(m) && !need_build && !pictures);
+            o["only_vision"] = json!(model_installed(m) && !need_build && pictures);
             let total = (m.bytes + m.extra.as_ref().map(|&(_, b, _)| b).unwrap_or(0)) as f64;
-            let extra = if need_build { build_mb } else { 0 } as f64 / 1024.0;
+            let extra = (if need_build { build_mb } else { 0 } as f64 + if pictures { vision_bytes(m) / 1_048_576 } else { 0 } as f64) / 1024.0;
             o["download_gb"] = json!(((if model_installed(m) { 0.0 } else { total / 1_073_741_824.0 } + extra) * 10.0).round() / 10.0);
+            if m.vision.is_some() {
+                o["vision_gb"] = json!((vision_bytes(m) as f64 / 1_073_741_824.0 * 10.0).round() / 10.0);
+                o["vision_installed"] = json!(vision_installed(m));
+            }
             if model_outdated(m) {
                 o["update_gb"] = json!((m.bytes as f64 / 1_073_741_824.0 * 10.0).round() / 10.0);
             }
@@ -245,8 +267,9 @@ pub fn install(model_id: &str) -> Result<(), String> {
     }
     let (_, build) = hardware();
     let need_build = installed_build() != format!("{build} {TAG}");
+    let pictures = vision_missing(m, local_plan::Config::from_settings(&settings::load()).vision);
     let free = paths::free_bytes(&paths::components_dir());
-    let need: u64 = if model_outdated(m) { m.bytes } else if model_installed(m) { 0 } else { m.bytes + m.extra.as_ref().map(|&(_, b, _)| b).unwrap_or(0) } + if need_build { assets(&build).iter().map(|a| a.bytes * 2).sum() } else { 0 };
+    let need: u64 = if pictures { vision_bytes(m) } else { 0 } + if model_outdated(m) { m.bytes } else if model_installed(m) { 0 } else { m.bytes + m.extra.as_ref().map(|&(_, b, _)| b).unwrap_or(0) } + if need_build { assets(&build).iter().map(|a| a.bytes * 2).sum() } else { 0 };
     if free > 0 && free < need + 1_073_741_824 {
         return Err(format!("This needs about {:.1} GB of free disk space on the drive that holds voice and models, and it has {:.1} GB. Free some space or choose another folder in Settings -> Storage.",
                            (need + 1_073_741_824) as f64 / 1_073_741_824.0, free as f64 / 1_073_741_824.0));
@@ -257,10 +280,13 @@ pub fn install(model_id: &str) -> Result<(), String> {
         steps.push(json!({"id": "server", "label": "The model server (llama.cpp)", "done": 0, "total": assets(&build).iter().map(|a| a.bytes).sum::<u64>()}));
     }
     steps.push(json!({"id": "model", "label": m.name, "done": if model_installed(m) && !model_outdated(m) { m.bytes + m.extra.as_ref().map(|&(_, b, _)| b).unwrap_or(0) } else { 0 }, "total": m.bytes + m.extra.as_ref().map(|&(_, b, _)| b).unwrap_or(0)}));
+    if pictures {
+        steps.push(json!({"id": "vision", "label": "Its picture reader", "done": 0, "total": vision_bytes(m)}));
+    }
     *JOB.lock().unwrap() = json!({"state": "running", "model": m.id, "steps": steps, "error": ""});
     let id = m.id;
     std::thread::spawn(move || {
-        let r = run_install(id, &build, need_build);
+        let r = run_install(id, &build, need_build, pictures);
         let mut j = JOB.lock().unwrap();
         match r {
             Ok(()) => j["state"] = json!("done"),
@@ -282,7 +308,7 @@ fn set_done(step: &str, n: u64) {
     }
 }
 
-fn run_install(id: &str, build: &str, need_build: bool) -> Result<(), String> {
+fn run_install(id: &str, build: &str, need_build: bool, pictures: bool) -> Result<(), String> {
     let m = local_plan::model(id).unwrap();
     if need_build {
         let dl = root().join("dl");
@@ -333,6 +359,15 @@ fn run_install(id: &str, build: &str, need_build: bool) -> Result<(), String> {
             log(&format!("{name} downloaded"));
         }
     }
+    if let (true, Some((name, bytes, sha))) = (pictures, m.vision) {
+        log(&format!("downloading {name}"));
+        let url = format!("https://huggingface.co/{}/resolve/main/{}", m.repo, name);
+        let info = FileInfo { name: name.into(), size: bytes, sha256: Some(sha.into()) };
+        let path = vision_path(m).unwrap();
+        model_fetch::fetch(&url, &path, &info, &|n| set_done("vision", n), &|l| log(l), &CANCEL)?;
+        let _ = std::fs::write(stamp_path(&path), sha);
+        log(&format!("{name} downloaded"));
+    }
     Ok(())
 }
 
@@ -360,6 +395,8 @@ struct Running {
     retry_armed: bool,
     /// Started with "-lm none" (a failure then says so).
     no_mmap: bool,
+    /// Started with its picture reader (--mmproj): images go to it directly.
+    vision: bool,
 }
 static RUN: Mutex<Option<Running>> = Mutex::new(None);
 static WARNING: Mutex<String> = Mutex::new(String::new());
@@ -433,6 +470,9 @@ struct Launch {
     port: u16,
     server_log: PathBuf,
     setup_log: PathBuf,
+    /// The picture reader to load, and whether it goes on the card (only on large ones: local_plan::vision_on_gpu).
+    vision: Option<PathBuf>,
+    vision_gpu: bool,
 }
 
 /// Start the server process; `append` keeps the earlier attempt's output in the log.
@@ -446,13 +486,24 @@ fn spawn(l: &Launch, no_mmap: bool, append: bool) -> Result<Child, String> {
         .arg(&l.model_file)
         .args(["--host", "127.0.0.1", "--port", &l.port.to_string()])
         .args(args(l.model, &l.cfg, no_mmap))
+        .args(vision_args(l))
         .stdin(Stdio::null())
         .stdout(Stdio::from(logf.try_clone().map_err(|e| e.to_string())?))
         .stderr(Stdio::from(logf));
     let child = c.spawn().map_err(|e| format!("The model server wouldn't start ({e})."))?;
     sys::end_with_app(&child);
-    log_to(&l.setup_log, &format!("started {} on port {}: {}", l.model.id, l.port, args(l.model, &l.cfg, no_mmap).join(" ")));
+    log_to(&l.setup_log, &format!("started {} on port {}: {} {}", l.model.id, l.port, args(l.model, &l.cfg, no_mmap).join(" "), vision_args(l).join(" ")));
     Ok(child)
+}
+
+/// The picture reader's arguments: the projector, kept on the processor unless the card is large.
+fn vision_args(l: &Launch) -> Vec<String> {
+    let Some(p) = &l.vision else { return vec![] };
+    let mut a = vec!["--mmproj".to_string(), p.display().to_string()];
+    if !l.vision_gpu {
+        a.push("--no-mmproj-offload".into());
+    }
+    a
 }
 
 const FELL_BACK: &str = "Loading the model the low-RAM way didn't work on this PC, so it was started memory-mapped instead \
@@ -548,12 +599,17 @@ pub fn mtp_drafts(m: &local_plan::Model, cfg: &Config) -> Option<u32> {
 /// Start the configured model (stopping one that is running). Returns at once; it loads in the background.
 pub fn start(cfg: &Config) -> Result<(), String> {
     let m = local_plan::model(&cfg.model).ok_or("Choose a model first.")?;
+    if vision_missing(m, cfg.vision) {
+        return Err(format!("{}'s picture reader isn't downloaded yet. Press \"Download\" first, or turn off \"Let it see images\".", m.name));
+    }
+    let pictures = cfg.vision && m.vision.is_some();
     // Strata, when it is the chosen engine for this model: it measures and places the model itself
     if strata::wanted(&settings::load(), m.id) {
         stop_llama();
         NOTE.lock().unwrap().clear();
         WARNING.lock().unwrap().clear();
-        return strata::start(m.id, cfg.ctx);
+        let on_gpu = local_plan::vision_on_gpu(hardware().0.vram_total);
+        return strata::start(m.id, cfg.ctx, pictures.then_some(if on_gpu { "gpu" } else { "cpu" }));
     }
     let bin = server_exe();
     if !bin.is_file() || !model_installed(m) {
@@ -578,7 +634,11 @@ pub fn start(cfg: &Config) -> Result<(), String> {
             m.name, (part("chat") + part("speech")) / 1024.0, if k == "vram" { "graphics memory" } else { "memory" }, free / 1024.0
         ));
     }
-    let cost = local_plan::chat_cost(m, device, cfg.ctx, &cfg.cache, cfg.offload);
+    let mut cost = local_plan::chat_cost(m, device, cfg.ctx, &cfg.cache, cfg.offload);
+    let vision_gpu = device != "cpu" && local_plan::vision_on_gpu(hw.vram_total);
+    if pictures {
+        if vision_gpu { cost.vram += local_plan::VISION_MIB } else { cost.ram += local_plan::VISION_MIB }
+    }
     let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map(|a| a.port()).map_err(|e| e.to_string())?;
     let supported = load_mode_ok(&bin);
     if cfg.load != "mmap" && !supported {
@@ -587,7 +647,8 @@ pub fn start(cfg: &Config) -> Result<(), String> {
     let low = no_mmap(m, &cfg.load, all_on_gpu(m, &cfg), supported);
     let _ = std::fs::create_dir_all(root());
     let l = Launch { exe: bin, model: m, model_file: model_path(m), cfg: cfg.clone(), port,
-                     server_log: root().join("server.log"), setup_log: root().join("setup.log") };
+                     server_log: root().join("server.log"), setup_log: root().join("setup.log"),
+                     vision: if pictures { vision_path(m) } else { None }, vision_gpu };
     let retry_armed = falls_back(&cfg.load, low);
     let generation = launch(&l, low, retry_armed, cost.vram, cost.ram)?;
     WARNING.lock().unwrap().clear();
@@ -601,7 +662,7 @@ pub fn start(cfg: &Config) -> Result<(), String> {
 fn launch(l: &Launch, low: bool, retry_armed: bool, vram: f64, ram: f64) -> Result<u64, String> {
     let child = spawn(l, low, false)?;
     let mut g = RUN.lock().unwrap();
-    *g = Some(Running { child, port: l.port, model: l.model.id, vram, ram, retry_armed, no_mmap: low });
+    *g = Some(Running { child, port: l.port, model: l.model.id, vram, ram, retry_armed, no_mmap: low, vision: l.vision.is_some() });
     Ok(GEN.fetch_add(1, Ordering::SeqCst) + 1)
 }
 
@@ -657,7 +718,16 @@ pub fn status() -> Value {
             None => json!({"state": "stopped"}),
         };
     };
-    json!({"state": if healthy(port) { "ready" } else { "starting" }, "port": port, "model": model, "name": name(model), "note": note})
+    let vision = RUN.lock().unwrap().as_ref().is_some_and(|r| r.vision);
+    json!({"state": if healthy(port) { "ready" } else { "starting" }, "port": port, "model": model, "name": name(model), "note": note, "vision": vision})
+}
+
+/// Whether the model running here was started with its picture reader, so images can go to it directly (vision.rs).
+pub fn sees() -> bool {
+    if strata::engaged() {
+        return strata::sees();
+    }
+    alive().is_some() && RUN.lock().unwrap().as_ref().is_some_and(|r| r.vision)
 }
 
 /// The address and model name for llm.rs (provider kind "local"), whether or not it has finished loading.
@@ -763,7 +833,7 @@ mod tests {
         let bonsai = local_plan::model("bonsai25-27b").unwrap();
         let qwen = local_plan::model("qwen36-35b-a3b").unwrap();
         let cfg = |device: &str, off: u32| Config { model: "".into(), device: device.into(), ctx: 16384, cache: "q4_0".into(), offload: off,
-                                                     speech: "cpu".into(), margin: 400.0, load: "auto".into(), local_chat: true, local_speech: true };
+                                                     speech: "cpu".into(), margin: 400.0, load: "auto".into(), local_chat: true, local_speech: true, vision: false };
         let a = args(bonsai, &cfg("gpu", 0), false).join(" ");
         assert!(a.contains("-ngl 999") && a.contains("-c 16384") && a.contains("-ctk q4_0") && a.contains("-np 1") && a.contains("--min-p 0"));
         assert!(!a.contains("-lm"));
@@ -793,7 +863,7 @@ mod tests {
         let bonsai = local_plan::model("bonsai25-27b").unwrap();
         let qwen = local_plan::model("qwen36-35b-a3b").unwrap();
         let cfg = |device: &str, off: u32, load: &str| Config { model: "".into(), device: device.into(), ctx: 4096, cache: "q4_0".into(), offload: off,
-                                                                 speech: "cpu".into(), margin: 400.0, load: load.into(), local_chat: true, local_speech: true };
+                                                                 speech: "cpu".into(), margin: 400.0, load: load.into(), local_chat: true, local_speech: true, vision: false };
         // every setting x full / partial / no offload x a build that knows --load-mode or not
         let setups = [(bonsai, "gpu", 0, true), (bonsai, "split", 0, true), (qwen, "split", 0, true),
                       (bonsai, "split", 4, false), (qwen, "split", 36, false), (bonsai, "cpu", 0, false)];
@@ -835,13 +905,28 @@ mod tests {
         exe
     }
 
+    #[test]
+    fn picture_reader_arguments() {
+        let mut l = fake_launch(Path::new(r"C:\x\llama-server.exe"));
+        assert!(vision_args(&l).is_empty());
+        l.vision = Some(PathBuf::from(r"C:\m\mmproj-BF16.gguf"));
+        assert_eq!(vision_args(&l), ["--mmproj", r"C:\m\mmproj-BF16.gguf", "--no-mmproj-offload"]);
+        l.vision_gpu = true;
+        assert_eq!(vision_args(&l), ["--mmproj", r"C:\m\mmproj-BF16.gguf"]);
+        // the reader sits next to the model's files, where Strata looks for it too
+        let q4 = local_plan::model("qwen4-35b-a3b").unwrap();
+        assert_eq!(vision_path(q4).unwrap(), model_dir(q4).join("mmproj-BF16.gguf"));
+        assert!(vision_path(local_plan::model("bonsai25-27b").unwrap()).is_none());
+        assert!(!vision_missing(q4, false));
+    }
+
     fn fake_launch(exe: &Path) -> Launch {
         let dir = exe.parent().unwrap();
         let m = local_plan::model("bonsai25-27b").unwrap();
         let cfg = Config { model: m.id.into(), device: "gpu".into(), ctx: 4096, cache: "q4_0".into(), offload: 0, speech: "cpu".into(),
-                           margin: 400.0, load: "auto".into(), local_chat: true, local_speech: true };
+                           margin: 400.0, load: "auto".into(), local_chat: true, local_speech: true, vision: false };
         Launch { exe: exe.into(), model: m, model_file: dir.join("model.gguf"), cfg, port: 1,
-                 server_log: dir.join("server.log"), setup_log: dir.join("setup.log") }
+                 server_log: dir.join("server.log"), setup_log: dir.join("setup.log"), vision: None, vision_gpu: false }
     }
 
     #[test]

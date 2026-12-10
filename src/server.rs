@@ -391,6 +391,7 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
             if let Some(v) = q.get("cache").filter(|v| ["f16", "q8_0", "q4_0"].contains(&v.as_str())) { cfg.cache = v.clone(); }
             if let Some(v) = q.get("offload").and_then(|v| v.parse::<u32>().ok()) { cfg.offload = v.min(128); }
             if let Some(v) = q.get("speech").filter(|v| ["auto", "gpu", "cpu", "off"].contains(&v.as_str())) { cfg.speech = v.clone(); }
+            if let Some(v) = q.get("vision") { cfg.vision = v == "1"; }
             ok(local_server::plan(&cfg))
         }
         (Post, ["local", "config"]) => {

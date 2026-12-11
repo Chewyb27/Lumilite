@@ -1,0 +1,403 @@
+[
+ {
+  "id": "sword_00",
+  "name": "Sword 0",
+  "kind": "sword",
+  "weight": 1.0,
+  "durability": 50
+ },
+ {
+  "id": "axe_01",
+  "name": "Axe 1",
+  "kind": "axe",
+  "weight": 1.5,
+  "durability": 51
+ },
+ {
+  "id": "bow_02",
+  "name": "Bow 2",
+  "kind": "bow",
+  "weight": 2.0,
+  "durability": 52
+ },
+ {
+  "id": "shield_03",
+  "name": "Shield 3",
+  "kind": "shield",
+  "weight": 2.5,
+  "durability": 53
+ },
+ {
+  "id": "helm_04",
+  "name": "Helm 4",
+  "kind": "helm",
+  "weight": 3.0,
+  "durability": 54
+ },
+ {
+  "id": "potion_05",
+  "name": "Potion 5",
+  "kind": "potion",
+  "weight": 3.5
+ },
+ {
+  "id": "ring_06",
+  "name": "Ring 6",
+  "kind": "ring",
+  "weight": 4.0
+ },
+ {
+  "id": "sword_07",
+  "name": "Sword 7",
+  "kind": "sword",
+  "weight": 1.0,
+  "durability": 57
+ },
+ {
+  "id": "axe_08",
+  "name": "Axe 8",
+  "kind": "axe",
+  "weight": 1.5,
+  "durability": 58
+ },
+ {
+  "id": "bow_09",
+  "name": "Bow 9",
+  "kind": "bow",
+  "weight": 2.0,
+  "durability": 59
+ },
+ {
+  "id": "shield_10",
+  "name": "Shield 10",
+  "kind": "shield",
+  "weight": 2.5,
+  "durability": 60
+ },
+ {
+  "id": "helm_11",
+  "name": "Helm 11",
+  "kind": "helm",
+  "weight": 3.0,
+  "durability": 61
+ },
+ {
+  "id": "potion_12",
+  "name": "Potion 12",
+  "kind": "potion",
+  "weight": 3.5
+ },
+ {
+  "id": "ring_13",
+  "name": "Ring 13",
+  "kind": "ring",
+  "weight": 4.0
+ },
+ {
+  "id": "sword_14",
+  "name": "Sword 14",
+  "kind": "sword",
+  "weight": 1.0,
+  "durability": 64
+ },
+ {
+  "id": "axe_15",
+  "name": "Axe 15",
+  "kind": "axe",
+  "weight": 1.5,
+  "durability": 65
+ },
+ {
+  "id": "bow_16",
+  "name": "Bow 16",
+  "kind": "bow",
+  "weight": 2.0,
+  "durability": 66
+ },
+ {
+  "id": "shield_17",
+  "name": "Shield 17",
+  "kind": "shield",
+  "weight": 2.5
+ },
+ {
+  "id": "helm_18",
+  "name": "Helm 18",
+  "kind": "helm",
+  "weight": 3.0,
+  "durability": 68
+ },
+ {
+  "id": "potion_19",
+  "name": "Potion 19",
+  "kind": "potion",
+  "weight": 3.5
+ },
+ {
+  "id": "ring_20",
+  "name": "Ring 20",
+  "kind": "ring",
+  "weight": 4.0
+ },
+ {
+  "id": "sword_21",
+  "name": "Sword 21",
+  "kind": "sword",
+  "weight": 1.0,
+  "durability": 71
+ },
+ {
+  "id": "axe_22",
+  "name": "Axe 22",
+  "kind": "axe",
+  "weight": 1.5,
+  "durability": 72
+ },
+ {
+  "id": "bow_23",
+  "name": "Bow 23",
+  "kind": "bow",
+  "weight": 2.0,
+  "durability": 73
+ },
+ {
+  "id": "shield_24",
+  "name": "Shield 24",
+  "kind": "shield",
+  "weight": 2.5,
+  "durability": 74
+ },
+ {
+  "id": "helm_25",
+  "name": "Helm 25",
+  "kind": "helm",
+  "weight": 3.0,
+  "durability": 75
+ },
+ {
+  "id": "potion_26",
+  "name": "Potion 26",
+  "kind": "potion",
+  "weight": 3.5
+ },
+ {
+  "id": "ring_27",
+  "name": "Ring 27",
+  "kind": "ring",
+  "weight": 4.0
+ },
+ {
+  "id": "sword_28",
+  "name": "Sword 28",
+  "kind": "sword",
+  "weight": 1.0,
+  "durability": 78
+ },
+ {
+  "id": "axe_29",
+  "name": "Axe 29",
+  "kind": "axe",
+  "weight": 1.5,
+  "durability": 79
+ },
+ {
+  "id": "bow_30",
+  "name": "Bow 30",
+  "kind": "bow",
+  "weight": 2.0,
+  "durability": 80
+ },
+ {
+  "id": "shield_31",
+  "name": "Shield 31",
+  "kind": "shield",
+  "weight": 2.5,
+  "durability": 81
+ },
+ {
+  "id": "helm_32",
+  "name": "Helm 32",
+  "kind": "helm",
+  "weight": 3.0,
+  "durability": 82
+ },
+ {
+  "id": "potion_33",
+  "name": "Potion 33",
+  "kind": "potion",
+  "weight": 3.5
+ },
+ {
+  "id": "ring_34",
+  "name": "Ring 34",
+  "kind": "ring",
+  "weight": 4.0
+ },
+ {
+  "id": "sword_35",
+  "name": "Sword 35",
+  "kind": "sword",
+  "weight": 1.0,
+  "durability": 85
+ },
+ {
+  "id": "axe_36",
+  "name": "Axe 36",
+  "kind": "axe",
+  "weight": 1.5,
+  "durability": 86
+ },
+ {
+  "id": "bow_37",
+  "name": "Bow 37",
+  "kind": "bow",
+  "weight": 2.0,
+  "durability": 87
+ },
+ {
+  "id": "shield_38",
+  "name": "Shield 38",
+  "kind": "shield",
+  "weight": 2.5
+ },
+ {
+  "id": "helm_39",
+  "name": "Helm 39",
+  "kind": "helm",
+  "weight": 3.0,
+  "durability": 89
+ },
+ {
+  "id": "potion_40",
+  "name": "Potion 40",
+  "kind": "potion",
+  "weight": 3.5
+ },
+ {
+  "id": "ring_41",
+  "name": "Ring 41",
+  "kind": "ring",
+  "weight": 4.0
+ },
+ {
+  "id": "sword_42",
+  "name": "Sword 42",
+  "kind": "sword",
+  "weight": 1.0,
+  "durability": 92
+ },
+ {
+  "id": "axe_43",
+  "name": "Axe 43",
+  "kind": "axe",
+  "weight": 1.5,
+  "durability": 93
+ },
+ {
+  "id": "bow_44",
+  "name": "Bow 44",
+  "kind": "bow",
+  "weight": 2.0,
+  "durability": 94
+ },
+ {
+  "id": "shield_45",
+  "name": "Shield 45",
+  "kind": "shield",
+  "weight": 2.5,
+  "durability": 95
+ },
+ {
+  "id": "helm_46",
+  "name": "Helm 46",
+  "kind": "helm",
+  "weight": 3.0,
+  "durability": 96
+ },
+ {
+  "id": "potion_47",
+  "name": "Potion 47",
+  "kind": "potion",
+  "weight": 3.5
+ },
+ {
+  "id": "ring_48",
+  "name": "Ring 48",
+  "kind": "ring",
+  "weight": 4.0
+ },
+ {
+  "id": "sword_49",
+  "name": "Sword 49",
+  "kind": "sword",
+  "weight": 1.0,
+  "durability": 99
+ },
+ {
+  "id": "axe_50",
+  "name": "Axe 50",
+  "kind": "axe",
+  "weight": 1.5,
+  "durability": 100
+ },
+ {
+  "id": "bow_51",
+  "name": "Bow 51",
+  "kind": "bow",
+  "weight": 2.0,
+  "durability": 101
+ },
+ {
+  "id": "shield_52",
+  "name": "Shield 52",
+  "kind": "shield",
+  "weight": 2.5
+ },
+ {
+  "id": "helm_53",
+  "name": "Helm 53",
+  "kind": "helm",
+  "weight": 3.0,
+  "durability": 103
+ },
+ {
+  "id": "potion_54",
+  "name": "Potion 54",
+  "kind": "potion",
+  "weight": 3.5
+ },
+ {
+  "id": "ring_55",
+  "name": "Ring 55",
+  "kind": "ring",
+  "weight": 4.0
+ },
+ {
+  "id": "sword_56",
+  "name": "Sword 56",
+  "kind": "sword",
+  "weight": 1.0,
+  "durability": 106
+ },
+ {
+  "id": "axe_57",
+  "name": "Axe 57",
+  "kind": "axe",
+  "weight": 1.5,
+  "durability": 107
+ },
+ {
+  "id": "bow_58",
+  "name": "Bow 58",
+  "kind": "bow",
+  "weight": 2.0,
+  "durability": 108
+ },
+ {
+  "id": "shield_59",
+  "name": "Shield 59",
+  "kind": "shield",
+  "weight": 2.5,
+  "durability": 109
+ }
+]

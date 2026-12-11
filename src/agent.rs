@@ -37,6 +37,15 @@ const COMPACT_AT: u64 = 75;
 /// ...keeping about this share of it (percent) word for word, and at least KEEP_MIN messages.
 const KEEP_SHARE: u64 = 30;
 const KEEP_MIN: usize = 4;
+/// The tool calls and results of a turn are kept with its reply and go back to the model in later turns, so it doesn't
+/// have to look everything up again. The newest WORK_RAW_TURNS go word for word (each result up to WORK_RESULT_MAX
+/// characters); older ones have long results cut to their head and tail; past WORK_BUDGET_CHARS of earlier work, only
+/// the list of tools used goes (as before).
+const WORK_RAW_TURNS: usize = 2;
+const WORK_RESULT_MAX: usize = 8_000;
+const WORK_BUDGET_CHARS: usize = 200_000;
+/// A long argument (a whole file written) is kept as a short note: the file itself is on disk.
+const WORK_ARG_MAX: usize = 1_500;
 const SUMMARY_MARK: &str = "[Earlier in this conversation, summarized when it grew long (the messages after this follow word for word):\n";
 const SHOT_MARK: &str = "[Screenshot] ";
 const SHOTS_KEPT: usize = 2;
@@ -117,25 +126,146 @@ pub fn cancel(turn: &turns::Turn) {
 /// The recent conversation. Each earlier reply carries a short note of the tools it used, so the model knows what it
 /// actually did last time (without it, models "remember" edits they never made, or redo ones they did).
 /// Messages already compacted (see compact) are replaced by their summary.
-fn past(conv: &str) -> Vec<Value> {
+fn past(conv: &str, with_work: bool) -> Vec<Value> {
     let sum = conversations::summary(conv);
     let h = since_summary(conv, &sum);
     let mut out = vec![];
     if let Some(t) = sum["text"].as_str().filter(|t| !t.trim().is_empty()) {
         out.push(json!({"role": "system", "content": format!("{SUMMARY_MARK}{}]", t.trim())}));
     }
-    out.extend(h[h.len().saturating_sub(HISTORY_MAX)..].iter().map(|m| {
-            let mut content = m["content"].as_str().unwrap_or("").to_string();
-            if let Some(note) = tool_note(&m["tools"]) {
-                content.push_str("\n\n");
-                content.push_str(&note);
+    let h = &h[h.len().saturating_sub(HISTORY_MAX)..];
+    let works = if with_work { choose_work(h) } else { vec![None; h.len()] };
+    for (m, work) in h.iter().zip(works) {
+        let mut content = m["content"].as_str().unwrap_or("").to_string();
+        match work {
+            Some(w) => out.extend(w),
+            None => {
+                if let Some(note) = tool_note(&m["tools"]) {
+                    content.push_str("\n\n");
+                    content.push_str(&note);
+                }
             }
-            if m["partial"].is_string() {
-                content.push_str(INTERRUPTED_NOTE);
-            }
-            json!({"role": m["role"], "content": content.trim_start()})
-    }));
+        }
+        if m["partial"].is_string() {
+            content.push_str(INTERRUPTED_NOTE);
+        }
+        out.push(json!({"role": m["role"], "content": content.trim_start()}));
+    }
     out
+}
+
+/// Which earlier turns' tool work goes back to the model, and how (see WORK_RAW_TURNS): one entry per message.
+fn choose_work(h: &[Value]) -> Vec<Option<Vec<Value>>> {
+    let mut out: Vec<Option<Vec<Value>>> = vec![None; h.len()];
+    let mut budget = WORK_BUDGET_CHARS;
+    let mut rank = 0usize;
+    for i in (0..h.len()).rev() {
+        let Some(w) = h[i]["work"].as_array().filter(|w| !w.is_empty()) else { continue };
+        let pick = if rank < WORK_RAW_TURNS { w.clone() } else { trim_work(w) };
+        let size: usize = pick.iter().map(|m| m.to_string().len()).sum();
+        rank += 1;
+        if size > budget {
+            break; // older work than this goes as the tool list only
+        }
+        budget -= size;
+        out[i] = Some(pick);
+    }
+    out
+}
+
+/// A turn's work with long results cut to their head and tail (what trim_context does within a turn).
+fn trim_work(w: &[Value]) -> Vec<Value> {
+    w.iter()
+        .map(|m| {
+            let mut m = m.clone();
+            if m["role"] == "tool" {
+                let text = m["content"].as_str().unwrap_or("").to_string();
+                let n = text.chars().count();
+                if n > 1200 {
+                    let head: String = text.chars().take(500).collect();
+                    let tail: String = text.chars().skip(n - 200).collect();
+                    m["content"] = json!(format!("{head}\n{tail}\n... [from an earlier turn, cut to save room: {} more characters in the middle -- read just the part you need if it matters]", n - 700));
+                }
+            }
+            m
+        })
+        .collect()
+}
+
+/// The text with its middle cut out when it is longer than `max` characters.
+fn cut_middle(text: &str, max: usize) -> String {
+    let n = text.chars().count();
+    if n <= max {
+        return text.to_string();
+    }
+    let head: String = text.chars().take(max * 7 / 10).collect();
+    let tail: String = text.chars().skip(n - max * 2 / 10).collect();
+    format!("{head}\n... [{} characters cut] ...\n{tail}", n - head.chars().count() - tail.chars().count())
+}
+
+/// A tool call's arguments with long values (a whole file written) replaced by a short note.
+fn short_args(args: &str) -> String {
+    let Ok(mut v) = serde_json::from_str::<Value>(args) else { return cut_middle(args, WORK_ARG_MAX) };
+    if let Some(o) = v.as_object_mut() {
+        for (_, val) in o.iter_mut() {
+            if let Some(t) = val.as_str().filter(|t| t.chars().count() > WORK_ARG_MAX) {
+                let n = t.chars().count();
+                let head: String = t.chars().take(300).collect();
+                *val = json!(format!("{head}... [{n} characters in all; they are in the file now -- read it to see them]"));
+            }
+        }
+    }
+    v.to_string()
+}
+
+/// What a turn did, to keep with its reply: its tool calls (long arguments shortened) and their results (capped).
+/// Calls that never got a result (the turn was stopped mid-round) are left out, so the history stays well formed.
+fn work_of(msgs: &[Value]) -> Vec<Value> {
+    let answered: std::collections::HashSet<&str> = msgs.iter().filter(|m| m["role"] == "tool").filter_map(|m| m["tool_call_id"].as_str()).collect();
+    let mut out = vec![];
+    for m in msgs {
+        if m["role"] == "assistant" && m["tool_calls"].is_array() {
+            let calls: Vec<Value> = m["tool_calls"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|c| c["id"].as_str().is_some_and(|i| answered.contains(i)))
+                .map(|c| {
+                    let mut c = c.clone();
+                    let a = c["function"]["arguments"].as_str().unwrap_or("{}").to_string();
+                    c["function"]["arguments"] = json!(short_args(&a));
+                    c
+                })
+                .collect();
+            if !calls.is_empty() {
+                out.push(json!({"role": "assistant", "content": Value::Null, "tool_calls": calls}));
+            }
+        } else if m["role"] == "tool" {
+            out.push(json!({"role": "tool", "tool_call_id": m["tool_call_id"], "content": cut_middle(m["content"].as_str().unwrap_or(""), WORK_RESULT_MAX)}));
+        }
+    }
+    out
+}
+
+/// A turn's work in a few lines per call, for the compaction summary: what was called and what came back.
+fn work_digest(w: &Value) -> String {
+    let Some(w) = w.as_array() else { return String::new() };
+    let mut names: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut lines = vec![];
+    for m in w {
+        if let Some(calls) = m["tool_calls"].as_array() {
+            for c in calls {
+                let what = format!("{} {}", c["function"]["name"].as_str().unwrap_or(""), c["function"]["arguments"].as_str().unwrap_or("").chars().take(160).collect::<String>());
+                names.insert(c["id"].as_str().unwrap_or("").to_string(), what);
+            }
+        } else if m["role"] == "tool" {
+            let what = names.get(m["tool_call_id"].as_str().unwrap_or("")).cloned().unwrap_or_default();
+            let got: String = m["content"].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ").chars().take(300).collect();
+            lines.push(format!("- {what} -> {got}"));
+        }
+    }
+    let all = lines.join("\n");
+    cut_middle(&all, 6000)
 }
 
 /// The user and assistant messages (with text) newer than the summary.
@@ -215,7 +345,7 @@ fn context_used(conv: &str, st: &Value) -> u64 {
     let ws = s(st, &["workspace"]).to_string();
     let system = persona::system_prompt(st, &ws, &[], false, true);
     let tools = if ws.is_empty() { 0 } else { crate::tool_trait::registry().schemas().iter().map(|t| t.to_string().len()).sum::<usize>() / 4 };
-    (system.len() / 4) as u64 + tools as u64 + approx_tokens(&past(conv))
+    (system.len() / 4) as u64 + tools as u64 + approx_tokens(&past(conv, true))
 }
 
 /// For the chat's context meter: {used, limit, summarized (messages compacted so far), compactable}.
@@ -243,7 +373,8 @@ fn split_for_compaction(msgs: &[Value], keep_tokens: u64) -> usize {
     let mut keep = 0usize;
     let mut kept = 0u64;
     for m in msgs.iter().rev() {
-        let t = (m["content"].as_str().unwrap_or("").len() / 4) as u64;
+        let work = m["work"].as_array().map(|w| trim_work(w).iter().map(|x| x.to_string().len()).sum::<usize>()).unwrap_or(0);
+        let t = ((m["content"].as_str().unwrap_or("").len() + work) / 4) as u64;
         if keep >= KEEP_MIN && kept + t > keep_tokens {
             break;
         }
@@ -256,9 +387,10 @@ fn split_for_compaction(msgs: &[Value], keep_tokens: u64) -> usize {
 const COMPACT_PROMPT: &str = "You are summarizing the earlier part of a conversation between a user and you, their AI coding \
 assistant, because it has grown too long to keep word for word. The summary replaces those messages, so keep everything \
 needed to carry on seamlessly: what the user is working on and wants, decisions made and why, files and code changed \
-(with paths), commands and results that matter, problems still open, what was promised next, and facts about the user or \
+(with paths), commands and results that matter, what you found while investigating (file paths, line numbers, errors and \
+their causes, how the project is laid out) so none of it has to be searched for again, problems still open, what was promised next, and facts about the user or \
 their project. Leave out greetings, repetition and anything finished that no longer matters. Write it as plain notes to \
-yourself in the second person (\"The user asked you to...\"), at most about 600 words, with no preamble.";
+yourself in the second person (\"The user asked you to...\"), at most about 900 words, with no preamble.";
 
 /// Summarize the older messages of a conversation once it would fill COMPACT_AT of the window (or now, if `force`),
 /// keeping the newest ones word for word. Ok(false) when there was nothing to do.
@@ -291,7 +423,11 @@ fn compact(conv: &str, st: &Value, emit: Option<&Emit>, force: bool) -> Result<b
         .map(|m| {
             let who = if m["role"] == "user" { "User" } else { "You" };
             let mut c: String = m["content"].as_str().unwrap_or("").chars().take(4000).collect();
-            if let Some(n) = tool_note(&m["tools"]) {
+            let digest = work_digest(&m["work"]);
+            if !digest.is_empty() {
+                c.push_str("\n[what you did and found, tool by tool]\n");
+                c.push_str(&digest);
+            } else if let Some(n) = tool_note(&m["tools"]) {
                 c.push('\n');
                 c.push_str(&n);
             }
@@ -307,7 +443,7 @@ fn compact(conv: &str, st: &Value, emit: Option<&Emit>, force: bool) -> Result<b
     let earlier = if prev.is_empty() { String::new() } else { format!("Summary of what came before these messages:\n{prev}\n\n") };
     let prompt = format!("{COMPACT_PROMPT}\n\n{earlier}The messages to summarize:\n\n{}", lines.join("\n\n"));
     let ms = || t0.elapsed().as_millis() as u64;
-    let text = match llm::from_settings(st).complete(&prompt, 1500, 0.2) {
+    let text = match llm::from_settings(st).complete(&prompt, 2200, 0.2) {
         Ok(t) => strip_think(&t).trim().to_string(),
         Err(e) => {
             say(json!({"type": "tool", "phase": "end", "id": "compact", "name": "compact_context", "ok": false,
@@ -399,7 +535,7 @@ pub fn run_turn(text: &str, turn: &Arc<turns::Turn>, attachments: &[String]) -> 
             text.push_str(&vision::could_not(&images, "images can't be passed to Hermes yet. Switch to the built-in engine in Settings -> Brain to look at images."));
         }
         // Hermes sessions aren't reused between turns, so the recent transcript has to go in with the message
-        let hist = past(&conv)
+        let hist = past(&conv, false)
             .iter()
             .filter(|m| m["content"].as_str() != Some(text.as_str())) // the current message is appended below
             .filter_map(|m| {
@@ -422,13 +558,14 @@ pub fn run_turn(text: &str, turn: &Arc<turns::Turn>, attachments: &[String]) -> 
     match result {
         Ok((reply, thought, used, mut stats)) => {
             let reasoning = stats.as_object_mut().and_then(|o| o.remove("_reasoning"));
+            let work = stats.as_object_mut().and_then(|o| o.remove("_work")).filter(|w| w.as_array().is_some_and(|a| !a.is_empty()));
             if let Some(t) = &thought {
                 mind_store::add_thought(t, "reply");
                 emit(json!({"type": "thought", "text": t}));
             }
             // the files this turn changed can be reviewed and put back from the chat (checkpoints.rs)
             let checkpoint = if crate::checkpoints::exists(&turn.id) { json!(turn.id) } else { Value::Null };
-            conversations::append(&conv, json!({"role": "assistant", "content": reply, "thought": thought, "tools": used, "reasoning": reasoning,
+            conversations::append(&conv, json!({"role": "assistant", "content": reply, "thought": thought, "tools": used, "reasoning": reasoning, "work": work,
                                               "took": (started.elapsed().as_secs_f64() * 10.0).round() / 10.0, "checkpoint": checkpoint}));
             let mut stats = if stats.is_object() { stats } else { json!({}) };
             stats["checkpoint"] = checkpoint;
@@ -588,9 +725,18 @@ impl Stall {
 /// Tools whose success means something was actually done (not just looked at).
 const ACTS: &[&str] = &["write_file", "edit_file", "delete_file", "run_command", "git_commit", "git_branch", "git_merge", "git_push", "remember"];
 const NUDGES_MAX: usize = 3;
-const DEFAULT_MAX_ROUNDS: u64 = 40;
+/// Tool steps for one message. High, because a step costs nothing on the free models used here and real work (an Unreal
+/// feature: build, launch, read the log, fix) takes many; looping is caught by the checks below instead (LOOP_*).
+const DEFAULT_MAX_ROUNDS: u64 = 120;
+/// Nearly the same call this many times among the last LOOP_WINDOW calls since anything changed: say so.
+const LOOP_SAME: usize = 4;
+const LOOP_WINDOW: usize = 8;
+/// Every this many steps in a row without changing anything: ask it to act, or say what's blocking it.
+const LOOK_STREAK: usize = 15;
 /// Past this many (approximate) tokens, older tool results are cut down so each round is quick to read.
-const DEFAULT_CONTEXT_BUDGET: u64 = 60_000;
+// Earlier turns' work now rides along (see WORK_BUDGET_CHARS), so this is set high: cutting means the model's server
+// has to read everything after the cut again, and the window's own size still caps it (see `budget` in builtin).
+const DEFAULT_CONTEXT_BUDGET: u64 = 100_000;
 /// The newest tool results are never cut.
 const KEEP_TOOL_RESULTS: usize = 6;
 const TOOL_NOTE: &str = "[tools used for this reply: ";
@@ -649,6 +795,28 @@ pub fn stalled(visible: &str, finish: &str, acted: bool) -> Option<Stall> {
         return Some(Stall::Announced);
     }
     None
+}
+
+/// Two calls that ask nearly the same thing get the same key: the tool, and the main argument lower-cased with digits
+/// and spacing taken out, cut to its start (37 rounds of `Select-String ... QuadJumper.log ...` with a different tail
+/// each time were one question asked over and over).
+pub fn near_key(name: &str, args: &str) -> String {
+    let v: Value = serde_json::from_str(args).unwrap_or(Value::Null);
+    let main = match name {
+        "run_command" => v["command"].as_str().unwrap_or("").to_string(),
+        "read_file" | "list_dir" => format!("{}", v["path"].as_str().unwrap_or("")),
+        "search" | "glob" => format!("{} {}", v["pattern"].as_str().unwrap_or(""), v["path"].as_str().unwrap_or("")),
+        _ => args.to_string(),
+    };
+    let norm: String = main.to_lowercase().chars().filter(|c| !c.is_ascii_digit()).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
+    let keep = if name == "run_command" { 60 } else { 200 };
+    format!("{name}:{}", norm.chars().take(keep).collect::<String>())
+}
+
+/// Whether a call to another program's tool only reads (so it doesn't count as changing anything).
+fn mcp_reads(name: &str, args: Option<&Value>, st: &Value) -> bool {
+    let key = args.and_then(|a| crate::mcp::gate(name, a, st).ok()).map(|g| g.2).unwrap_or_default();
+    crate::mcp::default_policy_for(name, &key) == "allow"
 }
 
 /// Is this reply just the word DONE (the answer to a nudge when there was nothing left to do)?
@@ -828,6 +996,7 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
     let mut schemas: Vec<Value> = names.iter().filter_map(|n| crate::tool_trait::registry().get(n)).map(|t| t.schema()).collect();
     // tools in other programs (Settings -> Connections); a server that isn't running is just left out this turn
     let connected = crate::mcp::offer(st);
+    let mut mcp_missing = connected.missing.clone();
     schemas.extend(connected.schemas);
     // The system prompt and the history are the same from one turn to the next, so the provider can reuse what it
     // already read of them (prefix caching); what memory search found for this message goes just before it instead.
@@ -841,7 +1010,7 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
     }
     system.push_str(&connected.prompt);
     let mut messages = vec![json!({"role": "system", "content": system})];
-    messages.extend(past(conv));
+    messages.extend(past(conv, true));
     if messages.last().map(|m| m["content"].as_str() != Some(text)).unwrap_or(true) {
         messages.push(json!({"role": "user", "content": text}));
     }
@@ -849,12 +1018,27 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
         let at = messages.len() - 1;
         messages.insert(at, json!({"role": "system", "content": format!("[Background you're recalling for the next message -- not something just said to you.]\n{r}")}));
     }
+    // what she already knows about this folder and where the task stands (next to the message, so the cached start of
+    // the request -- system prompt and history -- stays the same from turn to turn)
+    if names.iter().any(|n| n == "todo") {
+        let mut block = tools::project_context(&ws).unwrap_or_default();
+        let todo = conversations::todo(conv);
+        if !todo.is_empty() {
+            block.push_str(&format!("\n\nYour to-do list for this conversation (keep it current with todo):\n{}", tools::todo_text(&todo)));
+        }
+        if !block.trim().is_empty() {
+            let at = messages.len() - 1;
+            messages.insert(at, json!({"role": "system", "content": format!("[THIS PROJECT AND TASK -- what you already know before looking]\n{block}")}));
+        }
+    }
     let mut seers: Vec<Client> = vec![];
     if !images.is_empty() {
         let (msg, list) = look(text, st, images, emit);
         *messages.last_mut().unwrap() = msg;
         seers = list;
     }
+    // everything after this is this turn's own work (kept with the reply for later turns, see work_of)
+    let turn_start = messages.len();
     let mut ctx = tools::Ctx { workspace: ws, settings: st.clone(), images: vec![] };
     let mut said: Vec<String> = vec![];
     let mut thought: Option<String> = None;
@@ -883,6 +1067,11 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
     let mut nudged = false;
     let mut acted = false;
     let mut last_call = (String::new(), 0usize);
+    // loop checks: recent calls (near-duplicate keys) since the last change, and steps since anything changed
+    let mut recent: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+    let mut warned_keys: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut since_change = 0usize;
+    let mut ran_command = false;
     let mut hit_limit = true;
     for round in 0..max_rounds {
         rounds = round + 1;
@@ -898,6 +1087,20 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
         let mut held = String::new();
         if trim_context(&mut messages, budget) {
             sys_log(&format!("agent: cut older tool results down (context over {budget} tokens)"));
+        }
+        // a program set up under Connections that wasn't answering when the turn began (the Unreal editor, started or
+        // restarted during the turn): check again, so its tools arrive now instead of on the next message
+        if round > 0 && !mcp_missing.is_empty() && (std::mem::take(&mut ran_command) || round % 4 == 0) {
+            let fresh = crate::mcp::offer(st);
+            let have: std::collections::HashSet<String> = schemas.iter().filter_map(|t| t["function"]["name"].as_str().map(String::from)).collect();
+            let new: Vec<Value> = fresh.schemas.into_iter().filter(|t| t["function"]["name"].as_str().is_some_and(|n| !have.contains(n))).collect();
+            let came: Vec<String> = mcp_missing.iter().filter(|m| !fresh.missing.contains(m)).cloned().collect();
+            if !new.is_empty() && !came.is_empty() {
+                sys_log(&format!("agent: {} connected mid-turn ({} tools)", came.join(", "), new.len()));
+                schemas.extend(new);
+                messages.push(json!({"role": "user", "content": format!("[Lumilite: {} is connected now, so its tools are available from this step on. Use them rather than reaching it another way.]", came.join(" and "))}));
+            }
+            mcp_missing = fresh.missing;
         }
         // what it hasn't read yet, at the speed it reads at: how long before the first word (estimate.rs)
         let context_tokens = approx_tokens(&messages) as usize;
@@ -1176,6 +1379,27 @@ Write big files in parts: write_file the first part, then add the rest with edit
             if last_call.1 >= 3 {
                 result.push_str(&format!("\n\n[Lumilite: that is the same call, with the same arguments, {} times in a row. Doing it again won't change anything: try a different approach, or tell your user what's in the way.]", last_call.1));
             }
+            if c.name == "run_command" {
+                ran_command = true;
+            }
+            let changed = ok && (matches!(c.name.as_str(), "write_file" | "edit_file" | "delete_file" | "git_commit")
+                || (crate::mcp::is_mcp(&c.name) && !mcp_reads(&c.name, args.as_ref(), &ctx.settings)));
+            if changed {
+                recent.clear();
+                warned_keys.clear();
+                since_change = 0;
+            } else {
+                let key = near_key(&c.name, &c.arguments);
+                recent.push_back(key.clone());
+                if recent.len() > LOOP_WINDOW {
+                    recent.pop_front();
+                }
+                let n = recent.iter().filter(|k| **k == key).count();
+                if n >= LOOP_SAME && warned_keys.get(&key).is_none_or(|w| n >= w + 2) && last_call.1 < 3 {
+                    warned_keys.insert(key, n);
+                    result.push_str(&format!("\n\n[Lumilite: that is nearly the same {} as {} of your last {} calls. Asking again in a slightly different way won't tell you much more. Use what you already have: make the change, or try a different kind of step (one search with context lines, a different file, a build), or tell your user what's in the way.]", c.name, n - 1, recent.len() - 1));
+                }
+            }
             // the code panel: what was just read or changed
             if let Some(path) = args.as_ref().and_then(|a| a["path"].as_str()) {
                 let phase = match c.name.as_str() {
@@ -1208,6 +1432,14 @@ Write big files in parts: write_file the first part, then add the rest with edit
             said.push("(stopped)".into());
             hit_limit = false;
             break;
+        }
+        since_change += 1;
+        if since_change >= LOOK_STREAK && since_change % LOOK_STREAK == 0 {
+            if let Some(last) = messages.last_mut().filter(|m| m["role"] == "tool") {
+                let note = format!("\n\n[Lumilite: {since_change} steps in a row without changing anything. If you know enough, make the change now. If your user only asked you to look into something, give them your answer. If something is blocking you, say what. Keep what you found in todo / project_notes so it isn't lost.]");
+                let text = format!("{}{note}", last["content"].as_str().unwrap_or(""));
+                last["content"] = json!(text);
+            }
         }
         save_progress(conv, turn, &said, &used, None, &reasoning_all, &thought);
         // pictures taken this round go in after all the tool results, as the next messages
@@ -1253,6 +1485,7 @@ In a few short sentences, tell your user what you did, what you checked, and wha
     }
     let mut stats = json!({"model": answered, "rounds": rounds, "context_tokens": approx_tokens(&messages), "reply_tokens": out_chars / 4,
                            "context_limit": context_window(st), "tokens_per_s": last_tps});
+    stats["_work"] = json!(work_of(&messages[turn_start.min(messages.len())..]));
     if !reasoning_all.is_empty() {
         stats["_reasoning"] = json!(reasoning_all.chars().take(20_000).collect::<String>());
     }
@@ -1278,7 +1511,7 @@ fn maybe_evolve(st: &Value, conv: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{KEEP_MIN, NIM_WINDOW, Stall, context_window, partial_json_str, split_for_compaction, stalled, strip_think, tool_note, trim_context, DEFAULT_WINDOW};
+    use super::{choose_work, near_key, work_of, KEEP_MIN, NIM_WINDOW, Stall, context_window, partial_json_str, split_for_compaction, stalled, strip_think, tool_note, trim_context, DEFAULT_WINDOW};
 
     #[test]
     fn context_window_sources() {
@@ -1305,7 +1538,7 @@ mod tests {
         assert_eq!(strip_think("<think>hmm</think>The user wants X."), "The user wants X.");
         assert_eq!(strip_think("Notes.<think>cut off"), "Notes.");
     }
-    use serde_json::json;
+    use serde_json::{json, Value};
 
     #[test]
     fn stalls_are_caught() {
@@ -1351,6 +1584,54 @@ mod tests {
         assert_eq!(m[10]["content"].as_str().unwrap().len(), 40_000, "the newest results stay whole");
         let mut small = vec![json!({"role": "tool", "content": "short"})];
         assert!(!trim_context(&mut small, 60_000));
+    }
+
+    #[test]
+    fn work_keeps_answered_calls_and_shortens_big_arguments() {
+        let big = "x".repeat(5000);
+        let msgs = vec![
+            json!({"role": "assistant", "content": "reading", "tool_calls": [
+                {"id": "a", "type": "function", "function": {"name": "write_file", "arguments": json!({"path": "a.txt", "content": big}).to_string()}},
+                {"id": "b", "type": "function", "function": {"name": "read_file", "arguments": "{\"path\": \"b\"}"}}]}),
+            json!({"role": "tool", "tool_call_id": "a", "content": "Created a.txt"}),
+            json!({"role": "user", "content": "[Lumilite: a nudge]"}),
+        ];
+        let w = work_of(&msgs);
+        assert_eq!(w.len(), 2, "{w:?}");
+        let calls = w[0]["tool_calls"].as_array().unwrap();
+        assert_eq!(calls.len(), 1, "the call that never got a result is left out");
+        let args: Value = serde_json::from_str(calls[0]["function"]["arguments"].as_str().unwrap()).unwrap();
+        assert!(args["content"].as_str().unwrap().len() < 600 && args["path"] == "a.txt");
+        assert!(w[0]["content"].is_null());
+    }
+
+    #[test]
+    fn older_work_is_trimmed_and_the_oldest_dropped_past_the_budget() {
+        let turn = |n: usize| {
+            json!({"role": "assistant", "content": "ok", "work": [
+                {"role": "assistant", "content": null, "tool_calls": [{"id": "x", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}]},
+                {"role": "tool", "tool_call_id": "x", "content": "y".repeat(n)}]})
+        };
+        let h = vec![json!({"role": "user", "content": "q"}), turn(7000), turn(7000), turn(7000), turn(7000)];
+        let c = choose_work(&h);
+        assert!(c[0].is_none());
+        let len = |i: usize| c[i].as_ref().unwrap()[1]["content"].as_str().unwrap().len();
+        assert_eq!(len(4), 7000);
+        assert_eq!(len(3), 7000);
+        assert!(len(2) < 1000 && len(1) < 1000, "older turns are cut to head and tail");
+        // a history bigger than the budget keeps only the newest work
+        let huge: Vec<Value> = (0..300).map(|_| turn(7900)).collect();
+        let c = choose_work(&huge);
+        assert!(c[299].is_some() && c[0].is_none());
+    }
+
+    #[test]
+    fn near_duplicate_commands_share_a_key() {
+        let a = near_key("run_command", r#"{"command": "Select-String -Path C:\\p\\Saved\\Logs\\QuadJumper.log -Pattern \"Blueprint Runtime Error\" | Select-Object -First 1"}"#);
+        let b = near_key("run_command", r#"{"command": "Select-String -Path C:\\p\\Saved\\Logs\\QuadJumper.log -Pattern \"Blueprint Runtime Error\" | ForEach-Object { $_.Line }"}"#);
+        assert_eq!(a, b);
+        assert_ne!(near_key("read_file", r#"{"path": "a.rs"}"#), near_key("read_file", r#"{"path": "b.rs"}"#));
+        assert_eq!(near_key("read_file", r#"{"path": "a.rs", "start_line": 10}"#), near_key("read_file", r#"{"path": "a.rs", "start_line": 400}"#));
     }
 
     #[test]

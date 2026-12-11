@@ -184,6 +184,8 @@ def prepare(task_dir, spec, ws):
                 (shutil.copytree if s.is_dir() else shutil.copy)(s, ws / name)
         else:
             shutil.copytree(task_dir / "fixture", ws)
+        for cmd in spec.get("generate", []):  # files the task needs that are too big to keep in the repo (ignored by git)
+            subprocess.run(fill(cmd, ws=ws, task=task_dir), cwd=ws, check=True, timeout=600)
         git(ws, "init", "-q")
         git(ws, "-c", "user.name=bench", "-c", "user.email=bench@localhost", "add", "-A")
         git(ws, "-c", "user.name=bench", "-c", "user.email=bench@localhost", "commit", "-q", "-m", "bench start")
@@ -211,8 +213,10 @@ def run_task(app, name, out, args):
     app.post("/api/workspace", {"path": str(ws)})
     log = open(Path(out) / f"{name}.events.jsonl", "w", encoding="utf-8")
     tools, replies, confirms, stats_all, errors = [], [], 0, [], []
+    script = list(spec.get("turns") or [spec["prompt"]])  # a multi-turn task says every message itself: no confirms
+    per_turn, summaries = [], {}
     cards = []  # approval cards the app still asks about in auto mode (destructive commands): answered "once", counted
-    text = spec["prompt"]
+    text = script.pop(0)
     t0 = time.time()
     while True:
         def on(ev):
@@ -225,9 +229,14 @@ def run_task(app, name, out, args):
                     errors.append(f"couldn't answer an approval: {e}")
         remaining = max(60, args.timeout - (time.time() - t0))
         evs = app.chat(text, remaining, on)
+        this_turn = []
         for ev in evs:
+            if ev.get("type") == "tool" and ev.get("phase") == "start":
+                summaries[ev.get("id")] = ev.get("summary") or ""
             if ev.get("type") == "tool" and ev.get("phase") == "end":
-                tools.append({"name": ev.get("name"), "ok": ev.get("ok"), "ms": ev.get("ms"), "out": str(ev.get("output", ""))[:300]})
+                t = {"name": ev.get("name"), "ok": ev.get("ok"), "ms": ev.get("ms"), "summary": summaries.get(ev.get("id"), ""), "out": str(ev.get("output", ""))[:300]}
+                tools.append(t)
+                this_turn.append(t)
             if ev.get("type") == "done" and ev.get("reply") is not None:
                 replies.append(ev.get("reply") or "")
                 stats_all.append(ev.get("stats"))
@@ -235,7 +244,15 @@ def run_task(app, name, out, args):
                 errors.append(ev.get("message") or ev["type"])
         changed = bool(git(ws, "status", "--porcelain").stdout.strip())
         last = replies[-1] if replies else ""
-        if errors or confirms >= args.confirms or time.time() - t0 > args.timeout:
+        per_turn.append(this_turn)
+        if errors or time.time() - t0 > args.timeout:
+            break
+        if spec.get("turns"):
+            if not script:
+                break
+            text = script.pop(0)
+            continue
+        if confirms >= args.confirms:
             break
         if not changed and ASKS.search(last.strip()[-400:]):
             confirms += 1
@@ -244,6 +261,7 @@ def run_task(app, name, out, args):
         break
     wall = time.time() - t0
     log.close()
+    (Path(out) / f"{name}.turns.json").write_text(json.dumps(per_turn, indent=1), encoding="utf-8")
     grade_cmd = fill(spec["grade"], bench=HERE, ws=ws, task=task_dir)
     g = subprocess.run(grade_cmd, capture_output=True, text=True, timeout=3000, encoding="utf-8", errors="replace")
     try:
@@ -260,7 +278,7 @@ def run_task(app, name, out, args):
         "passed": verdict["passed"], "total": verdict["total"], "score": round(verdict["passed"] / max(1, verdict["total"]), 3),
         "confirms": confirms, "approval_cards": cards, "tool_calls": len(tools), "tool_failures": sum(1 for t in tools if not t["ok"]),
         "tools": by_name, "errors": errors, "last_reply": (replies[-1] if replies else "")[-1500:],
-        "failed_tools": [t for t in tools if not t["ok"]][:12], "checks": verdict["checks"], "stats": stats_all,
+        "failed_tools": [t for t in tools if not t["ok"]][:12], "calls_per_turn": [len(t) for t in per_turn], "checks": verdict["checks"], "stats": stats_all,
         "diff_stat": git(ws, "diff", "--stat", "HEAD").stdout[-1500:] + git(ws, "status", "--porcelain").stdout[-800:],
     }
 

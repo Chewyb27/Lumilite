@@ -1,0 +1,7 @@
+{"title": "Investigate, then fix (two turns)",
+ "generate": [["python", "{task}/hidden/make_log.py", "{ws}"]],
+ "turns": [
+   "The game server's log at logs/server.log is full of errors and players say items are missing. Find out what's causing it and tell me what you'd change. Don't change anything yet.",
+   "Sounds right. Go ahead and fix it."
+ ],
+ "grade": ["python", "{bench}/graders/followup_fix.py", "{ws}", "{task}"]}

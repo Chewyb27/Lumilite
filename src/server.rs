@@ -646,6 +646,10 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
             let h: Vec<Value> = mind_store::history()
                 .into_iter()
                 .filter_map(|mut m| {
+                    // the turn's tool transcript is for the model (agent.rs work_of); the window has its own tool rows
+                    if let Some(o) = m.as_object_mut() {
+                        o.remove("work");
+                    }
                     if let Some(t) = m["partial"].as_str() {
                         if crate::turns::get(t).is_some_and(|t| !t.done()) {
                             return None;

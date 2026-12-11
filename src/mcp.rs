@@ -843,10 +843,13 @@ pub fn is_mcp(name: &str) -> bool {
 pub struct Offer {
     pub schemas: Vec<Value>,
     pub prompt: String,
+    /// Servers that are set up but didn't answer this time (the agent checks them again during a turn).
+    pub missing: Vec<String>,
 }
 
 pub fn offer(st: &Value) -> Offer {
     let mut schemas = vec![];
+    let mut missing = vec![];
     let mut lines = vec![];
     for cfg in configured(st) {
         match tools_of(&cfg, false) {
@@ -873,11 +876,12 @@ pub fn offer(st: &Value) -> Offer {
             }
             Err(e) => {
                 sys::log(&format!("mcp: {} skipped this turn: {e}", cfg.name));
+                missing.push(cfg.name.clone());
                 // say so, or the model goes looking for tools that aren't there
                 let why = if e.to_string().contains("in time") { "it is running but not answering (busy, or a dialog is open)" } else { "it isn't running or its MCP server isn't started" };
                 lines.push(format!(
-                    "- {}: not connected this turn ({why}), so its {PREFIX}{}__ tools are missing. They come back on their own once it \
-answers; don't try to reach it another way. Tell your user if you need it.",
+                    "- {}: not connected this turn ({why}), so its {PREFIX}{}__ tools are missing. They come back on their own as soon as \
+it answers (it is checked again during the turn); don't try to reach it another way. Tell your user if you need it.",
                     cfg.name, cfg.id
                 ));
             }
@@ -888,7 +892,7 @@ answers; don't try to reach it another way. Tell your user if you need it.",
     } else {
         format!("\n\nConnected programs (MCP). Their tools run inside other programs on your user's PC, not in the workspace:\n{}", lines.join("\n"))
     };
-    Offer { schemas, prompt }
+    Offer { schemas, prompt, missing }
 }
 
 fn cfg_for(st: &Value, server: &str) -> Option<ServerCfg> {

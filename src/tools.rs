@@ -345,6 +345,165 @@ indentation included (the line numbers and the two spaces after them are not par
     }
 }
 
+/// The longest project notes file kept (characters): it goes into every request.
+pub const NOTES_MAX: usize = 6_000;
+
+/// Where her notes on a workspace live: the data folder (never the user's repository), one file per folder.
+pub fn notes_path(ws: &str) -> PathBuf {
+    let key = canonical_lexical(Path::new(ws)).to_string_lossy().to_lowercase();
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in key.bytes() {
+        h = (h ^ b as u64).wrapping_mul(0x100000001b3);
+    }
+    crate::paths::sub("project_notes").join(format!("{h:016x}.md"))
+}
+
+/// What she knows about this workspace before looking: the project's own agent notes (AGENTS.md / CLAUDE.md) and her
+/// notes from project_notes. Goes next to the user's message, not into the system prompt, so the cached start of the
+/// request stays the same when she edits them.
+pub fn project_context(ws: &str) -> Option<String> {
+    if ws.is_empty() {
+        return None;
+    }
+    let mut parts = vec![];
+    for name in ["AGENTS.md", "CLAUDE.md"] {
+        if let Ok(t) = std::fs::read_to_string(Path::new(ws).join(name)) {
+            if !t.trim().is_empty() {
+                parts.push(format!("{name} (the project's own notes for coding agents):\n{}", clip(t.trim(), 6000)));
+            }
+        }
+    }
+    match std::fs::read_to_string(notes_path(ws)) {
+        Ok(t) if !t.trim().is_empty() => parts.push(format!("Your own notes on this project (project_notes):\n{}", t.trim())),
+        _ => parts.push("You have no notes on this project yet. When you learn how it is laid out, built or run, save that with project_notes.".into()),
+    }
+    Some(parts.join("\n\n"))
+}
+
+/// The todo tool's items, cleaned up (models send the list as a JSON string sometimes).
+fn todo_items(a: &Value) -> Vec<Value> {
+    let raw = match a.get("items") {
+        Some(Value::Array(v)) => v.clone(),
+        Some(Value::String(t)) => serde_json::from_str::<Vec<Value>>(t).unwrap_or_default(),
+        _ => vec![],
+    };
+    raw.iter()
+        .filter_map(|i| {
+            let text = i["text"].as_str().or(i["content"].as_str()).or(i.as_str())?.trim();
+            let status = match i["status"].as_str().unwrap_or("pending") {
+                "done" | "completed" | "complete" => "done",
+                "in_progress" | "active" | "doing" => "in_progress",
+                _ => "pending",
+            };
+            (!text.is_empty()).then(|| json!({"text": text.chars().take(300).collect::<String>(), "status": status}))
+        })
+        .take(30)
+        .collect()
+}
+
+pub fn todo_text(items: &[Value]) -> String {
+    if items.is_empty() {
+        return "(the to-do list is empty)".into();
+    }
+    items
+        .iter()
+        .map(|i| format!("[{}] {}", match i["status"].as_str() { Some("done") => "x", Some("in_progress") => ">", _ => " " }, i["text"].as_str().unwrap_or("")))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A folder search skips files bigger than this (and binaries); a single file named as the path is searched whatever its
+/// size (an Unreal log runs to hundreds of megabytes, and printing slices of it with commands cost dozens of steps).
+const SEARCH_FOLDER_FILE_MAX: u64 = 50 << 20;
+
+fn search_files(ws: &str, root: &Path, rx: &regex::Regex, glob: &str, max: usize, around: usize) -> String {
+    use std::io::BufRead;
+    let single = root.is_file();
+    let t0 = Instant::now();
+    let limit = Duration::from_secs(if single { 90 } else { 30 });
+    let mut out: Vec<String> = vec![];
+    let (mut shown, mut total, mut files_hit) = (0usize, 0usize, 0usize);
+    let mut stopped = false;
+    for f in walk(root) {
+        let base = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if !single && (!fnmatch(&base, glob) || f.metadata().map(|m| m.len() > SEARCH_FOLDER_FILE_MAX).unwrap_or(true)) {
+            continue;
+        }
+        let Ok(file) = std::fs::File::open(&f) else { continue };
+        let mut rd = std::io::BufReader::with_capacity(1 << 20, file);
+        let rel = rel_of(ws, &f);
+        let mut before: std::collections::VecDeque<(usize, String)> = std::collections::VecDeque::new();
+        let mut after_left = 0usize;
+        let mut last_printed = 0usize;
+        let mut buf = Vec::new();
+        let mut n = 0usize;
+        let mut hit_here = false;
+        loop {
+            buf.clear();
+            match rd.read_until(b'\n', &mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+            n += 1;
+            if n == 1 && buf.iter().take(8000).any(|&b| b == 0) && !(buf.starts_with(&[0xFF, 0xFE]) || buf.starts_with(&[0xFE, 0xFF])) {
+                break; // a binary file
+            }
+            let line = String::from_utf8_lossy(&buf).trim_end_matches(['\r', '\n']).to_string();
+            let short = |l: &str| l.trim().chars().take(240).collect::<String>();
+            if rx.is_match(&line) {
+                total += 1;
+                hit_here = true;
+                if shown < max {
+                    if around > 0 && last_printed > 0 && before.front().is_some_and(|(k, _)| *k > last_printed + 1) {
+                        out.push("--".into());
+                    }
+                    for (k, l) in before.drain(..) {
+                        if k > last_printed {
+                            out.push(format!("{rel}-{k}- {}", short(&l)));
+                        }
+                    }
+                    out.push(format!("{rel}:{n}: {}", short(&line)));
+                    last_printed = n;
+                    shown += 1;
+                    after_left = around;
+                }
+            } else if after_left > 0 && shown <= max {
+                out.push(format!("{rel}-{n}- {}", short(&line)));
+                last_printed = n;
+                after_left -= 1;
+            }
+            if around > 0 {
+                before.push_back((n, line));
+                if before.len() > around {
+                    before.pop_front();
+                }
+            }
+            if n % 4096 == 0 && t0.elapsed() > limit {
+                stopped = true;
+                break;
+            }
+        }
+        if hit_here {
+            files_hit += 1;
+        }
+        if stopped || t0.elapsed() > limit {
+            stopped = true;
+            break;
+        }
+    }
+    if total == 0 {
+        return if stopped { "(no matches before the search stopped at its time limit -- narrow the path)".into() } else { "(no matches)".into() };
+    }
+    let mut text = clip(&out.join("\n"), 40_000);
+    if total > shown {
+        text.push_str(&format!("\n({total} matches in {files_hit} file(s); showed the first {shown}. Narrow the pattern, or raise max_results.)"));
+    }
+    if stopped {
+        text.push_str("\n(the search stopped at its time limit; there may be more)");
+    }
+    text
+}
+
 // ---------------------------------------------------------------- runners
 fn run_tool(name: &str, a: &Value, ctx: &mut Ctx) -> Result<String, Fail> {
     let ws = ctx.workspace.clone();
@@ -457,28 +616,9 @@ fn run_tool(name: &str, a: &Value, ctx: &mut Ctx) -> Result<String, Fail> {
                 .build()
                 .map_err(|e| Fail::Failed(format!("Bad regex: {e}")))?;
             let glob = if a_str(a, "glob").is_empty() { "*" } else { a_str(a, "glob") };
-            let t0 = Instant::now();
-            let mut out = vec![];
-            for f in walk(&root) {
-                let base = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                if !fnmatch(&base, glob) || f.metadata().map(|m| m.len() > 2_000_000).unwrap_or(true) {
-                    continue;
-                }
-                let Ok(text) = std::fs::read_to_string(&f) else { continue };
-                for (n, line) in text.lines().enumerate() {
-                    if rx.is_match(line) {
-                        out.push(format!("{}:{}: {}", rel_of(&ws, &f), n + 1, line.trim().chars().take(200).collect::<String>()));
-                        if out.len() >= 300 {
-                            return Ok(out.join("\n") + "\n(stopped at 300 matches)");
-                        }
-                    }
-                }
-                if t0.elapsed() > Duration::from_secs(20) {
-                    out.push("(search stopped after 20s)".into());
-                    break;
-                }
-            }
-            Ok(if out.is_empty() { "(no matches)".into() } else { out.join("\n") })
+            let max = a_int(a, "max_results").unwrap_or(100).clamp(1, 500) as usize;
+            let around = a_int(a, "context").unwrap_or(0).clamp(0, 5) as usize;
+            Ok(search_files(&ws, &root, &rx, glob, max, around))
         }
         "write_file" => {
             let rel = need_str(a, "path")?;
@@ -589,6 +729,30 @@ To start a long-running process and see its output later, use background: true.)
         "git_push" => {
             let remote = if a_str(a, "remote").is_empty() { "origin" } else { a_str(a, "remote") };
             Ok(gitdrv::push(&ws, &level, remote, a_str(a, "branch"))?)
+        }
+        "todo" => {
+            let conv = crate::turns::current().map(|t| t.conversation.clone()).unwrap_or_default();
+            let items = todo_items(a);
+            if items.is_empty() && a.get("items").is_none() {
+                return Ok(todo_text(&crate::conversations::todo(&conv)));
+            }
+            crate::conversations::set_todo(&conv, &items)?;
+            Ok(todo_text(&items))
+        }
+        "project_notes" => {
+            let path = notes_path(&ws);
+            let old = std::fs::read_to_string(&path).unwrap_or_default();
+            let text = a_str(a, "text").trim();
+            let new = match a_str(a, "action") {
+                "write" => text.to_string(),
+                "append" => if old.trim().is_empty() { text.to_string() } else { format!("{}\n{text}", old.trim_end()) },
+                _ => return Ok(if old.trim().is_empty() { "(no notes for this project yet)".into() } else { old }),
+            };
+            if new.chars().count() > NOTES_MAX {
+                return Err(Fail::Failed(format!("The notes would be {} characters; keep them under {NOTES_MAX}: rewrite them shorter with action write.", new.chars().count())));
+            }
+            crate::paths::write_atomic(&path, &new)?;
+            Ok(format!("Saved your notes for this project ({} characters). They are shown to you at the start of every message here.", new.chars().count()))
         }
         "remember" => {
             let text = need_str(a, "text")?;
@@ -727,6 +891,16 @@ fn gate(name: &str, a: &Value, ctx: &Ctx) -> Result<(String, String, String, boo
 (by name) are using them, as on the System tab. The program names and numbers go to the model.".into(),
                 String::new(), false, String::new()))
         }
+        "todo" => {
+            let items = todo_items(a);
+            let done = items.iter().filter(|i| i["status"] == "done").count();
+            let summary = if a.get("items").is_none() { "read the to-do list".to_string() } else { format!("to-do list: {done}/{} done", items.len()) };
+            Ok((summary, String::new(), String::new(), false, String::new()))
+        }
+        "project_notes" => {
+            let verb = match a_str(a, "action") { "write" => "rewrite", "append" => "add to", _ => "read" };
+            Ok((format!("{verb} project notes"), a_str(a, "text").to_string(), String::new(), false, String::new()))
+        }
         "recall" => Ok((format!("recall {}", a_str(a, "query").chars().take(60).collect::<String>()), String::new(), String::new(), false, String::new())),
         _ => Err(Fail::Failed(format!("There's no tool called {name}."))),
     }
@@ -815,7 +989,7 @@ pub fn register_builtin_tools(reg: &mut crate::tool_trait::Registry) {
 pub const NAMES: &[&str] = &[
     "read_file", "read_upload", "screenshot", "list_dir", "glob", "search", "write_file", "edit_file", "delete_file", "run_command",
     "git_status", "git_diff", "git_log", "git_commit", "git_branch", "git_merge", "git_push", "remember", "recall",
-    "web_search", "read_page", "system_stats",
+    "web_search", "read_page", "system_stats", "todo", "project_notes",
 ];
 
 fn f(name: &str, desc: &str, props: Value, required: &[&str]) -> Value {
@@ -847,7 +1021,10 @@ actions: steps run in order before the picture, each one of {\"action\":\"click\
         ),
         "list_dir" => f(name, "List a folder in the workspace.", json!({"path": s}), &[]),
         "glob" => f(name, "Find files by glob pattern, e.g. **/*.py or *.md.", json!({"pattern": s, "path": s}), &["pattern"]),
-        "search" => f(name, "Search file contents with a regex. Optional glob filters file names (e.g. *.py).", json!({"pattern": s, "path": s, "glob": s, "case_sensitive": b}), &["pattern"]),
+        "search" => f(name, "Search file contents with a regex (like ripgrep). path: a folder (default the workspace) or one file -- a single file \
+is searched whatever its size, so use this for big logs instead of printing them with commands. glob filters file names in a folder (e.g. *.cpp). \
+max_results: matching lines shown (default 100, max 500); the result says how many more there were. context: lines shown before and after each \
+match (0-5).", json!({"pattern": s, "path": s, "glob": s, "case_sensitive": b, "max_results": i, "context": i}), &["pattern"]),
         "write_file" => f(name, "Create or overwrite a file with the full content given.", json!({"path": s, "content": s}), &["path", "content"]),
         "edit_file" => f(name, "Replace exact text in a file. old_text must match exactly (read the file first).", json!({"path": s, "old_text": s, "new_text": s, "replace_all": b}), &["path", "old_text", "new_text"]),
         "delete_file" => f(name, "Delete one file in the workspace.", json!({"path": s}), &["path"]),
@@ -863,6 +1040,23 @@ and its process id, and keeps running; the result says how to read more output a
         "git_push" => f(name, "Push the current branch (never forced).", json!({"remote": s, "branch": s}), &[]),
         "remember" => f(name, "Save something worth keeping: a short fact (text), or a titled note (title + text).", json!({"text": s, "title": s, "category": s}), &["text"]),
         "recall" => f(name, "Search your memories and notes.", json!({"query": s}), &["query"]),
+        "todo" => f(
+            name,
+            "Your to-do list for the task in this conversation; it is kept between messages and shown to you at the start of each one. \
+For anything with more than two steps, write the steps first, then keep it current: mark one item in_progress while you work on it and \
+done as soon as it is finished (checked, not just written). Send the whole list each time. Call it with no items to read it.",
+            json!({"items": {"type": "array", "items": {"type": "object", "properties": {"text": s, "status": {"type": "string", "enum": ["pending", "in_progress", "done"]}}, "required": ["text", "status"]}}}),
+            &[],
+        ),
+        "project_notes" => f(
+            name,
+            "Your own notes on this workspace, kept between conversations and shown to you at the start of every message here: how the \
+project is laid out, where things live (key files, logs, assets), how to build, run and test it, and pitfalls you have hit. Add to them when \
+you learn something you would otherwise have to look up again; keep them short and current (rewrite with action write when they get stale). \
+Not for task progress (that's todo). action: read, append or write.",
+            json!({"action": {"type": "string", "enum": ["read", "append", "write"]}, "text": s}),
+            &["action"],
+        ),
         "system_stats" => f(
             name,
             "See how this PC is doing right now, as the System tab shows it: processor, memory, graphics card, video memory and disk use, \
@@ -959,6 +1153,46 @@ mod tests {
         let outside = url::Url::from_file_path(std::env::temp_dir().join("elsewhere.html")).unwrap().to_string();
         assert!(shots::target_url(&ws, &outside).is_err());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn search_reads_one_big_file_with_limits_and_context() {
+        let dir = std::env::temp_dir().join(format!("ln-search-{}", sys::hex_id(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut log = String::new();
+        for i in 0..200_000 {
+            log.push_str(&format!("[{i}] LogTemp: tick\n"));
+            if i % 1000 == 0 {
+                log.push_str(&format!("Blueprint Runtime Error: Accessed None trying to read HUD (step {i})\n"));
+            }
+        }
+        std::fs::write(dir.join("big.log"), &log).unwrap();
+        std::fs::write(dir.join("latin.txt"), b"caf\xe9 Blueprint Runtime Error\n").unwrap();
+        assert!(log.len() > 4_000_000);
+        let ws = dir.to_string_lossy().to_string();
+        let mut ctx = Ctx { workspace: ws.clone(), settings: json!({}), images: vec![] };
+        let (ok, out) = call("search", &json!({"pattern": "Runtime Error", "path": "big.log", "max_results": 5, "context": 1}), &mut ctx);
+        assert!(ok, "{out}");
+        assert_eq!(out.matches("big.log:").count(), 5, "{out}");
+        assert!(out.contains("200 matches") && out.contains("showed the first 5"), "{out}");
+        assert!(out.contains("big.log-") && out.contains("LogTemp"), "context lines: {out}");
+        // a folder search skips nothing readable: a Latin-1 file is still searched
+        let (_, out) = call("search", &json!({"pattern": "Runtime Error", "glob": "*.txt"}), &mut ctx);
+        assert!(out.contains("latin.txt:1:"), "{out}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn todo_items_are_cleaned_up() {
+        let items = todo_items(&json!({"items": "[{\"content\": \"build it\", \"status\": \"completed\"}, {\"text\": \"test it\", \"status\": \"doing\"}, {\"text\": \" \"}]"}));
+        assert_eq!(items, vec![json!({"text": "build it", "status": "done"}), json!({"text": "test it", "status": "in_progress"})]);
+        assert_eq!(todo_text(&items), "[x] build it\n[>] test it");
+    }
+
+    #[test]
+    fn project_notes_belong_to_their_folder() {
+        assert_eq!(notes_path("C:\\Work\\Game"), notes_path("c:\\work\\game\\"));
+        assert_ne!(notes_path("C:\\Work\\Game"), notes_path("C:\\Work\\Game2"));
     }
 
     #[test]

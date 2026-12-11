@@ -50,6 +50,43 @@ fn write_msgs(id: &str, msgs: &[Value]) {
     let _ = paths::write_atomic(&dir().join(format!("{id}.json")), &serde_json::to_string_pretty(&Value::Array(msgs[n.saturating_sub(HISTORY_KEEP)..].to_vec())).unwrap());
 }
 
+/// Replies keep their tool transcript ("work", agent.rs) only this many back: later turns replay at most a few, and
+/// the whole file is rewritten on every message.
+pub const WORK_KEPT: usize = 6;
+
+fn drop_old_work(msgs: &mut [Value]) {
+    let mut seen = 0usize;
+    for m in msgs.iter_mut().rev() {
+        if m.get("work").is_some_and(|w| !w.is_null()) {
+            seen += 1;
+            if seen > WORK_KEPT {
+                if let Some(o) = m.as_object_mut() {
+                    o.remove("work");
+                }
+            }
+        }
+    }
+}
+
+fn todo_file(id: &str) -> PathBuf {
+    dir().join(format!("{id}.todo.json"))
+}
+
+/// The conversation's to-do list (the todo tool): [{"text", "status": pending|in_progress|done}], or [].
+pub fn todo(id: &str) -> Vec<Value> {
+    if !valid_id(id) {
+        return vec![];
+    }
+    std::fs::read_to_string(todo_file(id)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+pub fn set_todo(id: &str, items: &[Value]) -> Result<(), String> {
+    if !valid_id(id) {
+        return Err("no conversation to keep a to-do list in".into());
+    }
+    paths::write_atomic(&todo_file(id), &serde_json::to_string_pretty(items).unwrap()).map_err(|e| e.to_string())
+}
+
 fn summary_file(id: &str) -> PathBuf {
     dir().join(format!("{id}.summary.json"))
 }
@@ -161,7 +198,11 @@ pub fn append(id: &str, mut entry: Value) {
     if !item["named"].as_bool().unwrap_or(false) && entry["role"] == "user" && !msgs.iter().any(|m| m["role"] == "user") {
         item["title"] = json!(title_from(entry["content"].as_str().unwrap_or("")));
     }
+    let with_work = entry.get("work").is_some_and(|w| !w.is_null());
     msgs.push(entry);
+    if with_work {
+        drop_old_work(&mut msgs);
+    }
     item["count"] = json!(msgs.len());
     item["updated_at"] = json!(sys::now());
     let ws = current_workspace();
@@ -220,6 +261,7 @@ pub fn clear(id: &str) {
         item["count"] = json!(0);
         write_msgs(id, &[]);
         let _ = std::fs::remove_file(summary_file(id));
+    let _ = std::fs::remove_file(todo_file(id));
         write_index(&ix);
     }
 }
@@ -283,6 +325,7 @@ pub fn delete(id: &str) -> Result<Value, String> {
     }
     let _ = std::fs::remove_file(dir().join(format!("{id}.json")));
     let _ = std::fs::remove_file(summary_file(id));
+    let _ = std::fs::remove_file(todo_file(id));
     if ix["active"] == id {
         let next = ix["items"]
             .as_array()

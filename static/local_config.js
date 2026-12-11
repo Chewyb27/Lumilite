@@ -109,13 +109,15 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
       // with Strata as this model's engine, llama.cpp's estimate doesn't hold it back (and a running Strata counts
       // as "other programs" in it, so the estimate would even say it doesn't fit while it runs)
       const viaStrata = strataFor(o.id) && cfg.engine === "strata";
-      const any = viaStrata || o.modes.some((m) => m.fits);
+      // a model Strata can run is offered whatever llama.cpp's estimate says: Strata spills to the drive instead.
+      // Choosing a setup that doesn't fit switches it to Strata; llama.cpp itself stays held to the estimate.
+      const any = strataFor(o.id) || o.modes.some((m) => m.fits);
       const why = any ? "" : "close other programs, or choose a smaller model";
       const modes = o.modes.map((m) => {
         const chosen = cfg.model === o.id && cfg.device === m.device;
-        const ok = m.fits || viaStrata;
+        const ok = m.fits || strataFor(o.id);
         return `<button type="button" class="lc-mode${chosen ? " on" : ""}" data-id="${o.id}" data-device="${m.device}" ${ok ? "" : "disabled"}
-            title="${esc(m.fits ? DEVICES[m.device][1] : `Doesn't fit: ${m.why}`)}">
+            title="${esc(m.fits ? DEVICES[m.device][1] : strataFor(o.id) ? `Too big for llama.cpp (${m.why}); runs on Strata, which keeps what doesn't fit on the drive` : `Doesn't fit: ${m.why}`)}">
             <span>${DEVICES[m.device][0]}</span>
             <span class="lc-mini"><i style="width:${(100 * (m.fits ? m.bar : 0)).toFixed(0)}%"></i></span>
             <span class="${m.fits || viaStrata ? "hint" : "bad-text lc-small"}">${viaStrata ? "Strata places it" : m.fits ? esc(m.word) : esc(m.why)}</span></button>`;
@@ -136,6 +138,7 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
       if (cfg.model !== o.id) cfg.ctx = Math.min(cfg.ctx, o.max_ctx) || o.default_ctx;
       cfg.model = o.id;
       cfg.device = b.dataset.device;
+      if (!o.modes.find((m) => m.device === cfg.device)?.fits && strataFor(o.id)) cfg.engine = "strata";
       // card + memory starts with as much on the card as fits: everything in memory first, then the fewest that fit
       if (cfg.device === "split") { cfg.offload = o.units; fitOffload = true; }
       changed(true);
@@ -289,7 +292,7 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
       failed: `<span class="bad-text">${esc(srv.error || "The model server stopped.")}</span>` }[srv.state] || "";
     box.innerHTML = `${main}${job.state === "failed" ? `<p class="bad-text">${esc(job.error)}</p>` : ""}
       ${sjob.state === "failed" && strata ? `<p class="bad-text">${esc(sjob.error)}</p>` : ""}
-      ${!fits && o ? `<p class="bad-text">This setup doesn't fit right now. Lower the context, move the voice to the processor, ${cfg.device === "split" ? "keep more in memory" : "or choose Card + memory"}.</p>` : ""}
+      ${!fits && o ? `<p class="bad-text">This setup doesn't fit right now. Lower the context, move the voice to the processor, ${cfg.device === "split" ? "keep more in memory" : "or choose Card + memory"}${strataFor(o.id) ? ", or switch the engine to Strata, which runs it anyway" : ""}.</p>` : ""}
       <p class="lc-state">${state}</p>
       ${srv.note ? `<p class="hint lc-note">${esc(srv.note)}</p>` : ""}`;
     q(box, ".lc-dl")?.addEventListener("click", async () => {

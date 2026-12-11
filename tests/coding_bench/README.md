@@ -35,3 +35,20 @@ Every task took 0.5 to 2 minutes after the fixes. What the baseline exposed: `ed
 checkouts (she fell back to Python patch scripts), `screenshot` refused `file:///` workspace pages, the balanced
 Second-guessing dial confirmed before every change, and a "fix" rewrote a whole file and lost its output format.
 Left: the bug fix returns `18.0` instead of `18` in both runs (a float slipped through ceiling division).
+
+## Cross-turn memory (2026-12-12)
+
+Build 7249c11 keeps each reply's tool calls and results for later turns, and adds `todo`, `project_notes`,
+big-file `search` and loop checks (step cap 120).
+
+All 8 tasks, Lumi settings, thinking off: 60/66 before two grader fixes (the two-turn task's own hidden test was wrong;
+the Unreal grader didn't accept `SetFuel(MaxFuel)`). Regraded, about 64/66.
+
+`followup_fix` (turn 1: find every error, answer in one sentence; turn 2: "fix all of them"), two runs per build:
+
+| Build | Fixed | Turn 2 went straight to edits |
+|---|---|---|
+| previous (a07f993) | 2/2 | 0/2: re-read 4-8 files and the log first |
+| new (7249c11) | 2/2 | 1/2: the other searched the log again though turn 1's results were in context |
+
+`py_feature` went 6/8 in the full run and 8/8 in all four reruns on both builds, so that was noise.

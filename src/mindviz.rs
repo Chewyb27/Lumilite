@@ -9,7 +9,7 @@
 //! important it is. Tightly linked groups become named constellations (named by the words they share).
 
 use crate::settings::s;
-use crate::{events, mind_store, persona, settings, sys};
+use crate::{events, local_server, mind_store, persona, settings, strata, sys};
 use regex::Regex;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -433,7 +433,12 @@ fn services() -> Vec<Value> {
         "openai" => "OpenAI-compatible",
         "ollama" => "Ollama",
         "llamacpp" => "llama.cpp",
-        "local" => "this PC",
+        "local" => match local_server::status()["state"].as_str() {
+            // the model runs on this PC: name the engine actually serving it
+            _ if strata::engaged() => "Strata",
+            Some("ready") => "this PC",
+            _ => "llama.cpp",   // stopped or starting: llama-server is the engine of record
+        },
         "lmstudio" => "LM Studio",
         k => k,
     };

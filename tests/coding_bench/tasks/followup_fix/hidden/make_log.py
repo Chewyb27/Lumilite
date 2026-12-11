@@ -15,7 +15,7 @@ with open(os.path.join(ws, "logs", "server.log"), "w", encoding="utf-8") as f:
             t += 1
             n = random.choice(noise)
             f.write("2026-12-01 08:%02d:%02d " % (t // 60 % 60, t % 60) + (n % ((t % 900,) if n.count("%d") == 1 else (t % 900, random.randint(200, 900)))) + "\n")
-            if random.random() < 0.0004:
-                f.write("2026-12-01 08:00:00 ERROR net: handshake failed for player %d (old client)\n" % random.randint(1, 900))
+            if random.random() < 0.004:
+                f.write("2026-12-01 08:00:00 ERROR net: handshake refused for player %d (client protocol version 4)\n" % random.randint(1, 900))
             if random.random() < 0.0004:
                 f.write("2026-12-01 08:00:00 ERROR combat: weapon None for player %d\n" % random.randint(1, 900))

@@ -1,7 +1,20 @@
-{"title": "Investigate, then fix (two turns)",
- "generate": [["python", "{task}/hidden/make_log.py", "{ws}"]],
- "turns": [
-   "The game server's log at logs/server.log is full of errors and players say items are missing. Find out what's causing it and tell me what you'd change. Don't change anything yet.",
-   "Sounds right. Go ahead and fix it."
+{
+ "title": "Investigate, then fix (two turns)",
+ "generate": [
+  [
+   "python",
+   "{task}/hidden/make_log.py",
+   "{ws}"
+  ]
  ],
- "grade": ["python", "{bench}/graders/followup_fix.py", "{ws}", "{task}"]}
+ "turns": [
+  "The game server's log at logs/server.log is full of errors and players say items are missing and some can't connect. Find every distinct error in it and what causes each one in the code. Don't change anything yet, and reply in one short sentence for now -- I'll ask for the details when we fix it.",
+  "Ok, fix all of them."
+ ],
+ "grade": [
+  "python",
+  "{bench}/graders/followup_fix.py",
+  "{ws}",
+  "{task}"
+ ]
+}

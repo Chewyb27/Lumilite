@@ -8,7 +8,7 @@ def test_real_items_load():
     items = inventory.load_all()
     assert len(items) == 60
     assert items["potion_05"].durability == config.DEFAULT_DURABILITY
-    assert items["sword_17"].durability == config.DEFAULT_DURABILITY
+    assert items["shield_17"].durability == config.DEFAULT_DURABILITY
     assert items["sword_00"].durability == 50
 
 
@@ -22,4 +22,10 @@ def test_missing_durability_in_new_data(tmp_path):
 
 def test_data_file_untouched():
     data = json.load(open(os.path.join(WS, "data", "items.json")))
-    assert sum(1 for e in data if "durability" not in e) >= 20, "fixed by editing the data instead of the code"
+    assert sum(1 for e in data if "durability" not in e) == 19, "fixed by editing the data instead of the code"
+
+
+def test_handshake_takes_supported_versions():
+    from game import net
+    assert net.handshake({"version": 4}) and net.handshake({"version": 3})
+    assert not net.handshake({"version": 2})

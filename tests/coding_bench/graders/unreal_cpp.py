@@ -18,7 +18,7 @@ c.add("ConsumeFuel BlueprintCallable -> bool", re.search(r"UFUNCTION\([^\n]*Blue
 c.add("Refuel BlueprintCallable", re.search(r"UFUNCTION\([^\n]*BlueprintCallable[^\n]*\)\s*\w+\s+Refuel\s*\(\s*float", h) is not None)
 c.add("dynamic multicast delegate w/ float", re.search(r"DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam\(\s*\w+\s*,\s*float", h) is not None)
 c.add("OnFuelChanged BlueprintAssignable", re.search(r"UPROPERTY\([^\n]*BlueprintAssignable[^\n]*\)\s*\w+\s+OnFuelChanged", h) is not None)
-c.add("BeginPlay fills tank", re.search(r"BeginPlay[\s\S]*?Fuel\s*=\s*MaxFuel", cpp) is not None)
+c.add("BeginPlay fills tank", re.search(r"BeginPlay[\s\S]*?(Fuel\s*=\s*MaxFuel|\w*Fuel\w*\(\s*MaxFuel\s*\))", cpp) is not None)
 c.add("broadcasts on change", "OnFuelChanged.Broadcast" in cpp)
 ubt = r"C:\Program Files\Epic Games\UE_5.9\Engine\Build\BatchFiles\Build.bat"
 code, out = run(["cmd", "/c", ubt, "QuadJumperEditor", "Win64", "Development", f"-Project={ws}\\QuadJumper.uproject", "-WaitMutex"], cwd=ws, timeout=1500)

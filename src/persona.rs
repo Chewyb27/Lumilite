@@ -53,6 +53,8 @@ How you work on a task:
 - Save round trips: when you need several independent things (files to read, searches, a status check), call those
   tools together in one reply.
 - Read before you edit. Never say you changed, ran or checked something unless a tool did it in this conversation.
+- Change what the task needs and keep the rest: fix code in place with edit_file instead of rewriting whole files,
+  and keep what the program already does (its output, its options, its files) unless your user asked to change it.
 - Check your work before you call it done: build it or run the tests for code, and look at anything people see.
 - End with a short summary: what you changed and how you checked it. Keep tool output out of your replies -- say
   what it means instead.
@@ -243,13 +245,17 @@ pub fn coding_traits_block(st: &Value) -> Option<String> {
         format!("- Second-guessing: {}", lvl(guess, [
             "When you've decided, act. No re-checking with the user first; if a step turns out wrong, fix course and say so afterwards.",
             "Before a change that touches several files or is hard to undo, say in one line what you're about to do and carry on unless told to stop.",
-            "Before any change, restate what you understood the task to be and confirm it matches what your user wants; if anything is ambiguous, ask before acting.",
-            "Before any change, restate what you understood the task to be and confirm it matches what your user wants; if anything is ambiguous, ask before acting.",
+            // the middle (and default) setting: a clear request is the go-ahead; only an unclear one waits
+            "When your user's request is clear, it is your go-ahead: do it, all the way to a checked result. Stop to confirm only when it could \
+reasonably mean two different things, or when the change would be large or hard to undo and they didn't spell it out.",
+            "Before a change, restate in a line or two what you understood the task to be and confirm it with your user, unless it's a small, \
+obvious fix they asked for directly.",
             "Before every single step, restate your understanding and get an explicit yes from your user before acting. Speed matters less than doing exactly what they want."])),
         format!("- Asking questions: {}", lvl(ask, [
             "Don't ask clarifying questions; make the most reasonable assumption, state it in one line, and go.",
             "Ask only when a wrong guess would waste real work; otherwise assume and state the assumption.",
-            "When a requirement is unclear or has two reasonable readings, ask before acting.",
+            "When a requirement has two reasonable readings that would lead to different work, ask; for small gaps, pick the sensible \
+option, say which in one line, and go.",
             "When a requirement is unclear or has two reasonable readings, ask before acting.",
             "Ask a clarifying question whenever anything is at all uncertain, before doing anything."]))];
     if explain != 2 {
@@ -299,7 +305,7 @@ pub fn work_rules(st: &Value) -> Option<String> {
             .into());
     }
     if w["plan_first"].as_bool() == Some(true) {
-        rules.push("Plan first: before a change that touches more than one file or takes several steps, lay out your plan in a few short lines and end by asking your user whether to go ahead. Change nothing until they say yes."
+        rules.push("Plan first: before a bigger change (several files, a new feature, or a change of design), lay out your plan in a few short lines and end by asking your user whether to go ahead; change nothing until they say yes. Once they say yes, that covers the whole plan: carry it through without asking again. A small fix in one file, or a change your user already spelled out, needs no plan: just do it."
             .into());
     }
     if w["test_after"].as_bool().unwrap_or(true) {
@@ -467,6 +473,23 @@ mod tests {
         let (rest, t) = extract_thought("No thought here.");
         assert_eq!(rest, "No thought here.");
         assert!(t.is_none());
+    }
+
+    #[test]
+    fn every_dial_step_says_something_different() {
+        for dial in ["second_guessing", "asking"] {
+            let texts: Vec<String> = (0..=4)
+                .map(|v| coding_traits_block(&serde_json::json!({"coding_traits": {dial: v}})).unwrap())
+                .collect();
+            for a in 0..texts.len() {
+                for b in a + 1..texts.len() {
+                    assert_ne!(texts[a], texts[b], "{dial}: steps {a} and {b} read the same");
+                }
+            }
+        }
+        // the balanced middle treats a clear request as the go-ahead instead of confirming every change
+        let mid = coding_traits_block(&serde_json::json!({"coding_traits": {"second_guessing": 2}})).unwrap();
+        assert!(mid.contains("go-ahead") && !mid.contains("Before any change"), "{mid}");
     }
 
     #[test]

@@ -300,6 +300,51 @@ fn numbered(lines: &[&str], a: &Value) -> String {
     clip(&(body.join("\n") + &more), 60_000)
 }
 
+/// edit_file's replacement. read_file shows lines without their \r, so on a CRLF file (any Windows checkout with
+/// core.autocrlf, Unreal projects included) the model's old_text has bare \n and never matched: it is matched in the
+/// file's own line endings, and new_text is written in them too. If that still finds nothing, lines are compared with
+/// trailing spaces ignored, and that is used only when it finds exactly one place. Returns (new text, replacements).
+pub fn apply_edit(text: &str, old: &str, new: &str, all: bool) -> Result<(String, usize), String> {
+    let crlf = text.contains("\r\n");
+    let fix = |s: &str| {
+        let lf = s.replace("\r\n", "\n");
+        if crlf { lf.replace('\n', "\r\n") } else { lf }
+    };
+    let (old_f, new_f) = (fix(old), fix(new));
+    let count = text.matches(&old_f).count();
+    if count > 1 && !all {
+        return Err(format!("old_text appears {count} times; add more context or set replace_all."));
+    }
+    if count > 0 {
+        let out = if all { text.replace(&old_f, &new_f) } else { text.replacen(&old_f, &new_f, 1) };
+        return Ok((out, if all { count } else { 1 }));
+    }
+    // trailing-whitespace-blind, whole lines only
+    let eol = if crlf { "\r\n" } else { "\n" };
+    let lines: Vec<&str> = text.split(eol).collect();
+    let old_lf = old.replace("\r\n", "\n");
+    let want: Vec<&str> = old_lf.trim_matches('\n').split('\n').map(str::trim_end).collect();
+    if want.iter().all(|l| l.is_empty()) {
+        return Err("old_text is only blank lines.".into());
+    }
+    let hits: Vec<usize> = (0..lines.len().saturating_sub(want.len() - 1))
+        .filter(|&i| want.iter().enumerate().all(|(j, w)| lines[i + j].trim_end() == *w))
+        .collect();
+    match hits.len() {
+        1 => {
+            let i = hits[0];
+            let mut out: Vec<String> = lines[..i].iter().map(|s| s.to_string()).collect();
+            out.push(new.replace("\r\n", "\n").trim_matches('\n').split('\n').collect::<Vec<_>>().join(eol));
+            out.extend(lines[i + want.len()..].iter().map(|s| s.to_string()));
+            Ok((out.join(eol), 1))
+        }
+        0 => Err("old_text wasn't found. Read just the lines you need (start_line/end_line) and copy old_text from them exactly, \
+indentation included (the line numbers and the two spaces after them are not part of the file)."
+            .into()),
+        n => Err(format!("old_text (ignoring trailing spaces) appears {n} times; add more context.")),
+    }
+}
+
 // ---------------------------------------------------------------- runners
 fn run_tool(name: &str, a: &Value, ctx: &mut Ctx) -> Result<String, Fail> {
     let ws = ctx.workspace.clone();
@@ -458,17 +503,10 @@ fn run_tool(name: &str, a: &Value, ctx: &mut Ctx) -> Result<String, Fail> {
             if old.is_empty() {
                 return Err(Fail::Failed("old_text is empty.".into()));
             }
-            let count = text.matches(old).count();
-            if count == 0 {
-                return Err(Fail::Failed("old_text wasn't found. Read just the lines you need (start_line/end_line) and copy old_text from them exactly.".into()));
-            }
             let all = a_bool(a, "replace_all");
-            if count > 1 && !all {
-                return Err(Fail::Failed(format!("old_text appears {count} times; add more context or set replace_all.")));
-            }
+            let (edited, n) = apply_edit(&text, old, new, all).map_err(Fail::Failed)?;
             crate::checkpoints::before_change(&ws, &rel_of(&ws, &p), &p);
-            std::fs::write(&p, if all { text.replace(old, new) } else { text.replacen(old, new, 1) })?;
-            let n = if all { count } else { 1 };
+            std::fs::write(&p, edited)?;
             Ok(format!("Edited {rel} ({n} replacement{}).", if n > 1 { "s" } else { "" }))
         }
         "delete_file" => {
@@ -886,6 +924,40 @@ mod tests {
         assert!(!dir.join("assets/x.txt").exists());
         let (ok, _) = call("read_file", &json!({"path": "keep.txt"}), &mut ctx);
         assert!(ok, "reading is still fine");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn edits_match_crlf_files_and_keep_their_line_endings() {
+        let file = "fn a() {\r\n    let x = 1;\r\n}\r\n";
+        let (out, n) = apply_edit(file, "    let x = 1;\n}", "    let x = 2;\n    x\n}", false).unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(out, "fn a() {\r\n    let x = 2;\r\n    x\r\n}\r\n");
+        // LF files are untouched by the CRLF handling
+        let (out, _) = apply_edit("a\nb\n", "b", "c", false).unwrap();
+        assert_eq!(out, "a\nc\n");
+    }
+
+    #[test]
+    fn edits_forgive_trailing_spaces_only_when_unambiguous() {
+        let file = "x = 1   \ny = 2\nz = 3\n";
+        let (out, _) = apply_edit(file, "x = 1\ny = 2", "x = 10\ny = 20", false).unwrap();
+        assert_eq!(out, "x = 10\ny = 20\nz = 3\n");
+        assert!(apply_edit("a \nb\na \nb\n", "a\nb", "c", false).unwrap_err().contains("2 times"));
+        assert!(apply_edit("a\n", "q", "c", false).unwrap_err().contains("wasn't found"));
+        assert!(apply_edit("a\na\n", "a", "c", false).unwrap_err().contains("appears 2 times"));
+    }
+
+    #[test]
+    fn screenshots_take_file_urls_inside_the_workspace() {
+        let dir = std::env::temp_dir().join(format!("ln-shot-{}", sys::hex_id(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), "<p>hi</p>").unwrap();
+        let ws = dir.to_string_lossy().to_string();
+        let url = url::Url::from_file_path(dir.join("index.html")).unwrap().to_string();
+        assert!(shots::target_url(&ws, &url).is_ok(), "{url}");
+        let outside = url::Url::from_file_path(std::env::temp_dir().join("elsewhere.html")).unwrap().to_string();
+        assert!(shots::target_url(&ws, &outside).is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -45,6 +45,12 @@ pub fn target_url(ws: &str, target: &str) -> Result<String, Refused> {
     if target.is_empty() {
         return Err(Refused("Say what to take a screenshot of: a localhost address or a file in the workspace.".into()));
     }
+    // file:///C:/work/index.html for a file in the workspace is the same as the plain path (models often write it so)
+    if target.to_lowercase().starts_with("file:") {
+        if let Some(p) = url::Url::parse(target).ok().and_then(|u| u.to_file_path().ok()) {
+            return target_url(ws, &p.to_string_lossy());
+        }
+    }
     let low = target.to_lowercase();
     let has_scheme = target.find("://").is_some_and(|i| target[..i].chars().all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c)) && i > 0);
     if has_scheme || low.starts_with("file:") || low.starts_with("data:") || low.starts_with("javascript:") {

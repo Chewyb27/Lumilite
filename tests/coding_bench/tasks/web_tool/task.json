@@ -1,0 +1,2 @@
+{"title": "Web page from scratch", "prompt": "Build a tip splitter as a single page, index.html in the workspace, with no external libraries or CDNs. Inputs: #bill (amount), #tip (tip percent) and #people (number of people). It shows the amount each person pays in #per-person, formatted with two decimals, updating live as the user types. If the bill is empty or not a number, or people is less than 1, show a message in #error and hide the result. Make it look clean and check it works in a browser.",
+ "grade": ["python", "{bench}/graders/web_tool.py", "{ws}", "{task}"]}

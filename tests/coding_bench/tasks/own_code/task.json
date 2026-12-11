@@ -1,0 +1,4 @@
+{"title": "Her own code (Rust)", "source": {"git": "{repo}"},
+ "prepare": [["cargo", "test", "--no-run"]],
+ "prompt": "This is your own source code (Lumilite, in Rust). The list_dir tool in src/tools.rs only shows the first 400 entries of a folder and silently drops the rest, so you can't tell a folder was cut short. Make it say how many more entries there are that weren't shown. Add a unit test for it, and run the tests with cargo to check.",
+ "grade": ["python", "{bench}/graders/own_code.py", "{ws}", "{task}"]}

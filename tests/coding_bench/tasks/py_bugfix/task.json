@@ -1,0 +1,2 @@
+{"title": "Python bug fix", "prompt": "The tests in this project fail. Find and fix the bugs in stock.py (don't change the tests), and make sure the tests pass.",
+ "grade": ["python", "{bench}/graders/py_bugfix.py", "{ws}", "{task}"]}

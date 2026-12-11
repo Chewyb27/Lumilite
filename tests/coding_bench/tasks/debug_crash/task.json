@@ -1,0 +1,2 @@
+{"title": "Debug a crash", "prompt": "Running `python report.py logs/` crashes. Fix report.py so it reports on every log file in the folder. Every real request line should be counted, whatever the file looks like; response times can be in ms or seconds.",
+ "grade": ["python", "{bench}/graders/debug_crash.py", "{ws}", "{task}"]}

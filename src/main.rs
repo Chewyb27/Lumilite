@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 //! Lumilite: a small, distributable coding companion with a personality of its own.
 //!
 //! One native process: the local API (a few threads, no runtime) and a WebView2 window showing the UI.

@@ -15,6 +15,7 @@ mod characters;
 mod checkpoints;
 mod conversations;
 mod discord;
+mod embeddings;
 mod estimate;
 mod events;
 mod git_ui;

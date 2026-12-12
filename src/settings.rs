@@ -51,6 +51,11 @@ pub fn defaults() -> Value {
         "personality_seed": "",
         "thoughts": true,
         "evolve": {"enabled": true, "every_turns": 8},
+        // Settings -> recall: semantic search over memories/KB/journal via a local embedding
+        // host (OpenAI-compatible /v1/embeddings, e.g. a llama-server). Off by default -- with no
+        // host, recall() keeps its word-overlap scoring. hosts default to the Lumi server's
+        // llama-server machines (pi -> laptop -> pc); model must be one those servers serves.
+        "embedding": {"enabled": false, "model": "qwen3-embedding:0.6b", "hosts": []},
         "work": {"instructions": "", "narrate": false, "plan_first": false, "test_after": true, "protected": []},
         "discord": {"channel_ids": [], "talk_to_bots": true, "max_bot_turns": 4, "autostart": false},
         // Settings -> Connections: programs whose tools the companion can use (mcp.rs)

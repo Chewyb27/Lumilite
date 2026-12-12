@@ -11,10 +11,10 @@
 //! (guard.rs), and are scrubbed from anything sent out. Locally the companion still knows them.
 //! Mind-map node ids: "mem:<id>", "kb:<id>", "journal:<date>", "thought:<id>".
 
-use crate::{events, keystore, paths, sys};
+use crate::{embeddings, events, keystore, paths, sys};
 use regex::Regex;
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
 
 pub const THOUGHTS_KEEP: usize = 200;
@@ -236,6 +236,12 @@ pub fn clear_history() {
     crate::conversations::clear(&crate::conversations::active_id());
 }
 
+/// The "embedding" section of settings (off by default until a host is chosen), same
+/// shape as the Lumi server's own embeddings config: enabled / model / hosts.
+fn embed_cfg() -> Value {
+    crate::settings::load().get("embedding").cloned().unwrap_or(json!({}))
+}
+
 // ---------------------------------------------------------------- recall
 pub static STOP: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
     "a an the and or but if then so to of in on at by for with from as is are was were be been being it its \
@@ -264,6 +270,13 @@ fn recall_boost(node_id: &str) -> f64 {
 }
 
 pub fn recall(query: &str, limit: usize, include_secret: bool) -> Vec<Value> {
+    // Vector path first when an embedding host is up (bench: word overlap missed
+    // most journal queries the vectors caught); the overlap scoring below stays as
+    // the floor -- no host, no change in behaviour. Pinned memories keep their
+    // always-first treatment on top of whatever the vectors return.
+    if let Some(picked) = recall_by_embedding(query, limit, include_secret) {
+        return picked;
+    }
     let q = terms(query);
     let overlap = |t: &str| q.intersection(&terms(t)).count() as f64;
     let mut out: Vec<(f64, Value)> = vec![];
@@ -306,4 +319,60 @@ pub fn recall(query: &str, limit: usize, include_secret: bool) -> Vec<Value> {
         }
     }
     picked
+}
+
+/// The embedding-first path for recall(): rank memories/KB/journal by cosine
+/// similarity and build the same result shape the overlap path returns (same store
+/// tags, same node ids for the mind map, same recall events so the map lights the
+/// stars that were used). Returns None when embeddings are unavailable so the
+/// overlap path takes over; pinned memories are always prepended, as before.
+fn recall_by_embedding(query: &str, limit: usize, include_secret: bool) -> Option<Vec<Value>> {
+    let cfg = embed_cfg();
+    if !cfg.get("enabled").and_then(Value::as_bool).unwrap_or(false) {
+        return None;
+    }
+    let mut texts: HashMap<String, String> = HashMap::new();
+    let mut pinned: Vec<Value> = vec![];
+    for m in memories(include_secret) {
+        let node = format!("mem:{}", sv(&m, "id"));
+        texts.insert(node.clone(), sv(&m, "text").to_string());
+        if bv(&m, "pinned") {
+            pinned.push(json!({"node": node, "store": "memory", "text": sv(&m, "text"), "secret": false}));
+        }
+    }
+    for k in knowledge(include_secret) {
+        let node = format!("kb:{}", sv(&k, "id"));
+        texts.insert(node.clone(), format!("{}\n{}", sv(&k, "title"), cut(sv(&k, "content"), 2000)));
+    }
+    for d in journal().iter().rev().take(30) {
+        let node = format!("journal:{}", sv(d, "date"));
+        texts.insert(node.clone(), sv(d, "text").to_string());
+    }
+    let room = limit.saturating_sub(pinned.len()).max(1);
+    let ranked = embeddings::rank(&cfg, query, &texts, room)?;
+    let mut picked: Vec<Value> = pinned;
+    for node in ranked {
+        if picked.len() >= limit { break; }
+        let text = texts.get(&node).cloned().unwrap_or_default();
+        let (store, title) = match node.split_once(':') {
+            Some(("mem", _)) => ("memory", ""),
+            Some(("kb", _)) => ("kb", text.lines().next().unwrap_or("")),
+            Some(("journal", _)) => ("journal", text.lines().next().unwrap_or("")),
+            _ => continue,
+        };
+        let entry = if store == "memory" {
+            json!({"node": node, "store": store, "text": text, "secret": false})
+        } else {
+            json!({"node": node, "store": store, "title": title, "text": cut(&text, 1200), "secret": false})
+        };
+        picked.push(entry);
+    }
+    for store in ["memory", "kb", "journal"] {
+        let ids: Vec<&Value> = picked.iter().filter(|p| p["store"] == store).map(|p| &p["node"]).collect();
+        if !ids.is_empty() {
+            let titles: Vec<&str> = picked.iter().filter(|p| p["store"] == store && !bv(p, "secret")).map(|p| sv(p, "title")).collect();
+            events::emit("recall", json!({"store": store, "ids": ids, "titles": titles}));
+        }
+    }
+    Some(picked)
 }

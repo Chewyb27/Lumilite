@@ -23,22 +23,26 @@ const IMPORTANT_R: f64 = 1.45;
 const EDGE_R: f64 = 3.1;
 const MIN_R: f64 = 1.42; // nothing sits nearer: the shells (standing memories, self-knowledge) fill the middle
 const GROUP_MIN: usize = 3;
+const SPREAD: f64 = 0.05; // how hard constellations push each other apart over the shell
+const TREE_STRONG: f64 = 0.3; // a spanning-tree line weaker than this is drawn only when its constellation is in focus
+const REST_LINE_MAX: f64 = 0.5; // longest line a constellation shows at rest
+const SHARE_LINK_MIN: f64 = 0.4; // weakest line from a shared memory into its second constellation
 const TARGET_PER_GROUP: f64 = 2.0;
 const MAX_GROUPS: usize = 40;
 const TREE_MIN: f64 = 0.12;
-const BRANCH_MIN: f64 = 0.42;
+const BRANCH_MIN: f64 = 0.5;
 const BRIDGE_MIN: f64 = 0.45;
 const EXTRA_PER_MEMORY: usize = 1;
-const BRIDGE_REACH: f64 = 1.5; // longest bridge drawn
+const BRIDGE_REACH: f64 = 1.8; // longest bridge drawn
 const BRIDGE_PAIR_MAX: usize = 4; // bridges between any two constellations
 const BRIDGE_TOTAL: f64 = 0.12; // bridges in all, as a share of the memories
 const SHARE_MARGIN: f64 = 0.04; // a memory this close to a second constellation belongs to both
 const SHARE_MAX: f64 = 0.2; // ...for at most this share of the memories
-const BRANCH_DEGREE: usize = 4; // most lines one memory takes inside its own constellation
+const BRANCH_DEGREE: usize = 3; // most lines one memory takes inside its own constellation
 const WARM_START_SHARE: f64 = 0.8;
 const SELF_BOND: f64 = 0.6;
 const MAX_PATCH: f64 = 0.55; // a small mind's few constellations stay compact, not huge
-const COVER: f64 = 0.62; // share of the shell's surface the constellations' patches cover
+const COVER: f64 = 0.72; // share of the shell's surface the constellations' patches cover
 
 type V3 = [f64; 3];
 
@@ -377,8 +381,10 @@ fn place_groups(v: &[Vec<f64>], lab: &[usize], k: usize, imp: &[f64], rng: &mut 
                 let ang = dot(&u[a], &u[b]).clamp(-1.0, 1.0).acos();
                 let gap = (theta[a] + theta[b]) * 1.08;
                 let s = (gap - ang).max(0.0) - sc[a][b] * 0.05 * (ang - gap).max(0.0);
+                // an even spread: every constellation pushes on every other (more for the big ones)
+                let spread = SPREAD * (counts[b] as f64).sqrt() / (dn * dn * dn);
                 for x in 0..3 {
-                    f[a][x] += diff[x] / dn * s;
+                    f[a][x] += diff[x] / dn * s + diff[x] * spread;
                 }
             }
             let along = dot(&f[a], &u[a]);
@@ -539,7 +545,7 @@ fn make_links(s: &[Vec<f64>], lab: &[usize], k: usize, also: &HashMap<usize, Vec
         }
         for (i, j, sim) in tree(idx, s) {
             if sim >= TREE_MIN {
-                add(i, j, sim, 0, &mut links, &mut deg);
+                add(i, j, sim, if sim >= TREE_STRONG { 0 } else { 1 }, &mut links, &mut deg);
             }
         }
         let mut cand: Vec<(f64, usize, usize)> = vec![];
@@ -566,7 +572,7 @@ fn make_links(s: &[Vec<f64>], lab: &[usize], k: usize, also: &HashMap<usize, Vec
             let mut idd = members[g].clone();
             idd.sort_by(|&x, &y| s[i][y].partial_cmp(&s[i][x]).unwrap_or(std::cmp::Ordering::Equal));
             for &j in idd.iter().take(2) {
-                if s[i][j] >= BRANCH_MIN {
+                if s[i][j] >= SHARE_LINK_MIN {
                     add(i, j, s[i][j], 2, &mut links, &mut deg);
                 }
             }
@@ -771,6 +777,12 @@ pub fn build(vectors: &[Vec<f32>], ids: &[String], importance: &[f64], bonded: &
 
     // a bridge that would run right across the map reads as a tangle: only neighbouring constellations are joined
     links.retain(|l| l.3 < 2 || len3([p[l.0][0] - p[l.1][0], p[l.0][1] - p[l.1][1], p[l.0][2] - p[l.1][2]]) <= BRIDGE_REACH);
+    // long lines across a constellation are what makes it look tangled: they appear only when it is in focus
+    for l in links.iter_mut() {
+        if l.3 == 0 && len3([p[l.0][0] - p[l.1][0], p[l.0][1] - p[l.1][1], p[l.0][2] - p[l.1][2]]) > REST_LINE_MAX {
+            l.3 = 1;
+        }
+    }
     let bonded_set: HashSet<usize> = bonded.iter().copied().collect();
     let mut groups = vec![];
     let mut gnum: HashMap<usize, usize> = HashMap::new();

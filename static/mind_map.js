@@ -387,7 +387,7 @@ const FACE_MAX_SIDE = 0.75;
 // its whole figure. At rest each draws just its backbone (the spanning tree, tier 0) dimly; the extra pairs (tier 1),
 // the closed faces and the bridges to neighbouring topics (tier 2) come up with focus, and while one is hovered every
 // other constellation's lines, faces, stars and name dim to FOCUS_DIM of what they were.
-const FOCUS_REST = [0.55, 0.12, 0.4, 0.2];        // resting brightness of tier 0, tier 1, tier 2 lines, and faces
+const FOCUS_REST = [0.4, 0.0, 0.3, 0.2];        // resting brightness of tier 0, tier 1, tier 2 lines, and faces
 const FOCUS_DIM = 0.18, FOCUS_STAR_DIM = 0.5, FOCUS_EASE = 7;
 // ...times FACE_DEPTH[0] for a face of the least important memories, out at the edge, up to FACE_DEPTH[1] for the most
 // important, near the core: as her map fills, the faces she has most of (the edge's) stay quiet.

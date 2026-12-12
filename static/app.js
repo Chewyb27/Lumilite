@@ -18,6 +18,7 @@ import { createAttachments, renderAttachments } from "./attachments.js";
 import { startTask, loadDurations, toolLabel, resultLine, fmtDuration, commandExpectMs, writingExpectMs, samplesFor, recordDuration, estimateMs } from "./task_bubbles.js";
 import { initSessions, refreshSessions } from "./sessions.js";
 import { createContextMeter } from "./context_meter.js";
+import { playApprovalCue, playTaskDoneCue } from "./cues.js";
 
 const $ = (s) => document.querySelector(s);
 export const app = { state: null, room: null, map: null, palette: null };
@@ -683,6 +684,7 @@ function addAutoApproved(ev) {
 }
 
 function addApproval(req) {
+  playApprovalCue();   // something is waiting on you here
   const el = document.createElement("div");
   el.className = `approval${req.dangerous ? " dangerous" : ""}`;
   el.dataset.id = req.id;
@@ -929,6 +931,7 @@ async function followTurn(open, { text = "", files = [], replay = false, pending
           if (ev.stats?.checkpoint) showChanges(bubble, ev.stats.checkpoint);
           ctxMeter.live(ev.stats?.context_tokens, ev.stats?.context_limit);
           room.ripple("done");
+          playTaskDoneCue();   // the turn finished: a soft chime, so you can hear it from elsewhere in the window
           room.react("done");
           voice?.finish();
           break;
@@ -1000,7 +1003,7 @@ async function loadHistory() {
   // a turn still running in this conversation (the window switched away and back, or reloaded): rejoin it
   let pending = [];
   try { pending = (await get("/api/approvals")).pending; } catch { /* none */ }
-  for (const req of pending) if (!req.turn) addApproval(req);       // asked outside a turn (a save from the code panel)
+  for (const req of pending) { addApproval(req); }   // asked outside a turn (a save from the code panel)
   await rejoinTurn(history, new Set(pending.map((r) => r.id)));
 }
 

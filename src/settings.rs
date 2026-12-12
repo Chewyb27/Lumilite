@@ -212,6 +212,22 @@ fn validate(st: &Value) -> Result<(), String> {
     if !(sw.is_null() || sw.as_u64().is_some_and(|w| (1..=256).contains(&w))) || !(sv.is_null() || sv.as_u64().is_some_and(|v| (512..=4096).contains(&v))) {
         return Err("local.strata.workers must be 1-256 and local.strata.vram_reserve_mib 512-4096".into());
     }
+    // Strata's kv settings and typed launch line (strata.rs): an empty kv_mode is "Strata's default"
+    match l["strata"]["kv_mode"].as_str() {
+        None | Some("") => {}
+        Some(k) if crate::strata::KV_MODES.contains(&k) => {}
+        Some(k) => return Err(format!("local.strata.kv_mode {k} isn't one Strata accepts ({})", crate::strata::KV_MODES.join(", "))),
+    }
+    if !l["strata"]["kv_grow"].is_null() && !l["strata"]["kv_grow"].is_boolean() {
+        return Err("local.strata.kv_grow must be true or false".into());
+    }
+    if let Some(e) = l["strata"]["extra_args"].as_str() {
+        if e.len() > 512 {
+            return Err("local.strata.extra_args is too long (512 characters at most)".into());
+        }
+    } else if !l["strata"]["extra_args"].is_null() {
+        return Err("local.strata.extra_args must be a string".into());
+    }
     one_of(s(st, &["local", "speech", "device"]), &["auto", "gpu", "cpu", "off"], "local.speech.device")?;
     match l["chat"]["ctx"].as_u64() {
         Some(c) if (2048..=262144).contains(&c) => {}

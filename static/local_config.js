@@ -25,6 +25,8 @@ const LOADS = [["auto", "Auto"], ["low_ram", "Low RAM"], ["mmap", "Memory-mapped
 const ENGINES = [["llama", "llama.cpp", "Lumilite's usual engine. Uses the settings above (where it runs, how much stays in memory)."],
   ["strata", "Strata", "Keeps the experts read most on the card and runs the rest on the processor with its own kernels: about 3× faster on a mid-range card. It places the model itself."]];
 const RESERVES = [[512, "0.5 GB"], [1024, "1 GB (recommended)"], [1536, "1.5 GB"], [2048, "2 GB"]];
+// Strata's conversation-memory formats (strata launch --kv); "" is Strata's own choice (int8 today)
+const KVS = [["", "Strata's default (int8)"], ["int8", "int8"], ["q4_0", "q4_0 — half the memory"], ["k8v4", "k8v4"], ["fp16", "fp16"]];
 
 export async function localConfigForm(el, st, { setup = false } = {}) {
   const saved = st.settings.local || {};
@@ -32,7 +34,8 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
     model: saved.chat?.model || "", device: saved.chat?.device || "gpu", ctx: saved.chat?.ctx || 16384,
     cache: saved.chat?.cache || "q4_0", offload: saved.chat?.offload ?? 0, speech: saved.speech?.device || "auto",
     load: saved.chat?.load || "auto", engine: saved.chat?.engine || "llama", vision: saved.chat?.vision ?? false,
-    strata: { workers: saved.strata?.workers ?? null, vram_reserve_mib: saved.strata?.vram_reserve_mib ?? 1024, mtp_sidecar: saved.strata?.mtp_sidecar ?? false },
+    strata: { workers: saved.strata?.workers ?? null, vram_reserve_mib: saved.strata?.vram_reserve_mib ?? 1024, mtp_sidecar: saved.strata?.mtp_sidecar ?? false,
+      kv_mode: saved.strata?.kv_mode || "", kv_grow: saved.strata?.kv_grow ?? false, extra_args: saved.strata?.extra_args || "" },
   };
   const voiceOn = st.settings.voice?.engine === "chatterbox";
   let plan = null, alt = {}, seq = 0, timer = null, poll = null, dirty = false, fitOffload = false, monTimer = null, showLog = false;
@@ -176,7 +179,18 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
             below 1 GB Windows may start moving graphics memory to RAM.</span></label>
         <label class="row hint"><input type="checkbox" class="lc-mtp" ${so.mtp_sidecar ? "checked" : ""}> Draft with Strata's MTP sidecar
           instead of the model's own MTP head (3 words ahead instead of 2, but about 1 GB more graphics memory: on an 8 GB card
-          that pushed experts off the card and was slower)</label>` : "";
+          that pushed experts off the card and was slower)</label>
+        <label class="field"><span>Conversation memory format</span><select class="lc-kv">
+          ${KVS.map(([v, t]) => `<option value="${v}" ${(so.kv_mode || "") === v ? "selected" : ""}>${t}</option>`).join("")}</select>
+          <span class="hint">How the conversation it keeps is stored (<code>--kv</code>). q4_0 uses less memory than the
+            default; k8v4 and fp16 trade size differently. Strata names the format it settled on in the log below.</span></label>
+        <label class="row hint"><input type="checkbox" class="lc-kvgrow" ${so.kv_grow ? "checked" : ""}> Grow the conversation
+          memory as it goes (<code>--kv-grow</code>): the pool starts small and expands on demand instead of all at once</label>
+        <label class="field"><span>More launch arguments <span class="hint">(for flags Lumilite has no control for)</span></span>
+          <textarea class="lc-args" rows="2" spellcheck="false" maxlength="512"
+            placeholder="e.g. --set ple-io=q8 --ple q4">${esc(so.extra_args || "")}</textarea>
+          <span class="hint">Appended to Strata's launch line, split on spaces (quotes group one). Lumilite's own
+            flags come first; a flag it already sets is answered by Strata.</span></label>` : "";
     // the model's picture reader (Qwen4): off by default, it is one more download
     const visionBox = o.vision_gb ? `
         <label class="row hint"><input type="checkbox" class="lc-vision" ${cfg.vision ? "checked" : ""}> Let it see images: attached
@@ -219,6 +233,9 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
     w?.addEventListener("input", () => { cfg.strata.workers = +w.value; q(box, ".lc-w").textContent = `${w.value} of ${S.cores} cores`; dirty = true; });
     q(box, ".lc-reserve")?.addEventListener("change", (e) => { cfg.strata.vram_reserve_mib = +e.target.value; dirty = true; });
     q(box, ".lc-mtp")?.addEventListener("change", (e) => { cfg.strata.mtp_sidecar = e.target.checked; dirty = true; });
+    q(box, ".lc-kv")?.addEventListener("change", (e) => { cfg.strata.kv_mode = e.target.value; dirty = true; });
+    q(box, ".lc-kvgrow")?.addEventListener("change", (e) => { cfg.strata.kv_grow = e.target.checked; dirty = true; });
+    q(box, ".lc-args")?.addEventListener("input", (e) => { cfg.strata.extra_args = e.target.value; dirty = true; });
     q(box, ".lc-vision")?.addEventListener("change", (e) => { cfg.vision = e.target.checked; changed(true); });
     const off = q(box, ".lc-off");
     off?.addEventListener("input", () => {

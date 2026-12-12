@@ -51,6 +51,10 @@ pub fn supports(model_id: &str) -> bool {
     MODELS.iter().any(|(id, _, _)| *id == model_id)
 }
 
+/// The conversation memory formats `strata launch --kv` accepts (Strata's own choices; k8v8 is CUDA-only and is
+/// left out — a bad choice just makes Strata say so at launch, which the log in Settings shows).
+pub const KV_MODES: &[&str] = &["int8", "q4_0", "k8v4", "fp16"];
+
 /// Whether the saved settings say Strata runs this model.
 pub fn wanted(st: &Value, model_id: &str) -> bool {
     supports(model_id) && settings::s(st, &["local", "chat", "engine"]) == "strata"
@@ -107,6 +111,12 @@ pub struct Opts {
     /// inside the model file (2 ahead, next to no graphics memory). Off by default: on an 8 GB card the sidecar pushed
     /// 1.1 GB of experts off the card and replies fell from 81 to 60 tokens/s.
     pub mtp_sidecar: bool,
+    /// The conversation memory format (`strata launch --kv`): "" means Strata's own default.
+    pub kv_mode: String,
+    /// Allocate the conversation memory as it grows (`--kv-grow`, a flag with no value).
+    pub kv_grow: bool,
+    /// Extra launch arguments typed in Settings -> This PC, appended to the command (for flags Lumilite has no control for).
+    pub extra_args: String,
 }
 
 /// Physical cores, taken as half the logical processors on a PC with two threads a core.
@@ -127,6 +137,9 @@ impl Opts {
             workers: s["workers"].as_u64().map(|w| w as u32).unwrap_or_else(|| default_workers(threads)).clamp(1, max),
             vram_reserve_mib: s["vram_reserve_mib"].as_u64().map(|v| v as u32).unwrap_or(1024).clamp(512, 4096),
             mtp_sidecar: s["mtp_sidecar"].as_bool().unwrap_or(false),
+            kv_mode: s["kv_mode"].as_str().unwrap_or("").trim().to_string(),
+            kv_grow: s["kv_grow"].as_bool().unwrap_or(false),
+            extra_args: s["extra_args"].as_str().unwrap_or("").trim().to_string(),
         }
     }
 }
@@ -160,8 +173,78 @@ pub fn launch_args(model_dir: &Path, model_id: &str, ctx: u32, port: u16, vision
     push(&["--pool-cores", &pool_cores(o.workers, threads), "--set", &format!("vram-reserve-mib={}", o.vram_reserve_mib)]);
     // For Qwen4 "--mtp" is only the sidecar: off still drafts, with the head inside the model file (--spec 2). Strata's
     // own default is the sidecar once it has made one, so it is always said.
-    push(&["--mtp", if o.mtp_sidecar { "on" } else { "off" }, "--restart", "--yes", "--no-tui"]);
+    push(&["--mtp", if o.mtp_sidecar { "on" } else { "off" }]);
+    if !o.kv_mode.is_empty() {
+        push(&["--kv", &o.kv_mode]);
+    }
+    if o.kv_grow {
+        push(&["--kv-grow"]);
+    }
+    push(&["--restart", "--yes", "--no-tui"]);
+    // Whatever else was typed in Settings -> This PC, after Lumilite's own flags so it can be checked against them
+    if !o.extra_args.is_empty() {
+        a.extend(shell_words(&o.extra_args));
+    }
     a
+}
+
+/// Splits a typed argument line the way `strata launch` would have been typed in a shell: runs of whitespace
+/// separate arguments, and `"` or `'` group one (with `\` in front of one of them to keep it literal).
+pub fn shell_words(s: &str) -> Vec<String> {
+    let mut words: Vec<String> = vec![];
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut has = false;
+    let chars: Vec<char> = s.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let ch = chars[i];
+        if let Some(q) = quote {
+            if ch == '\\' && i + 1 < chars.len() && chars[i + 1] == q {
+                cur.push(q); // the quote's own escape, literal inside its quotes
+                i += 2;
+                continue;
+            }
+            if ch == q {
+                quote = None;
+            } else {
+                cur.push(ch);
+            }
+            i += 1;
+            continue;
+        }
+        quote = None;
+        if ch == '\\' {
+            if i + 1 < chars.len() {
+                cur.push(chars[i + 1]);
+                i += 2;
+                continue;
+            }
+        } else if ch == '"' || ch == '\'' {
+            quote = Some(ch);
+            has = true;
+            i += 1;
+            continue;
+        } else if ch.is_whitespace() {
+            if has || !cur.is_empty() {
+                words.push(std::mem::take(&mut cur));
+                has = false;
+            }
+            i += 1;
+            continue;
+        }
+        cur.push(ch);
+        has = true;
+        i += 1;
+    }
+    if quote.is_some() {
+        // an unclosed quote: the text gathered up to it, the stray quote dropped
+        return if cur.is_empty() && !has { words } else { words.push(cur); words };
+    }
+    if !cur.is_empty() || has {
+        words.push(cur);
+    }
+    words
 }
 
 /// A `strata` command, with Control's own Python and none of the user's, and nothing fetched or checked online.
@@ -556,7 +639,8 @@ pub fn info() -> Value {
         "installed": installed(),
         "download_mb": if b.is_empty() { 0 } else { (CONTROL.bytes + engine_asset(&b).bytes) / 1_048_576 },
         "install": install_status(),
-        "opts": {"workers": o.workers, "vram_reserve_mib": o.vram_reserve_mib, "mtp_sidecar": o.mtp_sidecar},
+        "opts": {"workers": o.workers, "vram_reserve_mib": o.vram_reserve_mib, "mtp_sidecar": o.mtp_sidecar,
+                 "kv_mode": o.kv_mode, "kv_grow": o.kv_grow, "extra_args": o.extra_args},
         "cores": physical_cores(threads),
         "default_workers": default_workers(threads),
         "release": RELEASE,
@@ -594,14 +678,30 @@ mod tests {
 
     #[test]
     fn launch_arguments() {
-        let o = Opts { workers: 8, vram_reserve_mib: 1024, mtp_sidecar: false };
+        let o = Opts { workers: 8, vram_reserve_mib: 1024, mtp_sidecar: false, kv_mode: String::new(), kv_grow: false, extra_args: String::new() };
         let a = launch_args(Path::new(r"C:\m\UD-IQ3_XXS"), "qwen4-35b-a3b", 131072, 8095, None, &o, 32).join(" ");
         assert!(a.starts_with(r"launch --model-path C:\m\UD-IQ3_XXS --model ud-iq3_xxs --family qwen4-35b-a3b"), "{a}");
         assert!(a.contains("--context 128k") && a.contains("--port 8095") && a.contains("--access local"), "{a}");
         assert!(a.contains("--pool-cores 2-16:2") && a.contains("--set vram-reserve-mib=1024") && a.contains("--mtp off"), "{a}");
         assert!(a.ends_with("--restart --yes --no-tui") && a.contains("--vision off"), "{a}");
-        let side = launch_args(Path::new("x"), "qwen4-35b-a3b", 16384, 1, Some("cpu"), &Opts { mtp_sidecar: true, ..o }, 32).join(" ");
+        assert!(!a.contains("--kv"), "{a}");
+        let side = launch_args(Path::new("x"), "qwen4-35b-a3b", 16384, 1, Some("cpu"), &Opts { mtp_sidecar: true, ..o.clone() }, 32).join(" ");
         assert!(side.contains("--context 16k") && side.contains("--mtp on") && side.contains("--vision cpu"), "{side}");
+        // the kv settings and the typed line come after Lumilite's own flags
+        let kv = Opts { kv_mode: "k8v4".into(), kv_grow: true, extra_args: "--parallel 4".into(), ..o };
+        let s2 = launch_args(Path::new("x"), "qwen4-35b-a3b", 16384, 1, None, &kv, 32).join(" ");
+        assert!(s2.contains("--kv k8v4 --kv-grow --restart --yes --no-tui --parallel 4"), "{s2}");
+    }
+
+    #[test]
+    fn extra_args_split_like_a_shell() {
+        assert_eq!(shell_words(r"--kv k8v4"), vec!["--kv", "k8v4"]);
+        assert_eq!(shell_words("  --set   ple-io=q8 \t"), vec!["--set", "ple-io=q8"]);
+        assert_eq!(shell_words("--label \"two words\""), vec!["--label", "two words"]);
+        assert_eq!(shell_words("--label 'two words'"), vec!["--label", "two words"]);
+        assert_eq!(shell_words("--label \"a\\\"b\""), vec!["--label", "a\"b"]);
+        assert_eq!(shell_words("bare\"quote"), vec!["barequote"]);
+        assert!(shell_words("   ").is_empty());
     }
 
     #[test]
@@ -610,6 +710,9 @@ mod tests {
         assert!(o.workers < 999 && o.workers >= 1);
         assert_eq!(o.vram_reserve_mib, 512);
         assert!(o.mtp_sidecar);
+        assert_eq!(o.kv_mode, "");
+        assert!(!o.kv_grow);
+        assert_eq!(o.extra_args, "");
         let d = Opts::from_settings(&json!({}));
         assert_eq!(d.workers, default_workers(sys::cpu_threads()).min(physical_cores(sys::cpu_threads()).saturating_sub(1).max(1)));
         assert_eq!(d.vram_reserve_mib, 1024);

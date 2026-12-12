@@ -44,7 +44,7 @@ fn hosts(cfg: &Value) -> Vec<(String, String)> {
             Some((name, url.to_string()))
         }).collect(),
         _ => vec![
-            ("pi".into(), "http://172.20.0.1:8091".into()),
+            ("pi".into(), "http://172.20.0.1:8094".into()),
             ("laptop".into(), "http://100.83.160.64:8092".into()),
             ("pc".into(), "http://100.67.223.59:8092".into()),
         ],

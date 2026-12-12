@@ -28,10 +28,12 @@ const MAX_GROUPS: usize = 40;
 const TREE_MIN: f64 = 0.12;
 const BRANCH_MIN: f64 = 0.32;
 const BRIDGE_MIN: f64 = 0.45;
-const EXTRA_PER_MEMORY: usize = 2;
+const EXTRA_PER_MEMORY: usize = 1;
 const BRIDGES_PER_GROUP: usize = 2;
 const WARM_START_SHARE: f64 = 0.8;
 const SELF_BOND: f64 = 0.6;
+const MAX_PATCH: f64 = 0.55; // a small mind's few constellations stay compact, not huge
+const COVER: f64 = 0.62; // share of the shell's surface the constellations' patches cover
 
 type V3 = [f64; 3];
 
@@ -308,8 +310,11 @@ fn cluster(v: &[Vec<f64>], ids: &[String], bonded: &[usize]) -> Vec<usize> {
 }
 
 // ---------------------------------------------------------------- positions
-fn local_radius(count: usize) -> f64 {
-    0.17 * (count as f64).powf(1.0 / 3.0)
+/// Angular radius of each constellation's patch of the shell: its area follows how many memories it holds.
+fn patch_angle(counts: &[usize]) -> Vec<f64> {
+    let w: Vec<f64> = counts.iter().map(|&c| (c as f64).powf(0.85)).collect();
+    let tot: f64 = w.iter().sum();
+    w.iter().map(|x| (1.0 - COVER * 4.0 * std::f64::consts::PI * x / tot / (2.0 * std::f64::consts::PI)).clamp(-1.0, 1.0).acos().min(MAX_PATCH)).collect()
 }
 
 fn group_means(lab: &[usize], imp: &[f64], k: usize) -> Vec<f64> {
@@ -328,8 +333,9 @@ fn radii(lab: &[usize], imp: &[f64], k: usize) -> Vec<f64> {
     gm.iter().map(|m| (IMPORTANT_R + (EDGE_R - IMPORTANT_R) * (1.0 - m)).clamp(IMPORTANT_R + 0.15, EDGE_R)).collect()
 }
 
-/// One 3D centre per constellation: alike topics start next to each other (the top three directions of the
-/// centroids), then push apart until no two overlap, each held at the distance its importance asks for.
+/// One direction per constellation on the shell round the core. Alike topics start next to each other (the top three
+/// directions of the centroids), then the patches push apart over the sphere until none overlaps, so the
+/// constellations spread round the whole shell instead of piling up. Returns unit directions, radii, patch angles.
 fn place_groups(v: &[Vec<f64>], lab: &[usize], k: usize, imp: &[f64], rng: &mut Rng) -> (Vec<V3>, Vec<f64>, Vec<f64>) {
     let cents: Vec<Vec<f64>> = (0..k).map(|c| mean_unit(v, &(0..v.len()).filter(|&i| lab[i] == c).collect::<Vec<_>>())).collect();
     let mut counts = vec![0usize; k];
@@ -337,64 +343,77 @@ fn place_groups(v: &[Vec<f64>], lab: &[usize], k: usize, imp: &[f64], rng: &mut 
         counts[l] += 1;
     }
     let r = radii(lab, imp, k);
-    let rad: Vec<f64> = counts.iter().map(|&c| local_radius(c)).collect();
+    let theta = patch_angle(&counts);
     if k == 1 {
-        return (vec![[0.0, 0.0, r[0]]], r, rad);
+        return (vec![[0.0, 0.0, 1.0]], r, theta);
     }
     let d3 = pca3(&cents, rng);
-    let mut p: Vec<V3> = (0..k)
+    let mut u: Vec<V3> = (0..k)
         .map(|c| {
             let q = [d3[c][0] + rng.gauss() * 0.02, d3[c][1] + rng.gauss() * 0.02, d3[c][2] + rng.gauss() * 0.02];
             let l = len3(q) + 1e-9;
-            [q[0] / l * r[c], q[1] / l * r[c], q[2] / l * r[c]]
+            [q[0] / l, q[1] / l, q[2] / l]
         })
         .collect();
     let raw: Vec<Vec<f64>> = (0..k).map(|a| (0..k).map(|b| dot(&cents[a], &cents[b])).collect()).collect();
     let sc = calibrate(&raw);
-    for step in 0..260 {
-        let cool = 1.0 - step as f64 / 260.0;
+    for step in 0..400 {
+        let cool = 1.0 - step as f64 / 400.0;
         let mut f = vec![[0.0f64; 3]; k];
         for a in 0..k {
             for b in 0..k {
                 if a == b {
                     continue;
                 }
-                let diff = [p[a][0] - p[b][0], p[a][1] - p[b][1], p[a][2] - p[b][2]];
-                let d = len3(diff) + 1e-6;
-                let want = (rad[a] + rad[b]) * 1.15 + 0.1;
-                let push = (want - d).max(0.0) * 0.5;
-                let pull = sc[a][b] * 0.06 * (d - want).max(0.0);
-                let s = push - pull;
+                let diff = [u[a][0] - u[b][0], u[a][1] - u[b][1], u[a][2] - u[b][2]];
+                let dn = len3(diff) + 1e-6;
+                let ang = dot(&u[a], &u[b]).clamp(-1.0, 1.0).acos();
+                let gap = (theta[a] + theta[b]) * 1.08;
+                let s = (gap - ang).max(0.0) - sc[a][b] * 0.05 * (ang - gap).max(0.0);
                 for x in 0..3 {
-                    f[a][x] += diff[x] / d * s;
+                    f[a][x] += diff[x] / dn * s;
                 }
             }
-            let rr = len3(p[a]) + 1e-6;
+            let along = dot(&f[a], &u[a]);
             for x in 0..3 {
-                f[a][x] += p[a][x] / rr * (r[a] - rr) * 0.6;
+                f[a][x] -= u[a][x] * along; // stay on the sphere: only the sideways part
             }
         }
         for a in 0..k {
             for x in 0..3 {
-                p[a][x] += f[a][x] * (0.5 * cool + 0.05);
+                u[a][x] += f[a][x] * (0.35 * cool + 0.04);
+            }
+            let l = len3(u[a]) + 1e-9;
+            for x in 0..3 {
+                u[a][x] /= l;
             }
         }
     }
-    (p, r, rad)
+    (u, r, theta)
 }
 
-/// 3D offsets of one constellation's memories: the top three directions of how they differ, so memories that are
-/// alike land near each other; the biggest spread is the constellation's local radius.
-fn local_offsets(v: &[Vec<f64>], idx: &[usize], rad: f64, rng: &mut Rng) -> Vec<V3> {
+/// Where each memory of a constellation sits inside its patch, in -1..1 (two directions of how they differ, so alike
+/// memories are near each other) and a third value for a little depth.
+fn patch_coords(v: &[Vec<f64>], idx: &[usize], rng: &mut Rng) -> Vec<V3> {
     if idx.len() == 1 {
         return vec![[0.0; 3]];
     }
     let rows: Vec<Vec<f64>> = idx.iter().map(|&i| v[i].clone()).collect();
-    let d = pca3(&rows, rng);
-    let mut norms: Vec<f64> = d.iter().map(|x| len3(*x)).collect();
+    let mut d = pca3(&rows, rng);
+    let mut norms: Vec<f64> = d.iter().map(|x| (x[0] * x[0] + x[1] * x[1]).sqrt()).collect();
     norms.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let p90 = norms[(((norms.len() - 1) as f64) * 0.9).round() as usize] + 1e-9;
-    d.iter().map(|x| [x[0] / p90 * rad, x[1] / p90 * rad, x[2] / p90 * rad]).collect()
+    let scale = norms[(((norms.len() - 1) as f64) * 0.92).round() as usize] + 1e-9;
+    for q in d.iter_mut() {
+        q[0] /= scale;
+        q[1] /= scale;
+        let l = (q[0] * q[0] + q[1] * q[1]).sqrt();
+        if l > 1.0 {
+            q[0] /= l;
+            q[1] /= l;
+        }
+        q[2] = q[2].clamp(-1.0, 1.0);
+    }
+    d
 }
 
 fn group_frame(u: V3) -> (V3, V3) {
@@ -408,7 +427,7 @@ fn group_frame(u: V3) -> (V3, V3) {
 
 /// Short relaxation: linked memories come close (short lines), nothing sits on top of anything, each memory stays
 /// inside its constellation's reach, and the distance from the core follows importance.
-fn settle(p: &mut [V3], lab: &[usize], links: &[(usize, usize, f64, u8)], imp: &[f64], r: &[f64], steps: usize, movable: Option<&[bool]>) {
+fn settle(p: &mut [V3], lab: &[usize], links: &[(usize, usize, f64, u8)], imp: &[f64], r: &[f64], steps: usize, movable: Option<&[bool]>, anchor: Option<&[V3]>) {
     let n = p.len();
     if n < 2 {
         return;
@@ -422,7 +441,7 @@ fn settle(p: &mut [V3], lab: &[usize], links: &[(usize, usize, f64, u8)], imp: &
             for j in i + 1..n {
                 let diff = [p[i][0] - p[j][0], p[i][1] - p[j][1], p[i][2] - p[j][2]];
                 let d = len3(diff) + 1e-6;
-                let push = 0.085 - d;
+                let push = 0.16 - d;
                 if push > 0.0 {
                     let s = push * 0.6 / d;
                     for x in 0..3 {
@@ -435,8 +454,8 @@ fn settle(p: &mut [V3], lab: &[usize], links: &[(usize, usize, f64, u8)], imp: &
         for &(a, b, w, _) in links {
             let vec = [p[b][0] - p[a][0], p[b][1] - p[a][1], p[b][2] - p[a][2]];
             let dist = len3(vec) + 1e-6;
-            let rest = 0.09 + 0.2 * (1.0 - w);
-            let s = (dist - rest) * (0.08 + 0.12 * w) / dist;
+            let rest = 0.2 + 0.3 * (1.0 - w);
+            let s = (dist - rest) * (0.03 + 0.05 * w) / dist;
             for x in 0..3 {
                 f[a][x] += vec[x] * s;
                 f[b][x] -= vec[x] * s;
@@ -446,6 +465,9 @@ fn settle(p: &mut [V3], lab: &[usize], links: &[(usize, usize, f64, u8)], imp: &
             let rr = len3(p[i]) + 1e-6;
             for x in 0..3 {
                 f[i][x] += p[i][x] / rr * (want[i] - rr) * 0.25;
+                if let Some(a) = anchor {
+                    f[i][x] += (a[i][x] - p[i][x]) * 0.12; // keeps each memory in its place in the patch
+                }
             }
             if movable.map(|m| !m[i]).unwrap_or(false) {
                 continue;
@@ -632,7 +654,7 @@ pub fn build(vectors: &[Vec<f32>], ids: &[String], importance: &[f64], bonded: &
                 movable[i] = true;
             }
             let ls: Vec<_> = links.iter().copied().filter(|l| movable[l.0] || movable[l.1]).collect();
-            settle(&mut p, &lab, &ls, &imp, &r, 25, Some(&movable));
+            settle(&mut p, &lab, &ls, &imp, &r, 25, Some(&movable), None);
         }
         // the distance from the core follows importance, along each memory's own direction
         let gm = group_means(&lab, &imp, k);
@@ -646,25 +668,30 @@ pub fn build(vectors: &[Vec<f32>], ids: &[String], importance: &[f64], bonded: &
             }
         }
     } else {
-        let (centres, rr, rad) = place_groups(&v, &lab, k, &imp, &mut rng);
+        let (dirs, rr, theta) = place_groups(&v, &lab, k, &imp, &mut rng);
         r = rr;
         p = vec![[0.0; 3]; n];
         let gm = group_means(&lab, &imp, k);
         for c in 0..k {
             let idx: Vec<usize> = (0..n).filter(|&i| lab[i] == c).collect();
-            let l = len3(centres[c]) + 1e-9;
-            let u = [centres[c][0] / l, centres[c][1] / l, centres[c][2] / l];
-            let (t1, t2) = group_frame(u);
-            let off = local_offsets(&v, &idx, rad[c], &mut rng);
-            for (q, &i) in idx.iter().enumerate() {
-                let radial = (gm[c] - imp[i]).clamp(-0.45, 0.45) + 0.25 * off[q][2];
+            let (t1, t2) = group_frame(dirs[c]);
+            let q = patch_coords(&v, &idx, &mut rng);
+            let reach = theta[c].tan() * 0.9;
+            for (m, &i) in idx.iter().enumerate() {
+                let mut d = [0.0; 3];
                 for x in 0..3 {
-                    p[i][x] = centres[c][x] + off[q][0] * t1[x] + off[q][1] * t2[x] + radial * u[x];
+                    d[x] = dirs[c][x] + (q[m][0] * t1[x] + q[m][1] * t2[x]) * reach;
+                }
+                let l = len3(d) + 1e-9;
+                let rad = (r[c] + (gm[c] - imp[i]).clamp(-0.45, 0.45) + 0.12 * q[m][2]).max(MIN_R);
+                for x in 0..3 {
+                    p[i][x] = d[x] / l * rad;
                 }
             }
         }
         let ls: Vec<_> = links.iter().copied().filter(|l| l.3 < 2).collect();
-        settle(&mut p, &lab, &ls, &imp, &r, 45, None);
+        let anchor = p.clone();
+        settle(&mut p, &lab, &ls, &imp, &r, 30, None, Some(&anchor));
     }
     for q in p.iter_mut() {
         let l = len3(*q);
@@ -742,7 +769,7 @@ mod tests {
             if tier < 2 {
                 assert_eq!(l.member[a], l.member[b], "a line crosses constellations");
                 let d = len3([l.pos[a][0] - l.pos[b][0], l.pos[a][1] - l.pos[b][1], l.pos[a][2] - l.pos[b][2]]);
-                assert!(d < 1.2, "a constellation line is {d} long");
+                assert!(d < 1.6, "a constellation line is {d} long");
             }
         }
         assert!(l.pos.iter().all(|q| len3(*q) >= MIN_R - 0.01 && len3(*q) < 4.5));
@@ -808,6 +835,6 @@ mod tests {
         let again = build(&vecs, &ids, &imp, &bonded, Some(&l.state));
         println!("cold {:?}, warm {:?}; groups {}, links {:?}, tier0/1 length median {:.2} p90 {:.2}", cold, t.elapsed(), l.groups.len(), tiers, lens[lens.len() / 2], lens[lens.len() * 9 / 10]);
         assert_eq!(again.pos.len(), ids.len());
-        assert!(lens[lens.len() * 9 / 10] < 0.6);
+        assert!(lens[lens.len() * 9 / 10] < 0.8);
     }
 }

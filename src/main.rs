@@ -32,6 +32,7 @@ mod lsp;
 mod lumi_link;
 mod mcp;
 mod mind_store;
+mod mind_layout;
 mod mindviz;
 mod model_fetch;
 mod net;

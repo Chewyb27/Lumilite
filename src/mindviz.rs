@@ -9,18 +9,12 @@
 //! important it is. Tightly linked groups become named constellations (named by the words they share).
 
 use crate::settings::s;
-use crate::{embeddings, events, local_server, mind_store, persona, settings, strata, sys};
+use crate::{embeddings, events, local_server, mind_layout, mind_store, persona, settings, strata, sys};
 use regex::Regex;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
 
-const IMPORTANT_R: f64 = 0.12;
-const EDGE_R: f64 = 2.9;
-const LINKS_PER_MEMORY: usize = 4;
-const LINK_MIN_SIM: f64 = 0.2;
-const GROUP_MIN_SIM: f64 = 0.32;
-const SELF_BOND: f64 = 0.4;
 const CORE_SPHERE_MAX: usize = 26;
 const RECALL_WEIGHT: f64 = 0.3;
 
@@ -52,10 +46,12 @@ static EXTRA_STOP: &[&str] = &["user", "they", "them", "its", "also", "just", "l
 
 struct Cache {
     rev: String,
+    basis: &'static str,
     pos: Vec<[f64; 3]>,
-    links: Vec<(usize, usize, f64)>,
+    links: Vec<(usize, usize, f64, u8)>,
     groups: Vec<Value>,
     member: Vec<i64>,
+    state: mind_layout::State,
 }
 static CACHE: LazyLock<Mutex<Option<Cache>>> = LazyLock::new(|| Mutex::new(None));
 
@@ -186,208 +182,43 @@ fn tfidf(texts: &[String]) -> Vec<HashMap<usize, f64>> {
         .collect()
 }
 
-/// The similarity matrix: cosine between embedded texts when an embedding host is up, TF-IDF word overlap
-/// otherwise (same floor-then-improve shape as recall()). Either way the result feeds links(), groups() and the
-/// layout, so the sphere stays a sphere -- only which memories sit near which changes. Embedded vectors come from
-/// the same cache recall() uses (embeddings::embed_entries), so a memory is embedded once for both.
-fn similarity(texts: &[String], bonded: &[usize]) -> Vec<Vec<f64>> {
-    let n = texts.len();
-    let s = match embedded_similarity(texts) {
-        Some(s) => s,
-        None => {
-            let vecs = tfidf(texts);
-            let mut s = vec![vec![0.0; n]; n];
-            for i in 0..n {
-                for j in i + 1..n {
-                    let (small, big) = if vecs[i].len() < vecs[j].len() { (&vecs[i], &vecs[j]) } else { (&vecs[j], &vecs[i]) };
-                    let v: f64 = small.iter().map(|(k, x)| x * big.get(k).unwrap_or(&0.0)).sum();
-                    s[i][j] = v;
-                    s[j][i] = v;
+/// One vector per memory for mind_layout::build. Embedded vectors when a host has produced them (read from the cache
+/// only: the map never waits on a host, a background warm-up fills the cache and the next rebuild uses it), word
+/// overlap (TF-IDF, feature-hashed to 128 dimensions) as the floor. Returns the vectors and which basis they are.
+fn vectors(texts: &[String]) -> (Vec<Vec<f32>>, &'static str) {
+    let cfg = settings::load().get("embedding").cloned().unwrap_or(json!({}));
+    if cfg.get("enabled").and_then(Value::as_bool).unwrap_or(false) && !texts.is_empty() {
+        let got = embeddings::cached(texts);
+        let have = got.iter().filter(|v| v.is_some()).count();
+        if have < texts.len() {
+            embeddings::warm_async(&cfg, texts.to_vec());
+        }
+        // nearly all embedded: the few missing sit at the average, in the middle of whatever they join
+        if have as f64 >= 0.97 * texts.len() as f64 && have > 0 {
+            let dim = got.iter().flatten().next().map(|v| v.len()).unwrap_or(0);
+            let mut mean = vec![0f32; dim];
+            for v in got.iter().flatten().filter(|v| v.len() == dim) {
+                for (m, x) in mean.iter_mut().zip(v) {
+                    *m += x / have as f32;
                 }
             }
-            s
-        }
-    };
-    let mut s = s;
-    for &a in bonded {
-        for &b in bonded {
-            if a != b {
-                s[a][b] = s[a][b].max(SELF_BOND);
-            }
+            return (got.into_iter().map(|v| v.filter(|v| v.len() == dim).unwrap_or_else(|| mean.clone())).collect(), "emb");
         }
     }
-    s
-}
-
-/// Cosine similarity between embedded texts via the shared vector cache, or None when embeddings are off or no
-/// host answers -- then similarity() falls back to TF-IDF. One embed call for the whole matrix.
-fn embedded_similarity(texts: &[String]) -> Option<Vec<Vec<f64>>> {
-    let cfg = crate::settings::load().get("embedding").cloned().unwrap_or(json!({}));
-    if !cfg.get("enabled").and_then(Value::as_bool).unwrap_or(false) || texts.is_empty() {
-        return None;
-    }
-    let entries: HashMap<String, String> = texts.iter().enumerate()
-        .map(|(i, t)| (i.to_string(), t.clone()))
-        .collect();
-    let cache = embeddings::embed_entries(&cfg, &entries);
-    let mut vecs: Vec<Vec<f32>> = Vec::with_capacity(texts.len());
-    for i in 0..texts.len() {
-        let v = cache.get(&embeddings::content_hash(&texts[i]))?;
-        vecs.push(v.clone());
-    }
-    let mut s = vec![vec![0.0; texts.len()]; texts.len()];
-    for i in 0..texts.len() {
-        for j in i + 1..texts.len() {
-            let mut dot = 0.0f64; let mut na = 0.0f64; let mut nb = 0.0f64;
-            for (x, y) in vecs[i].iter().zip(vecs[j].iter()) {
-                dot += (*x * *y) as f64; na += (*x * *x) as f64; nb += (*y * *y) as f64;
+    const DIM: usize = 128;
+    let out = tfidf(texts)
+        .into_iter()
+        .map(|sparse| {
+            let mut v = vec![0f32; DIM];
+            for (w, x) in sparse {
+                let h = (w as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ ((w as u64) >> 7);
+                let slot = (h >> 8) as usize % DIM;
+                v[slot] += if h & 1 == 0 { x as f32 } else { -(x as f32) };
             }
-            let v = if na <= 0.0 || nb <= 0.0 { 0.0 } else { dot / (na.sqrt() * nb.sqrt()) };
-            s[i][j] = v;
-            s[j][i] = v;
-        }
-    }
-    Some(s)
-}
-
-fn links(s: &[Vec<f64>]) -> Vec<(usize, usize, f64)> {
-    let n = s.len();
-    let mut out = vec![];
-    let mut seen = HashSet::new();
-    for i in 0..n {
-        let mut order: Vec<usize> = (0..n).collect();
-        order.sort_by(|a, b| s[i][*b].partial_cmp(&s[i][*a]).unwrap_or(std::cmp::Ordering::Equal));
-        for &j in order.iter().take(LINKS_PER_MEMORY) {
-            if j == i || s[i][j] < LINK_MIN_SIM {
-                continue;
-            }
-            let key = (i.min(j), i.max(j));
-            if seen.insert(key) {
-                out.push((key.0, key.1, sys::round3(s[i][j])));
-            }
-        }
-    }
-    out
-}
-
-/// A small seeded random source (the layout is the same every time for the same memories).
-struct Rng(u64);
-impl Rng {
-    fn next(&mut self) -> f64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
-    }
-    fn gauss(&mut self) -> f64 {
-        let (u, v) = (self.next().max(1e-12), self.next());
-        (-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * v).cos()
-    }
-}
-
-fn layout(ids: &[String], imp: &[f64], links: &[(usize, usize, f64)]) -> Vec<[f64; 3]> {
-    let n = ids.len();
-    let seed = u64::from_str_radix(&sha(&ids.join("|"))[..12], 16).unwrap_or(1);
-    let mut rng = Rng(seed);
-    let imp: Vec<f64> = imp.iter().map(|x| x.clamp(0.0, 1.0)).collect();
-    let target: Vec<f64> = imp.iter().map(|x| IMPORTANT_R + (EDGE_R - IMPORTANT_R) * (1.0 - x)).collect();
-    let mut p: Vec<[f64; 3]> = (0..n)
-        .map(|i| {
-            let v = [rng.gauss(), rng.gauss(), rng.gauss()];
-            let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt() + 1e-9;
-            [v[0] / l * target[i], v[1] / l * target[i], v[2] / l * target[i]]
+            v
         })
         .collect();
-    let steps = if n < 400 { 420 } else { 160 };
-    for step in 0..steps {
-        let cool = 1.0 - step as f64 / steps as f64;
-        let mut f = vec![[0.0f64; 3]; n];
-        for i in 0..n {
-            for j in i + 1..n {
-                let d = [p[i][0] - p[j][0], p[i][1] - p[j][1], p[i][2] - p[j][2]];
-                let dist = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() + 0.05;
-                let k = 0.012 / (dist * dist * dist);
-                for a in 0..3 {
-                    f[i][a] += d[a] * k;
-                    f[j][a] -= d[a] * k;
-                }
-            }
-        }
-        for &(a, b, w) in links {
-            let v = [p[b][0] - p[a][0], p[b][1] - p[a][1], p[b][2] - p[a][2]];
-            let dist = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt() + 1e-6;
-            let k = (1.0 - (0.22 + 0.3 * (1.0 - w)) / dist) * (0.35 * w + 0.05);
-            for x in 0..3 {
-                f[a][x] += v[x] * k;
-                f[b][x] -= v[x] * k;
-            }
-        }
-        for i in 0..n {
-            let r = (p[i][0] * p[i][0] + p[i][1] * p[i][1] + p[i][2] * p[i][2]).sqrt() + 1e-6;
-            let g = (target[i] - r) * (0.9 + 2.0 * imp[i] * imp[i]);
-            for x in 0..3 {
-                f[i][x] += p[i][x] / r * g;
-            }
-            let sl = (f[i][0] * f[i][0] + f[i][1] * f[i][1] + f[i][2] * f[i][2]).sqrt();
-            let scale = 1.0 / (sl / (0.08 * cool + 0.01)).max(1.0);
-            for x in 0..3 {
-                p[i][x] += f[i][x] * scale;
-            }
-        }
-    }
-    p.into_iter().map(|v| [sys::round3(v[0]), sys::round3(v[1]), sys::round3(v[2])]).collect()
-}
-
-fn groups(s: &[Vec<f64>], links: &[(usize, usize, f64)], bonded: &HashSet<usize>) -> (Vec<Value>, Vec<i64>, Vec<Vec<usize>>) {
-    let n = s.len();
-    let mut parent: Vec<usize> = (0..n).collect();
-    fn find(p: &mut [usize], mut x: usize) -> usize {
-        while p[x] != x {
-            p[x] = p[p[x]];
-            x = p[x];
-        }
-        x
-    }
-    for &(i, j, sim) in links {
-        if sim >= GROUP_MIN_SIM {
-            let (a, b) = (find(&mut parent, i), find(&mut parent, j));
-            parent[a] = b;
-        }
-    }
-    let mut comps: HashMap<usize, Vec<usize>> = HashMap::new();
-    for i in 0..n {
-        let r = find(&mut parent, i);
-        comps.entry(r).or_default().push(i);
-    }
-    let mut list: Vec<Vec<usize>> = comps.into_values().collect();
-    list.sort_by(|a, b| b.len().cmp(&a.len()).then(a[0].cmp(&b[0])));
-    let mut out = vec![];
-    let mut member = vec![-1i64; n];
-    let mut members_of = vec![];
-    for members in list {
-        if members.len() < 3 {
-            continue;
-        }
-        let centre = *members
-            .iter()
-            .max_by(|a, b| {
-                let sa: f64 = members.iter().map(|k| s[**a][*k]).sum();
-                let sb: f64 = members.iter().map(|k| s[**b][*k]).sum();
-                sa.partial_cmp(&sb).unwrap_or(std::cmp::Ordering::Equal)
-            })
-            .unwrap();
-        for &m in &members {
-            member[m] = out.len() as i64;
-        }
-        let mut g = json!({"centre": centre, "count": members.len()});
-        if members.iter().filter(|m| bonded.contains(m)).count() * 2 > members.len() {
-            g["name"] = json!("Self");
-        }
-        out.push(g);
-        members_of.push(members);
-    }
-    (out, member, members_of)
+    (out, "tfidf")
 }
 
 fn name_group(raw: &[Raw], members: &[usize]) -> String {
@@ -509,23 +340,34 @@ pub fn nodes() -> Value {
     let rev = sha(&raw.iter().zip(&imps).map(|(r, i)| format!("{}{}{}", r.node["id"].as_str().unwrap_or(""), r.node["label"].as_str().unwrap_or(""), (i * 10.0).round())).collect::<Vec<_>>().join("|"));
     let rev = rev[..12].to_string();
     let mut cache = CACHE.lock().unwrap();
-    if cache.as_ref().map(|c| c.rev != rev).unwrap_or(true) {
+    let texts: Vec<String> = raw.iter().map(|r| r.text.clone()).collect();
+    // embedded vectors arrive in the background: when they do, the map is laid out again from them (the word-overlap
+    // floor never replaces a map that already rests on embeddings)
+    let stale_rev = cache.as_ref().map(|c| c.rev != rev).unwrap_or(true);
+    let (vecs, basis) = if raw.is_empty() { (vec![], "tfidf") } else if stale_rev || cache.as_ref().map(|c| c.basis != "emb").unwrap_or(true) { vectors(&texts) } else { (vec![], "emb") };
+    let upgrade = basis == "emb" && cache.as_ref().map(|c| c.basis != "emb").unwrap_or(false) && !vecs.is_empty();
+    if stale_rev || upgrade {
         let bonded: Vec<usize> = raw.iter().enumerate().filter(|(_, r)| r.about_self).map(|(i, _)| i).collect();
         let c = if raw.is_empty() {
-            Cache { rev: rev.clone(), pos: vec![], links: vec![], groups: vec![], member: vec![] }
+            Cache { rev: rev.clone(), basis: "tfidf", pos: vec![], links: vec![], groups: vec![], member: vec![], state: Default::default() }
         } else {
-            let texts: Vec<String> = raw.iter().map(|r| r.text.clone()).collect();
-            let sim = similarity(&texts, &bonded);
-            let lk = links(&sim);
             let ids: Vec<String> = raw.iter().map(|r| r.node["id"].as_str().unwrap_or("").to_string()).collect();
-            let pos = layout(&ids, &imps, &lk);
-            let (mut gs, member, members_of) = groups(&sim, &lk, &bonded.iter().copied().collect());
-            for (g, members) in gs.iter_mut().zip(&members_of) {
-                if g.get("name").is_none() {
-                    g["name"] = json!(name_group(&raw, members));
+            // a map on embeddings that loses them for a moment (host down) keeps what it has
+            let keep_basis = basis == "tfidf" && cache.as_ref().map(|c| c.basis == "emb").unwrap_or(false);
+            // word overlap -> embeddings is a new basis: lay out afresh; otherwise known memories keep their places
+            let prev = if upgrade || keep_basis { None } else { cache.as_ref().map(|c| &c.state) };
+            let lay = mind_layout::build(&vecs, &ids, &imps, &bonded, prev);
+            let mut gs: Vec<Value> = lay.groups.iter().map(|g| json!({"centre": g.centre, "count": g.count})).collect();
+            let mut members_of: Vec<Vec<usize>> = vec![vec![]; gs.len()];
+            for (i, m) in lay.member.iter().enumerate() {
+                if *m >= 0 {
+                    members_of[*m as usize].push(i);
                 }
             }
-            Cache { rev: rev.clone(), pos, links: lk, groups: gs, member }
+            for ((g, lg), members) in gs.iter_mut().zip(&lay.groups).zip(&members_of) {
+                g["name"] = json!(if lg.bonded { "Self".to_string() } else { name_group(&raw, members) });
+            }
+            Cache { rev: rev.clone(), basis, pos: lay.pos, links: lay.links, groups: gs, member: lay.member, state: lay.state }
         };
         *cache = Some(c);
     }
@@ -558,7 +400,7 @@ pub fn nodes() -> Value {
     json!({
         "rev": &full_rev[..12],
         "nodes": nodes,
-        "links": c.links.iter().map(|(a, b, w)| json!([a, b, w])).collect::<Vec<_>>(),
+        "links": c.links.iter().map(|(a, b, w, t)| json!([a, b, w, t])).collect::<Vec<_>>(),
         "groups": c.groups,
         "processes": PROCESSES.iter().map(|(k, f, r)| json!({"id": format!("proc:{k}"), "key": k, "file": f, "role": r})).collect::<Vec<_>>(),
         "process_links": PROCESS_LINKS.iter().map(|(a, b)| json!([format!("proc:{a}"), format!("proc:{b}")])).collect::<Vec<_>>(),

@@ -23,6 +23,8 @@ use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 const HEALTH_TTL: Duration = Duration::from_secs(15);
+const EMBED_BATCH: usize = 12;
+const EMBED_CHARS: usize = 1500;
 const DEFAULT_MODEL: &str = "qwen3-embedding:0.6b";
 
 static STATUS: LazyLock<Mutex<HashMap<String, (bool, Instant)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -98,6 +100,17 @@ pub fn embed(cfg: &Value, texts: &[String]) -> Option<Vec<Vec<f32>>> {
     if texts.is_empty() {
         return Some(vec![]);
     }
+    // A dozen texts a request, each cut short: one request for a whole mind outlasted every timeout and never
+    // finished, so the host looked down. Any batch failing fails the call.
+    let mut out = Vec::with_capacity(texts.len());
+    for chunk in texts.chunks(EMBED_BATCH) {
+        let cut: Vec<String> = chunk.iter().map(|t| t.chars().take(EMBED_CHARS).collect()).collect();
+        out.extend(embed_batch(cfg, &cut)?);
+    }
+    Some(out)
+}
+
+fn embed_batch(cfg: &Value, texts: &[String]) -> Option<Vec<Vec<f32>>> {
     let (url, model_name) = resolve(cfg)?;
     let body = json!({"model": model_name, "input": texts});
     let resp = net::post_json(net::Profile::Normal, &format!("{}/v1/embeddings", url), &[], &body);
@@ -152,11 +165,53 @@ fn cache() -> CacheMap {
     map
 }
 
-fn cache_put(entries: &CacheMap) {
+/// Add vectors to the cache, in memory and on disk. (It used to write the file only, so the in-memory copy stayed
+/// stale and everything was embedded again on the next call.)
+fn cache_insert(items: Vec<(String, Vec<f32>)>) {
+    let path = cache_path();
     let mut guard = CACHE.lock().unwrap();
-    if let Some((path, _)) = guard.as_mut() {
-        let _ = crate::paths::write_atomic(path, &serde_json::to_string(entries).unwrap_or_else(|_| "{}".into()));
+    let fresh = !matches!(guard.as_ref(), Some((p, _)) if *p == path);
+    if fresh {
+        let map: CacheMap = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        *guard = Some((path.clone(), map));
     }
+    if let Some((p, map)) = guard.as_mut() {
+        for (k, v) in items {
+            map.insert(k, v.iter().map(|x| (x * 1e5).round() / 1e5).collect());
+        }
+        let _ = crate::paths::write_atomic(p, &serde_json::to_string(&*map).unwrap_or_else(|_| "{}".into()));
+    }
+}
+
+/// The vector of each text if it is already in the cache. Never touches the network, so a screen can ask on every
+/// refresh.
+pub fn cached(texts: &[String]) -> Vec<Option<Vec<f32>>> {
+    let c = cache();
+    texts.iter().map(|t| c.get(&content_hash(t)).cloned()).collect()
+}
+
+static WARMING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Embed what is missing in the background, a few dozen at a time, saving as it goes, so a first run on a big mind
+/// finishes on its own while the map is drawn from what it has. One warm-up at a time.
+pub fn warm_async(cfg: &Value, texts: Vec<String>) {
+    use std::sync::atomic::Ordering;
+    let have = cache();
+    let todo: Vec<String> = texts.into_iter().filter(|t| !have.contains_key(&content_hash(t))).collect();
+    drop(have);
+    if todo.is_empty() || WARMING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let cfg = cfg.clone();
+    std::thread::spawn(move || {
+        for chunk in todo.chunks(60) {
+            match embed(&cfg, chunk) {
+                Some(vs) => cache_insert(chunk.iter().map(|t| content_hash(t)).zip(vs).collect()),
+                None => break,
+            }
+        }
+        WARMING.store(false, Ordering::SeqCst);
+    });
 }
 
 /// Ensure every (key, text) has a vector; returns the vectors that could be embedded.
@@ -170,12 +225,8 @@ pub fn embed_entries(cfg: &Value, entries: &HashMap<String, String>) -> CacheMap
     if !todo.is_empty() {
         let texts: Vec<String> = todo.iter().map(|(_, t)| t.clone()).collect();
         if let Some(vectors) = embed(cfg, &texts) {
-            let mut map = cached.clone();
-            for ((_key, text), vec) in todo.iter().zip(vectors) {
-                map.insert(content_hash(text), vec);
-            }
-            cache_put(&map);
-            return map;
+            cache_insert(todo.iter().map(|(_, t)| content_hash(t)).zip(vectors).collect());
+            return cache();
         }
     }
     cached

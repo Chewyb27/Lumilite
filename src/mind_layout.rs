@@ -1,0 +1,813 @@
+//! Where memories sit on the mind map, and which lines join them. A port of Lumi's server/process/mind_layout.py:
+//! the same method and the same numbers, so Lumi and Lumilite draw a mind the same way (like mind_map.js, keep the
+//! two in step). Lumi's version has "regions" (songs) which Lumilite has no use for; they are left out here.
+//!
+//! What the map says (the client, mind_map.js, draws it):
+//!   constellation  a real topic: memories grouped by what they are ABOUT (spherical k-means over their vectors)
+//!   direction      which topic: constellations of alike topics sit next to each other
+//!   distance       how important it is: a constellation sits as far out as its memories matter little, and inside
+//!                  it the more important memories sit nearer the core
+//!   lines          a constellation's own figure: a spanning tree (tier 0), a few extra close pairs (tier 1) and at
+//!                  most a couple of bridges to neighbouring topics (tier 2). Never a link across the map between
+//!                  topics that merely share a word.
+//! Similarity is calibrated against the corpus's own background (unrelated ~0, a typical best match ~0.75), so the
+//! thresholds mean the same whichever model made the vectors.
+//!
+//! `build` returns a `State` that goes back in as `prev`: with most of the map already known, positions stay where
+//! they were, new memories are placed beside their closest relative, and only the distance from the core follows
+//! importance.
+
+use std::collections::{HashMap, HashSet};
+
+const IMPORTANT_R: f64 = 1.45;
+const EDGE_R: f64 = 3.1;
+const MIN_R: f64 = 1.42; // nothing sits nearer: the shells (standing memories, self-knowledge) fill the middle
+const GROUP_MIN: usize = 3;
+const TARGET_PER_GROUP: f64 = 2.0;
+const MAX_GROUPS: usize = 40;
+const TREE_MIN: f64 = 0.12;
+const BRANCH_MIN: f64 = 0.32;
+const BRIDGE_MIN: f64 = 0.45;
+const EXTRA_PER_MEMORY: usize = 2;
+const BRIDGES_PER_GROUP: usize = 2;
+const WARM_START_SHARE: f64 = 0.8;
+const SELF_BOND: f64 = 0.6;
+
+type V3 = [f64; 3];
+
+/// A small seeded random source: the layout is the same every time for the same memories.
+pub struct Rng(u64);
+impl Rng {
+    pub fn from_ids(ids: &[String], salt: &str) -> Rng {
+        let s = sha1_smol::Sha1::from(format!("{salt}{}", ids.join("|"))).digest().to_string();
+        Rng(u64::from_str_radix(&s[..8], 16).unwrap_or(1))
+    }
+    pub fn next(&mut self) -> f64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
+    }
+    fn below(&mut self, n: usize) -> usize {
+        ((self.next() * n as f64) as usize).min(n.saturating_sub(1))
+    }
+    fn gauss(&mut self) -> f64 {
+        let (u, v) = (self.next().max(1e-12), self.next());
+        (-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * v).cos()
+    }
+    /// An index drawn with probability proportional to w.
+    fn weighted(&mut self, w: &[f64]) -> usize {
+        let total: f64 = w.iter().sum();
+        if total <= 0.0 {
+            return self.below(w.len());
+        }
+        let mut t = self.next() * total;
+        for (i, x) in w.iter().enumerate() {
+            t -= x;
+            if t <= 0.0 {
+                return i;
+            }
+        }
+        w.len() - 1
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct State {
+    pub pos: HashMap<String, V3>,
+    pub label: HashMap<String, usize>,
+    pub want: HashMap<String, f64>,
+}
+
+pub struct Group {
+    pub centre: usize,
+    pub count: usize,
+    pub bonded: bool, // mostly self-knowledge: the client names it
+}
+
+pub struct Layout {
+    pub pos: Vec<V3>,
+    /// [i, j, similarity, tier]
+    pub links: Vec<(usize, usize, f64, u8)>,
+    pub groups: Vec<Group>,
+    pub member: Vec<i64>,
+    pub state: State,
+}
+
+// ---------------------------------------------------------------- small vector helpers
+fn dot(a: &[f64], b: &[f64]) -> f64 {
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+fn norm(a: &[f64]) -> f64 {
+    dot(a, a).sqrt()
+}
+fn unit(v: &[f64]) -> Vec<f64> {
+    let n = norm(v) + 1e-9;
+    v.iter().map(|x| x / n).collect()
+}
+fn len3(v: V3) -> f64 {
+    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
+}
+fn median(mut v: Vec<f64>) -> f64 {
+    if v.is_empty() {
+        return 0.0;
+    }
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let m = v.len() / 2;
+    if v.len() % 2 == 1 { v[m] } else { (v[m - 1] + v[m]) / 2.0 }
+}
+fn round3(x: f64) -> f64 {
+    (x * 1000.0).round() / 1000.0
+}
+
+/// Raw cosine -> 0..1 relative to this corpus: the background (median pair) is 0, a typical best match ~0.75.
+/// The diagonal is ignored.
+fn calibrate(s: &[Vec<f64>]) -> Vec<Vec<f64>> {
+    let n = s.len();
+    if n < 3 {
+        return s.iter().map(|r| r.iter().map(|x| x.clamp(0.0, 1.0)).collect()).collect();
+    }
+    let total = n * (n - 1);
+    let stride = (total / 200_000).max(1);
+    let mut off = Vec::with_capacity(total / stride + 1);
+    let mut c = 0usize;
+    for i in 0..n {
+        for j in 0..n {
+            if i != j {
+                if c % stride == 0 {
+                    off.push(s[i][j]);
+                }
+                c += 1;
+            }
+        }
+    }
+    let base = median(off);
+    let best = median((0..n).map(|i| (0..n).filter(|&j| j != i).map(|j| s[i][j]).fold(f64::MIN, f64::max)).collect());
+    let span = (best - base).max(0.05);
+    s.iter().map(|r| r.iter().map(|x| (0.75 * (x - base) / span).clamp(0.0, 1.0)).collect()).collect()
+}
+
+/// The top three directions of how the rows differ (power iteration on the covariance), and each row projected on them.
+fn pca3(rows: &[Vec<f64>], rng: &mut Rng) -> Vec<V3> {
+    let m = rows.len();
+    if m == 0 {
+        return vec![];
+    }
+    let d = rows[0].len();
+    let mean: Vec<f64> = (0..d).map(|k| rows.iter().map(|r| r[k]).sum::<f64>() / m as f64).collect();
+    let x: Vec<Vec<f64>> = rows.iter().map(|r| r.iter().zip(&mean).map(|(a, b)| a - b).collect()).collect();
+    let mut comps: Vec<Vec<f64>> = vec![];
+    for _ in 0..3 {
+        let mut v: Vec<f64> = (0..d).map(|_| rng.gauss()).collect();
+        v = unit(&v);
+        for _ in 0..30 {
+            // w = Xt (X v)
+            let xv: Vec<f64> = x.iter().map(|r| dot(r, &v)).collect();
+            let mut w = vec![0.0; d];
+            for (r, c) in x.iter().zip(&xv) {
+                for k in 0..d {
+                    w[k] += r[k] * c;
+                }
+            }
+            for c in &comps {
+                let p = dot(&w, c);
+                for k in 0..d {
+                    w[k] -= p * c[k];
+                }
+            }
+            if norm(&w) < 1e-12 {
+                break;
+            }
+            v = unit(&w);
+        }
+        comps.push(v);
+    }
+    x.iter().map(|r| [dot(r, &comps[0]), dot(r, &comps[1]), dot(r, &comps[2])]).collect()
+}
+
+// ---------------------------------------------------------------- clusters
+fn kmeans(v: &[Vec<f64>], k: usize, rng: &mut Rng) -> (Vec<usize>, Vec<Vec<f64>>) {
+    let n = v.len();
+    let d = v[0].len();
+    let mut best: Option<(f64, Vec<usize>, Vec<Vec<f64>>)> = None;
+    for _ in 0..3 {
+        let mut c: Vec<Vec<f64>> = vec![v[rng.below(n)].clone()];
+        for _ in 1..k {
+            let w: Vec<f64> = v.iter().map(|x| (1.0 - c.iter().map(|ci| dot(x, ci)).fold(f64::MIN, f64::max)).max(0.0).powi(2)).collect();
+            c.push(v[rng.weighted(&w)].clone());
+        }
+        let mut c: Vec<Vec<f64>> = c.iter().map(|x| unit(x)).collect();
+        let assign = |c: &Vec<Vec<f64>>| -> Vec<usize> {
+            v.iter().map(|x| (0..k).max_by(|&a, &b| dot(x, &c[a]).partial_cmp(&dot(x, &c[b])).unwrap_or(std::cmp::Ordering::Equal)).unwrap()).collect()
+        };
+        for _ in 0..25 {
+            let lab = assign(&c);
+            for ci in 0..k {
+                let mut m = vec![0.0; d];
+                let mut cnt = 0;
+                for (x, &l) in v.iter().zip(&lab) {
+                    if l == ci {
+                        cnt += 1;
+                        for q in 0..d {
+                            m[q] += x[q];
+                        }
+                    }
+                }
+                if cnt > 0 {
+                    c[ci] = m;
+                }
+            }
+            c = c.iter().map(|x| unit(x)).collect();
+        }
+        let lab = assign(&c);
+        let score: f64 = v.iter().zip(&lab).map(|(x, &l)| dot(x, &c[l])).sum();
+        if best.as_ref().map(|b| score > b.0).unwrap_or(true) {
+            best = Some((score, lab, c));
+        }
+    }
+    let b = best.unwrap();
+    (b.1, b.2)
+}
+
+/// Dissolve clusters under GROUP_MIN into their next-nearest cluster.
+fn fix_small(v: &[Vec<f64>], lab: &mut [usize], c: &[Vec<f64>]) {
+    for _ in 0..3 {
+        let mut sizes = vec![0usize; c.len()];
+        for &l in lab.iter() {
+            sizes[l] += 1;
+        }
+        let small: HashSet<usize> = (0..c.len()).filter(|&i| sizes[i] > 0 && sizes[i] < GROUP_MIN).collect();
+        if small.is_empty() {
+            break;
+        }
+        for i in 0..lab.len() {
+            if small.contains(&lab[i]) {
+                lab[i] = (0..c.len()).filter(|ci| !small.contains(ci)).max_by(|&a, &b| dot(&v[i], &c[a]).partial_cmp(&dot(&v[i], &c[b])).unwrap_or(std::cmp::Ordering::Equal)).unwrap_or(lab[i]);
+            }
+        }
+    }
+}
+
+fn mean_unit(v: &[Vec<f64>], idx: &[usize]) -> Vec<f64> {
+    let d = v[0].len();
+    let mut m = vec![0.0; d];
+    for &i in idx {
+        for k in 0..d {
+            m[k] += v[i][k];
+        }
+    }
+    unit(&m)
+}
+
+/// A label per memory. Self-knowledge is one cluster of its own.
+fn cluster(v: &[Vec<f64>], ids: &[String], bonded: &[usize]) -> Vec<usize> {
+    let n = v.len();
+    let mut lab: Vec<Option<usize>> = vec![None; n];
+    let mut nxt = 0;
+    let mut taken = HashSet::new();
+    if bonded.len() >= GROUP_MIN {
+        for &b in bonded {
+            lab[b] = Some(nxt);
+            taken.insert(b);
+        }
+        nxt += 1;
+    }
+    let rest: Vec<usize> = (0..n).filter(|i| !taken.contains(i)).collect();
+    if rest.len() >= GROUP_MIN {
+        let k = if rest.len() < 2 * GROUP_MIN { 1 } else { ((rest.len() as f64 / TARGET_PER_GROUP).sqrt().round() as usize).clamp(1, MAX_GROUPS) };
+        let sub: Vec<usize> = if k > 1 {
+            let pv: Vec<Vec<f64>> = rest.iter().map(|&i| v[i].clone()).collect();
+            let pid: Vec<String> = rest.iter().map(|&i| ids[i].clone()).collect();
+            let (mut sub, c) = kmeans(&pv, k, &mut Rng::from_ids(&pid, "k"));
+            fix_small(&pv, &mut sub, &c);
+            sub
+        } else {
+            vec![0; rest.len()]
+        };
+        let mut used: Vec<usize> = sub.clone();
+        used.sort();
+        used.dedup();
+        for (pos, &i) in rest.iter().enumerate() {
+            lab[i] = Some(nxt + used.iter().position(|&u| u == sub[pos]).unwrap());
+        }
+        nxt += used.len();
+    }
+    if lab.iter().any(Option::is_none) {
+        if nxt == 0 {
+            return vec![0; n];
+        }
+        let cents: Vec<Vec<f64>> = (0..nxt).map(|c| mean_unit(v, &(0..n).filter(|&i| lab[i] == Some(c)).collect::<Vec<_>>())).collect();
+        for i in 0..n {
+            if lab[i].is_none() {
+                lab[i] = Some((0..nxt).max_by(|&a, &b| dot(&cents[a], &v[i]).partial_cmp(&dot(&cents[b], &v[i])).unwrap_or(std::cmp::Ordering::Equal)).unwrap());
+            }
+        }
+    }
+    lab.into_iter().map(|l| l.unwrap()).collect()
+}
+
+// ---------------------------------------------------------------- positions
+fn local_radius(count: usize) -> f64 {
+    0.17 * (count as f64).powf(1.0 / 3.0)
+}
+
+fn group_means(lab: &[usize], imp: &[f64], k: usize) -> Vec<f64> {
+    let mut sum = vec![0.0; k];
+    let mut cnt = vec![0usize; k];
+    for (i, &l) in lab.iter().enumerate() {
+        sum[l] += imp[i];
+        cnt[l] += 1;
+    }
+    (0..k).map(|c| if cnt[c] > 0 { sum[c] / cnt[c] as f64 } else { 0.0 }).collect()
+}
+
+/// Distance from the core of each constellation: as far out as its memories matter little.
+fn radii(lab: &[usize], imp: &[f64], k: usize) -> Vec<f64> {
+    let gm = group_means(lab, imp, k);
+    gm.iter().map(|m| (IMPORTANT_R + (EDGE_R - IMPORTANT_R) * (1.0 - m)).clamp(IMPORTANT_R + 0.15, EDGE_R)).collect()
+}
+
+/// One 3D centre per constellation: alike topics start next to each other (the top three directions of the
+/// centroids), then push apart until no two overlap, each held at the distance its importance asks for.
+fn place_groups(v: &[Vec<f64>], lab: &[usize], k: usize, imp: &[f64], rng: &mut Rng) -> (Vec<V3>, Vec<f64>, Vec<f64>) {
+    let cents: Vec<Vec<f64>> = (0..k).map(|c| mean_unit(v, &(0..v.len()).filter(|&i| lab[i] == c).collect::<Vec<_>>())).collect();
+    let mut counts = vec![0usize; k];
+    for &l in lab {
+        counts[l] += 1;
+    }
+    let r = radii(lab, imp, k);
+    let rad: Vec<f64> = counts.iter().map(|&c| local_radius(c)).collect();
+    if k == 1 {
+        return (vec![[0.0, 0.0, r[0]]], r, rad);
+    }
+    let d3 = pca3(&cents, rng);
+    let mut p: Vec<V3> = (0..k)
+        .map(|c| {
+            let q = [d3[c][0] + rng.gauss() * 0.02, d3[c][1] + rng.gauss() * 0.02, d3[c][2] + rng.gauss() * 0.02];
+            let l = len3(q) + 1e-9;
+            [q[0] / l * r[c], q[1] / l * r[c], q[2] / l * r[c]]
+        })
+        .collect();
+    let raw: Vec<Vec<f64>> = (0..k).map(|a| (0..k).map(|b| dot(&cents[a], &cents[b])).collect()).collect();
+    let sc = calibrate(&raw);
+    for step in 0..260 {
+        let cool = 1.0 - step as f64 / 260.0;
+        let mut f = vec![[0.0f64; 3]; k];
+        for a in 0..k {
+            for b in 0..k {
+                if a == b {
+                    continue;
+                }
+                let diff = [p[a][0] - p[b][0], p[a][1] - p[b][1], p[a][2] - p[b][2]];
+                let d = len3(diff) + 1e-6;
+                let want = (rad[a] + rad[b]) * 1.15 + 0.1;
+                let push = (want - d).max(0.0) * 0.5;
+                let pull = sc[a][b] * 0.06 * (d - want).max(0.0);
+                let s = push - pull;
+                for x in 0..3 {
+                    f[a][x] += diff[x] / d * s;
+                }
+            }
+            let rr = len3(p[a]) + 1e-6;
+            for x in 0..3 {
+                f[a][x] += p[a][x] / rr * (r[a] - rr) * 0.6;
+            }
+        }
+        for a in 0..k {
+            for x in 0..3 {
+                p[a][x] += f[a][x] * (0.5 * cool + 0.05);
+            }
+        }
+    }
+    (p, r, rad)
+}
+
+/// 3D offsets of one constellation's memories: the top three directions of how they differ, so memories that are
+/// alike land near each other; the biggest spread is the constellation's local radius.
+fn local_offsets(v: &[Vec<f64>], idx: &[usize], rad: f64, rng: &mut Rng) -> Vec<V3> {
+    if idx.len() == 1 {
+        return vec![[0.0; 3]];
+    }
+    let rows: Vec<Vec<f64>> = idx.iter().map(|&i| v[i].clone()).collect();
+    let d = pca3(&rows, rng);
+    let mut norms: Vec<f64> = d.iter().map(|x| len3(*x)).collect();
+    norms.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let p90 = norms[(((norms.len() - 1) as f64) * 0.9).round() as usize] + 1e-9;
+    d.iter().map(|x| [x[0] / p90 * rad, x[1] / p90 * rad, x[2] / p90 * rad]).collect()
+}
+
+fn group_frame(u: V3) -> (V3, V3) {
+    let a = if u[1].abs() < 0.9 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
+    let c = [u[1] * a[2] - u[2] * a[1], u[2] * a[0] - u[0] * a[2], u[0] * a[1] - u[1] * a[0]];
+    let l = len3(c);
+    let t1 = [c[0] / l, c[1] / l, c[2] / l];
+    let t2 = [u[1] * t1[2] - u[2] * t1[1], u[2] * t1[0] - u[0] * t1[2], u[0] * t1[1] - u[1] * t1[0]];
+    (t1, t2)
+}
+
+/// Short relaxation: linked memories come close (short lines), nothing sits on top of anything, each memory stays
+/// inside its constellation's reach, and the distance from the core follows importance.
+fn settle(p: &mut [V3], lab: &[usize], links: &[(usize, usize, f64, u8)], imp: &[f64], r: &[f64], steps: usize, movable: Option<&[bool]>) {
+    let n = p.len();
+    if n < 2 {
+        return;
+    }
+    let gm = group_means(lab, imp, r.len());
+    let want: Vec<f64> = (0..n).map(|i| (r[lab[i]] + (gm[lab[i]] - imp[i]).clamp(-0.45, 0.45)).max(MIN_R)).collect();
+    for step in 0..steps {
+        let cool = 1.0 - step as f64 / steps as f64;
+        let mut f = vec![[0.0f64; 3]; n];
+        for i in 0..n {
+            for j in i + 1..n {
+                let diff = [p[i][0] - p[j][0], p[i][1] - p[j][1], p[i][2] - p[j][2]];
+                let d = len3(diff) + 1e-6;
+                let push = 0.085 - d;
+                if push > 0.0 {
+                    let s = push * 0.6 / d;
+                    for x in 0..3 {
+                        f[i][x] += diff[x] * s;
+                        f[j][x] -= diff[x] * s;
+                    }
+                }
+            }
+        }
+        for &(a, b, w, _) in links {
+            let vec = [p[b][0] - p[a][0], p[b][1] - p[a][1], p[b][2] - p[a][2]];
+            let dist = len3(vec) + 1e-6;
+            let rest = 0.09 + 0.2 * (1.0 - w);
+            let s = (dist - rest) * (0.08 + 0.12 * w) / dist;
+            for x in 0..3 {
+                f[a][x] += vec[x] * s;
+                f[b][x] -= vec[x] * s;
+            }
+        }
+        for i in 0..n {
+            let rr = len3(p[i]) + 1e-6;
+            for x in 0..3 {
+                f[i][x] += p[i][x] / rr * (want[i] - rr) * 0.25;
+            }
+            if movable.map(|m| !m[i]).unwrap_or(false) {
+                continue;
+            }
+            let sl = len3(f[i]);
+            let scale = (0.5 * cool + 0.2) / (sl / 0.04).max(1.0);
+            for x in 0..3 {
+                p[i][x] += f[i][x] * scale;
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- lines
+/// Prim's spanning tree over idx by similarity: every memory joined to the figure by its strongest link.
+fn tree(idx: &[usize], s: &[Vec<f64>]) -> Vec<(usize, usize, f64)> {
+    let m = idx.len();
+    if m < 2 {
+        return vec![];
+    }
+    let mut inn = vec![false; m];
+    inn[0] = true;
+    let mut best: Vec<f64> = (0..m).map(|j| s[idx[0]][idx[j]]).collect();
+    let mut src = vec![0usize; m];
+    let mut edges = vec![];
+    for _ in 0..m - 1 {
+        let j = (0..m).filter(|&j| !inn[j]).max_by(|&a, &b| best[a].partial_cmp(&best[b]).unwrap_or(std::cmp::Ordering::Equal)).unwrap();
+        edges.push((idx[src[j]], idx[j], s[idx[src[j]]][idx[j]]));
+        inn[j] = true;
+        for q in 0..m {
+            if !inn[q] && s[idx[j]][idx[q]] > best[q] {
+                best[q] = s[idx[j]][idx[q]];
+                src[q] = j;
+            }
+        }
+    }
+    edges
+}
+
+fn make_links(s: &[Vec<f64>], lab: &[usize], k: usize, cs: &[Vec<f64>]) -> Vec<(usize, usize, f64, u8)> {
+    let mut links = vec![];
+    let mut seen = HashSet::new();
+    let mut add = |i: usize, j: usize, sim: f64, tier: u8, links: &mut Vec<(usize, usize, f64, u8)>| {
+        let key = (i.min(j), i.max(j));
+        if i == j || !seen.insert(key) {
+            return;
+        }
+        links.push((key.0, key.1, round3(sim), tier));
+    };
+    let members: Vec<Vec<usize>> = (0..k).map(|c| (0..lab.len()).filter(|&i| lab[i] == c).collect()).collect();
+    for idx in &members {
+        if idx.len() < 2 {
+            continue;
+        }
+        for (i, j, sim) in tree(idx, s) {
+            if sim >= TREE_MIN {
+                add(i, j, sim, 0, &mut links);
+            }
+        }
+        for &a in idx {
+            let mut order: Vec<usize> = idx.clone();
+            order.sort_by(|&x, &y| s[a][y].partial_cmp(&s[a][x]).unwrap_or(std::cmp::Ordering::Equal));
+            for &q in order.iter().take(EXTRA_PER_MEMORY + 1) {
+                if q != a && s[a][q] >= BRANCH_MIN {
+                    add(a, q, s[a][q], 1, &mut links);
+                }
+            }
+        }
+    }
+    for c in 0..k {
+        let mut order: Vec<usize> = (0..k).collect();
+        order.sort_by(|&x, &y| cs[c][y].partial_cmp(&cs[c][x]).unwrap_or(std::cmp::Ordering::Equal));
+        let near: Vec<usize> = order.into_iter().take(BRIDGES_PER_GROUP + 1).filter(|&d| d != c).take(BRIDGES_PER_GROUP).collect();
+        for d in near {
+            let mut top: Option<(usize, usize, f64)> = None;
+            for &a in &members[c] {
+                for &b in &members[d] {
+                    if top.map(|t| s[a][b] > t.2).unwrap_or(true) {
+                        top = Some((a, b, s[a][b]));
+                    }
+                }
+            }
+            if let Some((a, b, sim)) = top {
+                if sim >= BRIDGE_MIN {
+                    add(a, b, sim, 2, &mut links);
+                }
+            }
+        }
+    }
+    links
+}
+
+// ---------------------------------------------------------------- the whole map
+pub fn build(vectors: &[Vec<f32>], ids: &[String], importance: &[f64], bonded: &[usize], prev: Option<&State>) -> Layout {
+    let n = ids.len();
+    if n == 0 {
+        return Layout { pos: vec![], links: vec![], groups: vec![], member: vec![], state: State::default() };
+    }
+    let v: Vec<Vec<f64>> = vectors.iter().map(|x| unit(&x.iter().map(|f| *f as f64).collect::<Vec<_>>())).collect();
+    let mut raw: Vec<Vec<f64>> = (0..n).map(|i| (0..n).map(|j| if i == j { 0.0 } else { dot(&v[i], &v[j]) }).collect()).collect();
+    for i in 0..n {
+        raw[i][i] = 0.0;
+    }
+    let mut s = calibrate(&raw);
+    for &a in bonded {
+        for &b in bonded {
+            if a != b {
+                s[a][b] = s[a][b].max(SELF_BOND);
+            }
+        }
+    }
+    for i in 0..n {
+        s[i][i] = 0.0;
+    }
+    let imp: Vec<f64> = importance.iter().map(|x| x.clamp(0.0, 1.0)).collect();
+    let mut rng = Rng::from_ids(ids, "");
+
+    let known: Vec<usize> = (0..n).filter(|&i| prev.map(|p| p.pos.contains_key(&ids[i]) && p.label.contains_key(&ids[i])).unwrap_or(false)).collect();
+    let warm = prev.is_some() && known.len() as f64 >= WARM_START_SHARE * n as f64 && known.len() >= 8;
+    let lab: Vec<usize>;
+    let k;
+    if warm {
+        let p = prev.unwrap();
+        let k0 = known.iter().map(|&i| p.label[&ids[i]]).max().unwrap_or(0) + 1;
+        let mut tmp: Vec<Option<usize>> = vec![None; n];
+        for &i in &known {
+            tmp[i] = Some(p.label[&ids[i]]);
+        }
+        let cents: Vec<Option<Vec<f64>>> = (0..k0)
+            .map(|c| {
+                let m: Vec<usize> = known.iter().copied().filter(|&i| tmp[i] == Some(c)).collect();
+                if m.is_empty() { None } else { Some(mean_unit(&v, &m)) }
+            })
+            .collect();
+        for i in 0..n {
+            if tmp[i].is_none() {
+                tmp[i] = (0..k0).filter(|&c| cents[c].is_some()).max_by(|&a, &b| dot(cents[a].as_ref().unwrap(), &v[i]).partial_cmp(&dot(cents[b].as_ref().unwrap(), &v[i])).unwrap_or(std::cmp::Ordering::Equal));
+            }
+        }
+        let mut used: Vec<usize> = tmp.iter().map(|x| x.unwrap_or(0)).collect();
+        used.sort();
+        used.dedup();
+        lab = tmp.iter().map(|x| used.iter().position(|&u| u == x.unwrap_or(0)).unwrap()).collect();
+        k = used.len();
+    } else {
+        let l = cluster(&v, ids, bonded);
+        let mut used = l.clone();
+        used.sort();
+        used.dedup();
+        lab = l.iter().map(|c| used.iter().position(|u| u == c).unwrap()).collect();
+        k = used.len();
+    }
+
+    let cents: Vec<Vec<f64>> = (0..k).map(|c| mean_unit(&v, &(0..n).filter(|&i| lab[i] == c).collect::<Vec<_>>())).collect();
+    let mut cs = if k > 2 {
+        let craw: Vec<Vec<f64>> = (0..k).map(|a| (0..k).map(|b| dot(&cents[a], &cents[b])).collect()).collect();
+        calibrate(&craw)
+    } else {
+        vec![vec![0.0; k]; k]
+    };
+    for c in 0..k {
+        cs[c][c] = -1.0;
+    }
+    let links = make_links(&s, &lab, k, &cs);
+    let mut r = radii(&lab, &imp, k);
+
+    let mut p: Vec<V3>;
+    if warm {
+        let prevs = prev.unwrap();
+        let known_set: HashSet<usize> = known.iter().copied().collect();
+        p = vec![[0.0; 3]; n];
+        for &i in &known {
+            p[i] = prevs.pos[&ids[i]];
+        }
+        let newi: Vec<usize> = (0..n).filter(|i| !known_set.contains(i)).collect();
+        for &i in &newi {
+            // beside the closest relative already on the map
+            let j = known.iter().copied().max_by(|&a, &b| s[i][a].partial_cmp(&s[i][b]).unwrap_or(std::cmp::Ordering::Equal)).unwrap();
+            p[i] = [p[j][0] + rng.gauss() * 0.05, p[j][1] + rng.gauss() * 0.05, p[j][2] + rng.gauss() * 0.05];
+        }
+        if !newi.is_empty() {
+            let mut movable = vec![false; n];
+            for &i in &newi {
+                movable[i] = true;
+            }
+            let ls: Vec<_> = links.iter().copied().filter(|l| movable[l.0] || movable[l.1]).collect();
+            settle(&mut p, &lab, &ls, &imp, &r, 25, Some(&movable));
+        }
+        // the distance from the core follows importance, along each memory's own direction
+        let gm = group_means(&lab, &imp, k);
+        for i in 0..n {
+            let want = (r[lab[i]] + (gm[lab[i]] - imp[i]).clamp(-0.45, 0.45)).max(MIN_R);
+            let rr = len3(p[i]) + 1e-9;
+            let goal = if known_set.contains(&i) { rr + (want - prevs.want.get(&ids[i]).copied().unwrap_or(want)) } else { want };
+            let f = goal.max(MIN_R) / rr;
+            for x in 0..3 {
+                p[i][x] *= f;
+            }
+        }
+    } else {
+        let (centres, rr, rad) = place_groups(&v, &lab, k, &imp, &mut rng);
+        r = rr;
+        p = vec![[0.0; 3]; n];
+        let gm = group_means(&lab, &imp, k);
+        for c in 0..k {
+            let idx: Vec<usize> = (0..n).filter(|&i| lab[i] == c).collect();
+            let l = len3(centres[c]) + 1e-9;
+            let u = [centres[c][0] / l, centres[c][1] / l, centres[c][2] / l];
+            let (t1, t2) = group_frame(u);
+            let off = local_offsets(&v, &idx, rad[c], &mut rng);
+            for (q, &i) in idx.iter().enumerate() {
+                let radial = (gm[c] - imp[i]).clamp(-0.45, 0.45) + 0.25 * off[q][2];
+                for x in 0..3 {
+                    p[i][x] = centres[c][x] + off[q][0] * t1[x] + off[q][1] * t2[x] + radial * u[x];
+                }
+            }
+        }
+        let ls: Vec<_> = links.iter().copied().filter(|l| l.3 < 2).collect();
+        settle(&mut p, &lab, &ls, &imp, &r, 45, None);
+    }
+    for q in p.iter_mut() {
+        let l = len3(*q);
+        if l < MIN_R {
+            let f = MIN_R / l.max(1e-9);
+            for x in 0..3 {
+                q[x] *= f;
+            }
+        }
+    }
+
+    let bonded_set: HashSet<usize> = bonded.iter().copied().collect();
+    let mut groups = vec![];
+    let mut member = vec![-1i64; n];
+    for c in 0..k {
+        let idx: Vec<usize> = (0..n).filter(|&i| lab[i] == c).collect();
+        if idx.len() < GROUP_MIN {
+            continue;
+        }
+        let centre = *idx.iter().max_by(|&&a, &&b| {
+            let sa: f64 = idx.iter().map(|&q| s[a][q]).sum();
+            let sb: f64 = idx.iter().map(|&q| s[b][q]).sum();
+            sa.partial_cmp(&sb).unwrap_or(std::cmp::Ordering::Equal)
+        }).unwrap();
+        for &m in &idx {
+            member[m] = groups.len() as i64;
+        }
+        groups.push(Group { centre, count: idx.len(), bonded: idx.iter().filter(|m| bonded_set.contains(m)).count() * 2 > idx.len() });
+    }
+    let gm = group_means(&lab, &imp, k);
+    let mut state = State::default();
+    for i in 0..n {
+        let want = (r[lab[i]] + (gm[lab[i]] - imp[i]).clamp(-0.45, 0.45)).max(MIN_R);
+        state.pos.insert(ids[i].clone(), p[i]);
+        state.label.insert(ids[i].clone(), lab[i]);
+        state.want.insert(ids[i].clone(), want);
+    }
+    Layout { pos: p.iter().map(|q| [round3(q[0]), round3(q[1]), round3(q[2])]).collect(), links, groups, member, state }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Three topics, each a handful of memories whose vectors point the same way, plus a little noise.
+    fn topics(per: usize) -> (Vec<Vec<f32>>, Vec<String>, Vec<f64>) {
+        let mut rng = Rng(7);
+        let (mut vs, mut ids, mut imp) = (vec![], vec![], vec![]);
+        for t in 0..3 {
+            for m in 0..per {
+                let mut v = vec![0.0f32; 24];
+                v[t * 8] = 1.0;
+                v[t * 8 + 1 + m % 5] = 0.5;
+                for x in v.iter_mut() {
+                    *x += (rng.gauss() * 0.05) as f32;
+                }
+                vs.push(v);
+                ids.push(format!("t{t}-{m}"));
+                imp.push(0.3 + 0.1 * (m % 3) as f64);
+            }
+        }
+        (vs, ids, imp)
+    }
+
+    #[test]
+    fn topics_become_constellations_with_short_lines() {
+        let (v, ids, imp) = topics(10);
+        let l = build(&v, &ids, &imp, &[], None);
+        assert_eq!(l.pos.len(), 30);
+        for t in 0..3 {
+            let g: HashSet<i64> = (0..10).map(|m| l.member[t * 10 + m]).collect();
+            assert_eq!(g.len(), 1, "topic {t} split or merged");
+        }
+        for &(a, b, _, tier) in &l.links {
+            if tier < 2 {
+                assert_eq!(l.member[a], l.member[b], "a line crosses constellations");
+                let d = len3([l.pos[a][0] - l.pos[b][0], l.pos[a][1] - l.pos[b][1], l.pos[a][2] - l.pos[b][2]]);
+                assert!(d < 1.2, "a constellation line is {d} long");
+            }
+        }
+        assert!(l.pos.iter().all(|q| len3(*q) >= MIN_R - 0.01 && len3(*q) < 4.5));
+    }
+
+    #[test]
+    fn a_known_map_keeps_its_places() {
+        let (v, ids, imp) = topics(10);
+        let first = build(&v, &ids, &imp, &[], None);
+        let (mut v2, mut ids2, mut imp2) = (v.clone(), ids.clone(), imp.clone());
+        v2.push(v[0].clone());
+        ids2.push("new".into());
+        imp2.push(0.5);
+        let second = build(&v2, &ids2, &imp2, &[], Some(&first.state));
+        for i in 0..30 {
+            let d = len3([first.pos[i][0] - second.pos[i][0], first.pos[i][1] - second.pos[i][1], first.pos[i][2] - second.pos[i][2]]);
+            assert!(d < 0.2, "memory {i} moved {d}");
+        }
+    }
+
+    #[test]
+    fn small_and_empty_maps_do_not_panic() {
+        assert!(build(&[], &[], &[], &[], None).pos.is_empty());
+        let l = build(&[vec![1.0, 0.0]], &["a".into()], &[0.5], &[], None);
+        assert_eq!(l.pos.len(), 1);
+        let l = build(&[vec![1.0, 0.0], vec![0.9, 0.1], vec![0.0, 1.0]], &["a".into(), "b".into(), "c".into()], &[0.5; 3], &[], None);
+        assert_eq!(l.pos.len(), 3);
+    }
+
+    #[test]
+    fn self_knowledge_is_one_constellation() {
+        let (v, ids, imp) = topics(8);
+        let l = build(&v, &ids, &imp, &[0, 9, 17, 20], None);
+        let g = l.member[0];
+        assert!(g >= 0 && l.member[9] == g && l.member[17] == g && l.member[20] == g);
+        assert!(l.groups[g as usize].bonded);
+    }
+
+    /// Lumi's real 1,515-memory corpus (dumped to a scratch folder): `cargo test real_corpus -- --ignored --nocapture`
+    /// with LUMI_MIND_DUMP pointing at the folder holding mmdump.json and vecs.json.
+    #[test]
+    #[ignore]
+    fn real_corpus() {
+        let dir = std::env::var("LUMI_MIND_DUMP").expect("LUMI_MIND_DUMP");
+        let d: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(format!("{dir}/mmdump.json")).unwrap()).unwrap();
+        let vecs: Vec<Vec<f32>> = serde_json::from_str(&std::fs::read_to_string(format!("{dir}/vecs.json")).unwrap()).unwrap();
+        let ids: Vec<String> = d["ids"].as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect();
+        let imp: Vec<f64> = d["importance"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
+        let bonded: Vec<usize> = d["bonded"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as usize).collect();
+        let t = std::time::Instant::now();
+        let l = build(&vecs, &ids, &imp, &bonded, None);
+        let cold = t.elapsed();
+        let mut tiers = [0usize; 3];
+        let mut lens: Vec<f64> = vec![];
+        for &(a, b, _, tier) in &l.links {
+            tiers[tier as usize] += 1;
+            if tier < 2 {
+                lens.push(len3([l.pos[a][0] - l.pos[b][0], l.pos[a][1] - l.pos[b][1], l.pos[a][2] - l.pos[b][2]]));
+            }
+        }
+        lens.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let t = std::time::Instant::now();
+        let again = build(&vecs, &ids, &imp, &bonded, Some(&l.state));
+        println!("cold {:?}, warm {:?}; groups {}, links {:?}, tier0/1 length median {:.2} p90 {:.2}", cold, t.elapsed(), l.groups.len(), tiers, lens[lens.len() / 2], lens[lens.len() * 9 / 10]);
+        assert_eq!(again.pos.len(), ids.len());
+        assert!(lens[lens.len() * 9 / 10] < 0.6);
+    }
+}

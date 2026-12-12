@@ -5,6 +5,7 @@
 import { marked } from "marked";
 import { api, get, post, stream, esc, toast, hasToken } from "./api.js";
 import { createMindMap } from "./mind_map.js";
+import { mindHost } from "./mind_host.js";
 import { createRoom } from "./room.js";
 import { createCodeView } from "./code_view.js";
 import { createSystemView } from "./system_view.js";
@@ -223,7 +224,7 @@ export function applyLook(settings) {
   if (app.mapKey !== key) {
     app.map?.destroy();
     app.mapKey = key;
-    app.map = createMindMap($(".mind"), { threeUrl: "three", mode: "overlay", palette: palettes.mindPalette(p),
+    app.map = createMindMap($(".mind"), { ...mindHost, threeUrl: "three", mode: "overlay", palette: palettes.mindPalette(p),
       voiceLevel: () => app.room?.voiceLevel() || 0, onClose: () => setFocus(false) });
     // the overlay's close button means "back to the split view" here; the split button would be redundant
     mindPoll.restart();
@@ -277,8 +278,8 @@ const mindPoll = (() => {
   let timers = [], cursor = null;
   const BACKLOG_S = 20;
   async function graph() {
-    try { app.map?.feed({ self: { online: true, version: app.state?.version, graph: await get("/api/mind/graph"), activity: {} } }); }
-    catch { app.map?.feed({ self: { online: false, graph: {}, activity: {} } }); }
+    try { app.map?.feed({ lumi: { online: true, version: app.state?.version, graph: await get("/api/mind/graph"), activity: {} } }); }
+    catch { app.map?.feed({ lumi: { online: false, graph: {}, activity: {} } }); }
   }
   async function nodes() {
     try {

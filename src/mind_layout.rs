@@ -23,6 +23,8 @@ const IMPORTANT_R: f64 = 1.45;
 const EDGE_R: f64 = 3.1;
 const MIN_R: f64 = 1.42; // nothing sits nearer: the shells (standing memories, self-knowledge) fill the middle
 const GROUP_MIN: usize = 3;
+const RANK_SHARE: f64 = 0.85; // how much of a memory's depth is its importance rank over the whole map (an even shell)
+const TYPICAL_WEIGHT: f64 = 0.55; // how much 'typical of its constellation' counts against importance in that rank
 const SPREAD: f64 = 0.05; // how hard constellations push each other apart over the shell
 const TREE_STRONG: f64 = 0.3; // a spanning-tree line weaker than this is drawn only when its constellation is in focus
 const REST_LINE_MAX: f64 = 0.5; // longest line a constellation shows at rest
@@ -41,8 +43,8 @@ const SHARE_MAX: f64 = 0.2; // ...for at most this share of the memories
 const BRANCH_DEGREE: usize = 3; // most lines one memory takes inside its own constellation
 const WARM_START_SHARE: f64 = 0.8;
 const SELF_BOND: f64 = 0.6;
-const MAX_PATCH: f64 = 0.55; // a small mind's few constellations stay compact, not huge
-const COVER: f64 = 0.72; // share of the shell's surface the constellations' patches cover
+const MAX_PATCH: f64 = 0.85; // a small mind's few constellations stay compact, not huge
+const COVER: f64 = 0.8; // share of the shell's surface the constellations' patches cover
 
 type V3 = [f64; 3];
 
@@ -89,6 +91,7 @@ pub struct State {
     pub pos: HashMap<String, V3>,
     pub label: HashMap<String, usize>,
     pub want: HashMap<String, f64>,
+    pub tz: HashMap<String, f64>,
 }
 
 pub struct Group {
@@ -323,7 +326,7 @@ fn cluster(v: &[Vec<f64>], ids: &[String], bonded: &[usize]) -> Vec<usize> {
 // ---------------------------------------------------------------- positions
 /// Angular radius of each constellation's patch of the shell: its area follows how many memories it holds.
 fn patch_angle(counts: &[usize]) -> Vec<f64> {
-    let w: Vec<f64> = counts.iter().map(|&c| (c as f64).powf(0.85)).collect();
+    let w: Vec<f64> = counts.iter().map(|&c| (c as f64).powf(1.2)).collect(); // big constellations take more than their share of room
     let tot: f64 = w.iter().sum();
     w.iter().map(|x| (1.0 - COVER * 4.0 * std::f64::consts::PI * x / tot / (2.0 * std::f64::consts::PI)).clamp(-1.0, 1.0).acos().min(MAX_PATCH)).collect()
 }
@@ -438,15 +441,61 @@ fn group_frame(u: V3) -> (V3, V3) {
     (t1, t2)
 }
 
+/// How typical each memory is of its constellation, as a z-score (high = right at its heart).
+fn typical(v: &[Vec<f64>], lab: &[usize], k: usize) -> Vec<f64> {
+    let mut z = vec![0.0; v.len()];
+    for c in 0..k {
+        let idx: Vec<usize> = (0..v.len()).filter(|&i| lab[i] == c).collect();
+        if idx.len() < 2 {
+            continue;
+        }
+        let cu = mean_unit(v, &idx);
+        let t: Vec<f64> = idx.iter().map(|&i| dot(&v[i], &cu)).collect();
+        let mean = t.iter().sum::<f64>() / t.len() as f64;
+        let sd = (t.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / t.len() as f64).sqrt() + 1e-9;
+        for (q, &i) in idx.iter().enumerate() {
+            z[i] = ((t[q] - mean) / sd).clamp(-1.8, 1.8);
+        }
+    }
+    z
+}
+
+/// Where each memory wants to sit from the core. Mostly its importance RANK over the whole map, spread evenly between
+/// the nearest and farthest shell, so depth varies a lot and the shell stays evenly filled; the rest is its
+/// constellation's own distance and its importance against that constellation's average.
+fn want_radii(lab: &[usize], imp: &[f64], r: &[f64], ids: &[String], tz: &[f64]) -> Vec<f64> {
+    let n = imp.len();
+    let jit: Vec<f64> = ids
+        .iter()
+        .map(|i| {
+            let h = sha1_smol::Sha1::from(i.as_str()).digest().to_string();
+            (u64::from_str_radix(&h[..6], 16).unwrap_or(0) as f64 / 16777215.0 - 0.5) * 0.02
+        })
+        .collect();
+    let key: Vec<f64> = (0..n).map(|i| imp[i] + TYPICAL_WEIGHT * tz[i] + jit[i]).collect();
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&a, &b| key[b].partial_cmp(&key[a]).unwrap_or(std::cmp::Ordering::Equal));
+    let mut rank = vec![0usize; n];
+    for (pos, &i) in order.iter().enumerate() {
+        rank[i] = pos; // 0 = nearest the core: important, then typical
+    }
+    let gm = group_means(lab, imp, r.len());
+    (0..n)
+        .map(|i| {
+            let rank_r = IMPORTANT_R + 0.05 + (EDGE_R - IMPORTANT_R - 0.05) * rank[i] as f64 / (n.max(2) - 1) as f64;
+            let own = r[lab[i]] + (gm[lab[i]] - imp[i]).clamp(-0.45, 0.45);
+            (RANK_SHARE * rank_r + (1.0 - RANK_SHARE) * own).max(MIN_R)
+        })
+        .collect()
+}
+
 /// Short relaxation: linked memories come close (short lines), nothing sits on top of anything, each memory stays
 /// inside its constellation's reach, and the distance from the core follows importance.
-fn settle(p: &mut [V3], lab: &[usize], links: &[(usize, usize, f64, u8)], imp: &[f64], r: &[f64], steps: usize, movable: Option<&[bool]>, anchor: Option<&[V3]>) {
+fn settle(p: &mut [V3], lab: &[usize], links: &[(usize, usize, f64, u8)], imp: &[f64], r: &[f64], steps: usize, movable: Option<&[bool]>, anchor: Option<&[V3]>, want: &[f64]) {
     let n = p.len();
     if n < 2 {
         return;
     }
-    let gm = group_means(lab, imp, r.len());
-    let want: Vec<f64> = (0..n).map(|i| (r[lab[i]] + (gm[lab[i]] - imp[i]).clamp(-0.45, 0.45)).max(MIN_R)).collect();
     for step in 0..steps {
         let cool = 1.0 - step as f64 / steps as f64;
         let mut f = vec![[0.0f64; 3]; n];
@@ -687,6 +736,16 @@ pub fn build(vectors: &[Vec<f32>], ids: &[String], importance: &[f64], bonded: &
 
     let also_raw = if k > 1 { shared_memories(&v, &lab, k) } else { HashMap::new() };
     let mut links = make_links(&s, &lab, k, &also_raw);
+    let mut tz = typical(&v, &lab, k);
+    if warm {
+        // what is already on the map keeps the typicality it had, so adding a memory doesn't reshuffle the depths
+        let old = &prev.unwrap().tz;
+        for i in 0..n {
+            if let Some(t) = old.get(&ids[i]) {
+                tz[i] = *t;
+            }
+        }
+    }
     let mut r = radii(&lab, &imp, k);
 
     let mut p: Vec<V3>;
@@ -709,12 +768,13 @@ pub fn build(vectors: &[Vec<f32>], ids: &[String], importance: &[f64], bonded: &
                 movable[i] = true;
             }
             let ls: Vec<_> = links.iter().copied().filter(|l| movable[l.0] || movable[l.1]).collect();
-            settle(&mut p, &lab, &ls, &imp, &r, 25, Some(&movable), None);
+            let want = want_radii(&lab, &imp, &r, ids, &tz);
+            settle(&mut p, &lab, &ls, &imp, &r, 25, Some(&movable), None, &want);
         }
         // the distance from the core follows importance, along each memory's own direction
-        let gm = group_means(&lab, &imp, k);
+        let wants = want_radii(&lab, &imp, &r, ids, &tz);
         for i in 0..n {
-            let want = (r[lab[i]] + (gm[lab[i]] - imp[i]).clamp(-0.45, 0.45)).max(MIN_R);
+            let want = wants[i];
             let rr = len3(p[i]) + 1e-9;
             let goal = if known_set.contains(&i) { rr + (want - prevs.want.get(&ids[i]).copied().unwrap_or(want)) } else { want };
             let f = goal.max(MIN_R) / rr;
@@ -726,24 +786,19 @@ pub fn build(vectors: &[Vec<f32>], ids: &[String], importance: &[f64], bonded: &
         let (dirs, rr, theta) = place_groups(&v, &lab, k, &imp, &mut rng);
         r = rr;
         p = vec![[0.0; 3]; n];
-        let gm = group_means(&lab, &imp, k);
+        let want0 = want_radii(&lab, &imp, &r, ids, &tz);
         for c in 0..k {
             let idx: Vec<usize> = (0..n).filter(|&i| lab[i] == c).collect();
             let (t1, t2) = group_frame(dirs[c]);
             let q = patch_coords(&v, &idx, &mut rng);
             let reach = theta[c].tan() * 0.9;
-            let cu = mean_unit(&v, &idx);
-            let typ: Vec<f64> = idx.iter().map(|&i| dot(&v[i], &cu)).collect();
-            let mean = typ.iter().sum::<f64>() / typ.len() as f64;
-            let sd = (typ.iter().map(|t| (t - mean).powi(2)).sum::<f64>() / typ.len() as f64).sqrt() + 1e-9;
-            let z: Vec<f64> = typ.iter().map(|t| ((t - mean) / sd).clamp(-1.5, 1.5)).collect();
             for (m, &i) in idx.iter().enumerate() {
                 let mut d = [0.0; 3];
                 for x in 0..3 {
                     d[x] = dirs[c][x] + (q[m][0] * t1[x] + q[m][1] * t2[x]) * reach;
                 }
                 let l = len3(d) + 1e-9;
-                let rad = (r[c] + (gm[c] - imp[i]).clamp(-0.45, 0.45) - 0.1 * z[m]).max(MIN_R); // typical of its topic: a little nearer the core
+                let rad = want0[i];
                 for x in 0..3 {
                     p[i][x] = d[x] / l * rad;
                 }
@@ -763,7 +818,7 @@ pub fn build(vectors: &[Vec<f32>], ids: &[String], importance: &[f64], bonded: &
         }
         let ls: Vec<_> = links.iter().copied().filter(|l| l.3 < 2).collect();
         let anchor = p.clone();
-        settle(&mut p, &lab, &ls, &imp, &r, 30, None, Some(&anchor));
+        settle(&mut p, &lab, &ls, &imp, &r, 30, None, Some(&anchor), &want0);
     }
     for q in p.iter_mut() {
         let l = len3(*q);
@@ -803,10 +858,11 @@ pub fn build(vectors: &[Vec<f32>], ids: &[String], importance: &[f64], bonded: &
         }
         groups.push(Group { centre, count: idx.len(), bonded: idx.iter().filter(|m| bonded_set.contains(m)).count() * 2 > idx.len() });
     }
-    let gm = group_means(&lab, &imp, k);
+    let wants = want_radii(&lab, &imp, &r, ids, &tz);
     let mut state = State::default();
     for i in 0..n {
-        let want = (r[lab[i]] + (gm[lab[i]] - imp[i]).clamp(-0.45, 0.45)).max(MIN_R);
+        let want = wants[i];
+        state.tz.insert(ids[i].clone(), tz[i]);
         state.pos.insert(ids[i].clone(), p[i]);
         state.label.insert(ids[i].clone(), lab[i]);
         state.want.insert(ids[i].clone(), want);
@@ -944,6 +1000,6 @@ mod tests {
         let again = build(&vecs, &ids, &imp, &bonded, Some(&l.state));
         println!("cold {:?}, warm {:?}; groups {}, links {:?}, tier0/1 length median {:.2} p90 {:.2}", cold, t.elapsed(), l.groups.len(), tiers, lens[lens.len() / 2], lens[lens.len() * 9 / 10]);
         assert_eq!(again.pos.len(), ids.len());
-        assert!(lens[lens.len() * 9 / 10] < 0.8);
+        assert!(lens[lens.len() * 9 / 10] < 1.2);
     }
 }

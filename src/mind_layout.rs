@@ -23,8 +23,11 @@ const IMPORTANT_R: f64 = 1.45;
 const EDGE_R: f64 = 3.1;
 const MIN_R: f64 = 1.42; // nothing sits nearer: the shells (standing memories, self-knowledge) fill the middle
 const GROUP_MIN: usize = 3;
-const RANK_SHARE: f64 = 0.85; // how much of a memory's depth is its importance rank over the whole map (an even shell)
-const TYPICAL_WEIGHT: f64 = 0.55; // how much 'typical of its constellation' counts against importance in that rank
+const SHELL_INSET: f64 = 0.18; // how far in from the inner and outer limit a shell's middle sits
+const DEPTH_IN_SHELL: f64 = 0.22; // how far a constellation's memories spread in depth either side of its middle
+const DEPTH_STEP: f64 = 0.12; // most a known memory's depth changes in one rebuild
+const LAYER_OVERLAP: f64 = 0.5; // how far apart in direction two constellations at different depths need to be, relative to ones at the same depth
+const TYPICAL_WEIGHT: f64 = 0.3; // how much 'typical of its constellation' counts against importance in that rank
 const SPREAD: f64 = 0.05; // how hard constellations push each other apart over the shell
 const TREE_STRONG: f64 = 0.3; // a spanning-tree line weaker than this is drawn only when its constellation is in focus
 const REST_LINE_MAX: f64 = 0.5; // longest line a constellation shows at rest
@@ -328,7 +331,13 @@ fn cluster(v: &[Vec<f64>], ids: &[String], bonded: &[usize]) -> Vec<usize> {
 fn patch_angle(counts: &[usize]) -> Vec<f64> {
     let w: Vec<f64> = counts.iter().map(|&c| (c as f64).powf(1.2)).collect(); // big constellations take more than their share of room
     let tot: f64 = w.iter().sum();
-    w.iter().map(|x| (1.0 - COVER * 4.0 * std::f64::consts::PI * x / tot / (2.0 * std::f64::consts::PI)).clamp(-1.0, 1.0).acos().min(MAX_PATCH)).collect()
+    w.iter()
+        .zip(counts)
+        .map(|(x, &c)| {
+            let cap = MAX_PATCH.min(0.25 + 0.04 * (c as f64).sqrt()); // a small constellation stays compact
+            (1.0 - COVER * 4.0 * std::f64::consts::PI * x / tot / (2.0 * std::f64::consts::PI)).clamp(-1.0, 1.0).acos().min(cap)
+        })
+        .collect()
 }
 
 fn group_means(lab: &[usize], imp: &[f64], k: usize) -> Vec<f64> {
@@ -341,10 +350,26 @@ fn group_means(lab: &[usize], imp: &[f64], k: usize) -> Vec<f64> {
     (0..k).map(|c| if cnt[c] > 0 { sum[c] / cnt[c] as f64 } else { 0.0 }).collect()
 }
 
-/// Distance from the core of each constellation: as far out as its memories matter little.
+/// Distance from the core of each constellation, as a whole: the constellations are ranked by how much their memories
+/// matter and spread evenly over the shell (by memory count, so the shell is evenly filled), the most important nearest
+/// the core. Each one is a shell of its own, not a cluster.
 fn radii(lab: &[usize], imp: &[f64], k: usize) -> Vec<f64> {
     let gm = group_means(lab, imp, k);
-    gm.iter().map(|m| (IMPORTANT_R + (EDGE_R - IMPORTANT_R) * (1.0 - m)).clamp(IMPORTANT_R + 0.15, EDGE_R)).collect()
+    let mut cnt = vec![0.0f64; k];
+    for &l in lab {
+        cnt[l] += 1.0;
+    }
+    let total: f64 = cnt.iter().sum::<f64>().max(1.0);
+    let mut order: Vec<usize> = (0..k).collect();
+    order.sort_by(|&a, &b| gm[b].partial_cmp(&gm[a]).unwrap_or(std::cmp::Ordering::Equal));
+    let mut out = vec![0.0; k];
+    let mut before = 0.0;
+    for &c in &order {
+        let share = (before + cnt[c] / 2.0) / total; // where its middle falls, 0..1
+        out[c] = IMPORTANT_R + SHELL_INSET + (EDGE_R - IMPORTANT_R - 2.0 * SHELL_INSET) * share;
+        before += cnt[c];
+    }
+    out
 }
 
 /// One direction per constellation on the shell round the core. Alike topics start next to each other (the top three
@@ -382,7 +407,9 @@ fn place_groups(v: &[Vec<f64>], lab: &[usize], k: usize, imp: &[f64], rng: &mut 
                 let diff = [u[a][0] - u[b][0], u[a][1] - u[b][1], u[a][2] - u[b][2]];
                 let dn = len3(diff) + 1e-6;
                 let ang = dot(&u[a], &u[b]).clamp(-1.0, 1.0).acos();
-                let gap = (theta[a] + theta[b]) * 1.08;
+                // constellations at clearly different depths may overlap in direction: separate shells, one behind the other
+                let layer = 1.0 - LAYER_OVERLAP * ((r[a] - r[b]).abs() / 0.8).min(1.0);
+                let gap = (theta[a] + theta[b]) * 1.08 * layer;
                 let s = (gap - ang).max(0.0) - sc[a][b] * 0.05 * (ang - gap).max(0.0);
                 // an even spread: every constellation pushes on every other (more for the big ones)
                 let spread = SPREAD * (counts[b] as f64).sqrt() / (dn * dn * dn);
@@ -460,33 +487,31 @@ fn typical(v: &[Vec<f64>], lab: &[usize], k: usize) -> Vec<f64> {
     z
 }
 
-/// Where each memory wants to sit from the core. Mostly its importance RANK over the whole map, spread evenly between
-/// the nearest and farthest shell, so depth varies a lot and the shell stays evenly filled; the rest is its
-/// constellation's own distance and its importance against that constellation's average.
+/// Where each memory wants to sit from the core: its constellation's depth, plus a modest spread inside it (important
+/// and typical memories a little nearer the core, the fringe a little farther).
 fn want_radii(lab: &[usize], imp: &[f64], r: &[f64], ids: &[String], tz: &[f64]) -> Vec<f64> {
     let n = imp.len();
-    let jit: Vec<f64> = ids
-        .iter()
+    let key: Vec<f64> = (0..n)
         .map(|i| {
-            let h = sha1_smol::Sha1::from(i.as_str()).digest().to_string();
-            (u64::from_str_radix(&h[..6], 16).unwrap_or(0) as f64 / 16777215.0 - 0.5) * 0.02
+            let h = sha1_smol::Sha1::from(ids[i].as_str()).digest().to_string();
+            let jit = (u64::from_str_radix(&h[..6], 16).unwrap_or(0) as f64 / 16777215.0 - 0.5) * 0.02;
+            imp[i] + TYPICAL_WEIGHT * tz[i] + jit
         })
         .collect();
-    let key: Vec<f64> = (0..n).map(|i| imp[i] + TYPICAL_WEIGHT * tz[i] + jit[i]).collect();
-    let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by(|&a, &b| key[b].partial_cmp(&key[a]).unwrap_or(std::cmp::Ordering::Equal));
-    let mut rank = vec![0usize; n];
-    for (pos, &i) in order.iter().enumerate() {
-        rank[i] = pos; // 0 = nearest the core: important, then typical
+    let mut out = vec![MIN_R; n];
+    for c in 0..r.len() {
+        let mut idx: Vec<usize> = (0..n).filter(|&i| lab[i] == c).collect();
+        if idx.is_empty() {
+            continue;
+        }
+        idx.sort_by(|&a, &b| key[b].partial_cmp(&key[a]).unwrap_or(std::cmp::Ordering::Equal));
+        let m = (idx.len().max(2) - 1) as f64;
+        for (pos, &i) in idx.iter().enumerate() {
+            // 0 = the heart of it, 1 = the fringe
+            out[i] = (r[c] + DEPTH_IN_SHELL * (pos as f64 / m - 0.5) * 2.0).max(MIN_R);
+        }
     }
-    let gm = group_means(lab, imp, r.len());
-    (0..n)
-        .map(|i| {
-            let rank_r = IMPORTANT_R + 0.05 + (EDGE_R - IMPORTANT_R - 0.05) * rank[i] as f64 / (n.max(2) - 1) as f64;
-            let own = r[lab[i]] + (gm[lab[i]] - imp[i]).clamp(-0.45, 0.45);
-            (RANK_SHARE * rank_r + (1.0 - RANK_SHARE) * own).max(MIN_R)
-        })
-        .collect()
+    out
 }
 
 /// Short relaxation: linked memories come close (short lines), nothing sits on top of anything, each memory stays
@@ -749,6 +774,7 @@ pub fn build(vectors: &[Vec<f32>], ids: &[String], importance: &[f64], bonded: &
     let mut r = radii(&lab, &imp, k);
 
     let mut p: Vec<V3>;
+    let mut applied: Vec<f64> = vec![];
     if warm {
         let prevs = prev.unwrap();
         let known_set: HashSet<usize> = known.iter().copied().collect();
@@ -773,10 +799,20 @@ pub fn build(vectors: &[Vec<f32>], ids: &[String], importance: &[f64], bonded: &
         }
         // the distance from the core follows importance, along each memory's own direction
         let wants = want_radii(&lab, &imp, &r, ids, &tz);
+        applied = wants.clone();
         for i in 0..n {
             let want = wants[i];
             let rr = len3(p[i]) + 1e-9;
-            let goal = if known_set.contains(&i) { rr + (want - prevs.want.get(&ids[i]).copied().unwrap_or(want)) } else { want };
+            // known memories drift toward where they belong by at most DEPTH_STEP a rebuild; new ones go straight there
+            let goal = if known_set.contains(&i) {
+                let before = prevs.want.get(&ids[i]).copied().unwrap_or(want);
+                let step = (want - before).clamp(-DEPTH_STEP, DEPTH_STEP);
+                applied[i] = before + step;
+                rr + step
+            } else {
+                applied[i] = want;
+                want
+            };
             let f = goal.max(MIN_R) / rr;
             for x in 0..3 {
                 p[i][x] *= f;
@@ -858,7 +894,7 @@ pub fn build(vectors: &[Vec<f32>], ids: &[String], importance: &[f64], bonded: &
         }
         groups.push(Group { centre, count: idx.len(), bonded: idx.iter().filter(|m| bonded_set.contains(m)).count() * 2 > idx.len() });
     }
-    let wants = want_radii(&lab, &imp, &r, ids, &tz);
+    let wants = if warm { applied.clone() } else { want_radii(&lab, &imp, &r, ids, &tz) };
     let mut state = State::default();
     for i in 0..n {
         let want = wants[i];

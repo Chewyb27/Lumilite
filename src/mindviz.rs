@@ -9,7 +9,7 @@
 //! important it is. Tightly linked groups become named constellations (named by the words they share).
 
 use crate::settings::s;
-use crate::{events, local_server, mind_store, persona, settings, strata, sys};
+use crate::{embeddings, events, local_server, mind_store, persona, settings, strata, sys};
 use regex::Regex;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -186,18 +186,29 @@ fn tfidf(texts: &[String]) -> Vec<HashMap<usize, f64>> {
         .collect()
 }
 
+/// The similarity matrix: cosine between embedded texts when an embedding host is up, TF-IDF word overlap
+/// otherwise (same floor-then-improve shape as recall()). Either way the result feeds links(), groups() and the
+/// layout, so the sphere stays a sphere -- only which memories sit near which changes. Embedded vectors come from
+/// the same cache recall() uses (embeddings::embed_entries), so a memory is embedded once for both.
 fn similarity(texts: &[String], bonded: &[usize]) -> Vec<Vec<f64>> {
-    let vecs = tfidf(texts);
-    let n = vecs.len();
-    let mut s = vec![vec![0.0; n]; n];
-    for i in 0..n {
-        for j in i + 1..n {
-            let (small, big) = if vecs[i].len() < vecs[j].len() { (&vecs[i], &vecs[j]) } else { (&vecs[j], &vecs[i]) };
-            let v: f64 = small.iter().map(|(k, x)| x * big.get(k).unwrap_or(&0.0)).sum();
-            s[i][j] = v;
-            s[j][i] = v;
+    let n = texts.len();
+    let s = match embedded_similarity(texts) {
+        Some(s) => s,
+        None => {
+            let vecs = tfidf(texts);
+            let mut s = vec![vec![0.0; n]; n];
+            for i in 0..n {
+                for j in i + 1..n {
+                    let (small, big) = if vecs[i].len() < vecs[j].len() { (&vecs[i], &vecs[j]) } else { (&vecs[j], &vecs[i]) };
+                    let v: f64 = small.iter().map(|(k, x)| x * big.get(k).unwrap_or(&0.0)).sum();
+                    s[i][j] = v;
+                    s[j][i] = v;
+                }
+            }
+            s
         }
-    }
+    };
+    let mut s = s;
     for &a in bonded {
         for &b in bonded {
             if a != b {
@@ -206,6 +217,37 @@ fn similarity(texts: &[String], bonded: &[usize]) -> Vec<Vec<f64>> {
         }
     }
     s
+}
+
+/// Cosine similarity between embedded texts via the shared vector cache, or None when embeddings are off or no
+/// host answers -- then similarity() falls back to TF-IDF. One embed call for the whole matrix.
+fn embedded_similarity(texts: &[String]) -> Option<Vec<Vec<f64>>> {
+    let cfg = crate::settings::load().get("embedding").cloned().unwrap_or(json!({}));
+    if !cfg.get("enabled").and_then(Value::as_bool).unwrap_or(false) || texts.is_empty() {
+        return None;
+    }
+    let entries: HashMap<String, String> = texts.iter().enumerate()
+        .map(|(i, t)| (i.to_string(), t.clone()))
+        .collect();
+    let cache = embeddings::embed_entries(&cfg, &entries);
+    let mut vecs: Vec<Vec<f32>> = Vec::with_capacity(texts.len());
+    for i in 0..texts.len() {
+        let v = cache.get(&embeddings::content_hash(&texts[i]))?;
+        vecs.push(v.clone());
+    }
+    let mut s = vec![vec![0.0; texts.len()]; texts.len()];
+    for i in 0..texts.len() {
+        for j in i + 1..texts.len() {
+            let mut dot = 0.0f64; let mut na = 0.0f64; let mut nb = 0.0f64;
+            for (x, y) in vecs[i].iter().zip(vecs[j].iter()) {
+                dot += (*x * *y) as f64; na += (*x * *x) as f64; nb += (*y * *y) as f64;
+            }
+            let v = if na <= 0.0 || nb <= 0.0 { 0.0 } else { dot / (na.sqrt() * nb.sqrt()) };
+            s[i][j] = v;
+            s[j][i] = v;
+        }
+    }
+    Some(s)
 }
 
 fn links(s: &[Vec<f64>]) -> Vec<(usize, usize, f64)> {

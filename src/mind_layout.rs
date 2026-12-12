@@ -26,10 +26,15 @@ const GROUP_MIN: usize = 3;
 const TARGET_PER_GROUP: f64 = 2.0;
 const MAX_GROUPS: usize = 40;
 const TREE_MIN: f64 = 0.12;
-const BRANCH_MIN: f64 = 0.32;
+const BRANCH_MIN: f64 = 0.42;
 const BRIDGE_MIN: f64 = 0.45;
 const EXTRA_PER_MEMORY: usize = 1;
-const BRIDGES_PER_GROUP: usize = 2;
+const BRIDGE_REACH: f64 = 1.5; // longest bridge drawn
+const BRIDGE_PAIR_MAX: usize = 4; // bridges between any two constellations
+const BRIDGE_TOTAL: f64 = 0.12; // bridges in all, as a share of the memories
+const SHARE_MARGIN: f64 = 0.04; // a memory this close to a second constellation belongs to both
+const SHARE_MAX: f64 = 0.2; // ...for at most this share of the memories
+const BRANCH_DEGREE: usize = 4; // most lines one memory takes inside its own constellation
 const WARM_START_SHARE: f64 = 0.8;
 const SELF_BOND: f64 = 0.6;
 const MAX_PATCH: f64 = 0.55; // a small mind's few constellations stay compact, not huge
@@ -94,6 +99,8 @@ pub struct Layout {
     pub links: Vec<(usize, usize, f64, u8)>,
     pub groups: Vec<Group>,
     pub member: Vec<i64>,
+    /// memory -> the other constellations (final numbering) it also belongs to
+    pub also: HashMap<usize, Vec<usize>>,
     pub state: State,
 }
 
@@ -507,64 +514,115 @@ fn tree(idx: &[usize], s: &[Vec<f64>]) -> Vec<(usize, usize, f64)> {
     edges
 }
 
-fn make_links(s: &[Vec<f64>], lab: &[usize], k: usize, cs: &[Vec<f64>]) -> Vec<(usize, usize, f64, u8)> {
+/// [i, j, similarity, tier]. Tier 0/1 stay inside a constellation. Tier 2 joins constellations: any two memories of
+/// different constellations that are alike enough (each memory takes at most one), and every memory that belongs to a
+/// second constellation joins the closest of that one's memories.
+fn make_links(s: &[Vec<f64>], lab: &[usize], k: usize, also: &HashMap<usize, Vec<usize>>) -> Vec<(usize, usize, f64, u8)> {
+    let n = lab.len();
     let mut links = vec![];
     let mut seen = HashSet::new();
-    let mut add = |i: usize, j: usize, sim: f64, tier: u8, links: &mut Vec<(usize, usize, f64, u8)>| {
+    let mut deg = vec![0usize; n];
+    let mut add = |i: usize, j: usize, sim: f64, tier: u8, links: &mut Vec<(usize, usize, f64, u8)>, deg: &mut Vec<usize>| -> bool {
         let key = (i.min(j), i.max(j));
         if i == j || !seen.insert(key) {
-            return;
+            return false;
         }
         links.push((key.0, key.1, round3(sim), tier));
+        deg[i] += 1;
+        deg[j] += 1;
+        true
     };
-    let members: Vec<Vec<usize>> = (0..k).map(|c| (0..lab.len()).filter(|&i| lab[i] == c).collect()).collect();
+    let members: Vec<Vec<usize>> = (0..k).map(|c| (0..n).filter(|&i| lab[i] == c).collect()).collect();
     for idx in &members {
         if idx.len() < 2 {
             continue;
         }
         for (i, j, sim) in tree(idx, s) {
             if sim >= TREE_MIN {
-                add(i, j, sim, 0, &mut links);
+                add(i, j, sim, 0, &mut links, &mut deg);
             }
         }
+        let mut cand: Vec<(f64, usize, usize)> = vec![];
         for &a in idx {
             let mut order: Vec<usize> = idx.clone();
             order.sort_by(|&x, &y| s[a][y].partial_cmp(&s[a][x]).unwrap_or(std::cmp::Ordering::Equal));
             for &q in order.iter().take(EXTRA_PER_MEMORY + 1) {
                 if q != a && s[a][q] >= BRANCH_MIN {
-                    add(a, q, s[a][q], 1, &mut links);
+                    cand.push((s[a][q], a, q));
+                }
+            }
+        }
+        cand.sort_by(|x, y| y.0.partial_cmp(&x.0).unwrap_or(std::cmp::Ordering::Equal)); // strongest first, nobody takes more than a few
+        for (sim, a, q) in cand {
+            if deg[a] < BRANCH_DEGREE && deg[q] < BRANCH_DEGREE {
+                add(a, q, sim, 1, &mut links, &mut deg);
+            }
+        }
+    }
+    let mut shared: Vec<(&usize, &Vec<usize>)> = also.iter().collect();
+    shared.sort();
+    for (&i, extra) in shared {
+        for &g in extra {
+            let mut idd = members[g].clone();
+            idd.sort_by(|&x, &y| s[i][y].partial_cmp(&s[i][x]).unwrap_or(std::cmp::Ordering::Equal));
+            for &j in idd.iter().take(2) {
+                if s[i][j] >= BRANCH_MIN {
+                    add(i, j, s[i][j], 2, &mut links, &mut deg);
                 }
             }
         }
     }
-    for c in 0..k {
-        let mut order: Vec<usize> = (0..k).collect();
-        order.sort_by(|&x, &y| cs[c][y].partial_cmp(&cs[c][x]).unwrap_or(std::cmp::Ordering::Equal));
-        let near: Vec<usize> = order.into_iter().take(BRIDGES_PER_GROUP + 1).filter(|&d| d != c).take(BRIDGES_PER_GROUP).collect();
-        for d in near {
-            let mut top: Option<(usize, usize, f64)> = None;
-            for &a in &members[c] {
-                for &b in &members[d] {
-                    if top.map(|t| s[a][b] > t.2).unwrap_or(true) {
-                        top = Some((a, b, s[a][b]));
-                    }
-                }
+    // the bridges: the most alike pairs across constellations
+    let mut cross: Vec<(f64, usize, usize)> = vec![];
+    for i in 0..n {
+        for j in i + 1..n {
+            if lab[i] != lab[j] && s[i][j] >= BRIDGE_MIN {
+                cross.push((s[i][j], i, j));
             }
-            if let Some((a, b, sim)) = top {
-                if sim >= BRIDGE_MIN {
-                    add(a, b, sim, 2, &mut links);
-                }
-            }
+        }
+    }
+    cross.sort_by(|x, y| y.0.partial_cmp(&x.0).unwrap_or(std::cmp::Ordering::Equal));
+    let budget = k.max((BRIDGE_TOTAL * n as f64) as usize);
+    let mut per_pair: HashMap<(usize, usize), usize> = HashMap::new();
+    let mut taken = vec![false; n];
+    let mut made = 0;
+    for (v, i, j) in cross {
+        if made >= budget {
+            break;
+        }
+        let pair = (lab[i].min(lab[j]), lab[i].max(lab[j]));
+        if taken[i] || taken[j] || per_pair.get(&pair).copied().unwrap_or(0) >= BRIDGE_PAIR_MAX {
+            continue;
+        }
+        if add(i, j, v, 2, &mut links, &mut deg) {
+            *per_pair.entry(pair).or_insert(0) += 1;
+            taken[i] = true;
+            taken[j] = true;
+            made += 1;
         }
     }
     links
+}
+
+/// The memories that sit about as close to another constellation as to their own: they belong to both.
+fn shared_memories(v: &[Vec<f64>], lab: &[usize], k: usize) -> HashMap<usize, Vec<usize>> {
+    let cents: Vec<Vec<f64>> = (0..k).map(|c| mean_unit(v, &(0..v.len()).filter(|&i| lab[i] == c).collect::<Vec<_>>())).collect();
+    let mut cand: Vec<(f64, usize, usize)> = vec![];
+    for i in 0..v.len() {
+        let own = dot(&v[i], &cents[lab[i]]);
+        let (other, best) = (0..k).filter(|&c| c != lab[i]).map(|c| (c, dot(&v[i], &cents[c]))).fold((0, f64::MIN), |a, b| if b.1 > a.1 { b } else { a });
+        cand.push((own - best, i, other));
+    }
+    cand.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    let cap = (SHARE_MAX * v.len() as f64) as usize;
+    cand.into_iter().take(cap).filter(|c| c.0 < SHARE_MARGIN).map(|(_, i, o)| (i, vec![o])).collect()
 }
 
 // ---------------------------------------------------------------- the whole map
 pub fn build(vectors: &[Vec<f32>], ids: &[String], importance: &[f64], bonded: &[usize], prev: Option<&State>) -> Layout {
     let n = ids.len();
     if n == 0 {
-        return Layout { pos: vec![], links: vec![], groups: vec![], member: vec![], state: State::default() };
+        return Layout { pos: vec![], links: vec![], groups: vec![], member: vec![], also: HashMap::new(), state: State::default() };
     }
     let v: Vec<Vec<f64>> = vectors.iter().map(|x| unit(&x.iter().map(|f| *f as f64).collect::<Vec<_>>())).collect();
     let mut raw: Vec<Vec<f64>> = (0..n).map(|i| (0..n).map(|j| if i == j { 0.0 } else { dot(&v[i], &v[j]) }).collect()).collect();
@@ -621,17 +679,8 @@ pub fn build(vectors: &[Vec<f32>], ids: &[String], importance: &[f64], bonded: &
         k = used.len();
     }
 
-    let cents: Vec<Vec<f64>> = (0..k).map(|c| mean_unit(&v, &(0..n).filter(|&i| lab[i] == c).collect::<Vec<_>>())).collect();
-    let mut cs = if k > 2 {
-        let craw: Vec<Vec<f64>> = (0..k).map(|a| (0..k).map(|b| dot(&cents[a], &cents[b])).collect()).collect();
-        calibrate(&craw)
-    } else {
-        vec![vec![0.0; k]; k]
-    };
-    for c in 0..k {
-        cs[c][c] = -1.0;
-    }
-    let links = make_links(&s, &lab, k, &cs);
+    let also_raw = if k > 1 { shared_memories(&v, &lab, k) } else { HashMap::new() };
+    let mut links = make_links(&s, &lab, k, &also_raw);
     let mut r = radii(&lab, &imp, k);
 
     let mut p: Vec<V3>;
@@ -677,16 +726,33 @@ pub fn build(vectors: &[Vec<f32>], ids: &[String], importance: &[f64], bonded: &
             let (t1, t2) = group_frame(dirs[c]);
             let q = patch_coords(&v, &idx, &mut rng);
             let reach = theta[c].tan() * 0.9;
+            let cu = mean_unit(&v, &idx);
+            let typ: Vec<f64> = idx.iter().map(|&i| dot(&v[i], &cu)).collect();
+            let mean = typ.iter().sum::<f64>() / typ.len() as f64;
+            let sd = (typ.iter().map(|t| (t - mean).powi(2)).sum::<f64>() / typ.len() as f64).sqrt() + 1e-9;
+            let z: Vec<f64> = typ.iter().map(|t| ((t - mean) / sd).clamp(-1.5, 1.5)).collect();
             for (m, &i) in idx.iter().enumerate() {
                 let mut d = [0.0; 3];
                 for x in 0..3 {
                     d[x] = dirs[c][x] + (q[m][0] * t1[x] + q[m][1] * t2[x]) * reach;
                 }
                 let l = len3(d) + 1e-9;
-                let rad = (r[c] + (gm[c] - imp[i]).clamp(-0.45, 0.45) + 0.12 * q[m][2]).max(MIN_R);
+                let rad = (r[c] + (gm[c] - imp[i]).clamp(-0.45, 0.45) - 0.1 * z[m]).max(MIN_R); // typical of its topic: a little nearer the core
                 for x in 0..3 {
                     p[i][x] = d[x] / l * rad;
                 }
+            }
+        }
+        for (&i, extra) in &also_raw {
+            // a memory in two constellations sits toward the seam between them
+            let l = len3(p[i]) + 1e-9;
+            let mut d = [0.0; 3];
+            for x in 0..3 {
+                d[x] = p[i][x] / l * 0.6 + dirs[extra[0]][x] * 0.4;
+            }
+            let dl = len3(d) + 1e-9;
+            for x in 0..3 {
+                p[i][x] = d[x] / dl * l;
             }
         }
         let ls: Vec<_> = links.iter().copied().filter(|l| l.3 < 2).collect();
@@ -703,8 +769,11 @@ pub fn build(vectors: &[Vec<f32>], ids: &[String], importance: &[f64], bonded: &
         }
     }
 
+    // a bridge that would run right across the map reads as a tangle: only neighbouring constellations are joined
+    links.retain(|l| l.3 < 2 || len3([p[l.0][0] - p[l.1][0], p[l.0][1] - p[l.1][1], p[l.0][2] - p[l.1][2]]) <= BRIDGE_REACH);
     let bonded_set: HashSet<usize> = bonded.iter().copied().collect();
     let mut groups = vec![];
+    let mut gnum: HashMap<usize, usize> = HashMap::new();
     let mut member = vec![-1i64; n];
     for c in 0..k {
         let idx: Vec<usize> = (0..n).filter(|&i| lab[i] == c).collect();
@@ -716,6 +785,7 @@ pub fn build(vectors: &[Vec<f32>], ids: &[String], importance: &[f64], bonded: &
             let sb: f64 = idx.iter().map(|&q| s[b][q]).sum();
             sa.partial_cmp(&sb).unwrap_or(std::cmp::Ordering::Equal)
         }).unwrap();
+        gnum.insert(c, groups.len());
         for &m in &idx {
             member[m] = groups.len() as i64;
         }
@@ -729,7 +799,16 @@ pub fn build(vectors: &[Vec<f32>], ids: &[String], importance: &[f64], bonded: &
         state.label.insert(ids[i].clone(), lab[i]);
         state.want.insert(ids[i].clone(), want);
     }
-    Layout { pos: p.iter().map(|q| [round3(q[0]), round3(q[1]), round3(q[2])]).collect(), links, groups, member, state }
+    let mut also: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (i, gs) in also_raw {
+        if gnum.contains_key(&lab[i]) {
+            let f: Vec<usize> = gs.iter().filter_map(|g| gnum.get(g).copied()).collect();
+            if !f.is_empty() {
+                also.insert(i, f);
+            }
+        }
+    }
+    Layout { pos: p.iter().map(|q| [round3(q[0]), round3(q[1]), round3(q[2])]).collect(), links, groups, member, also, state }
 }
 
 #[cfg(test)]
@@ -806,6 +885,24 @@ mod tests {
         let g = l.member[0];
         assert!(g >= 0 && l.member[9] == g && l.member[17] == g && l.member[20] == g);
         assert!(l.groups[g as usize].bonded);
+    }
+
+    #[test]
+    fn a_memory_between_two_topics_belongs_to_both() {
+        let (mut v, _, _) = topics(10);
+        let mut mix = vec![0.0f32; 24];
+        for x in 0..24 {
+            let m0: f32 = (0..10).map(|q| v[q][x]).sum::<f32>() / 10.0;
+            let m1: f32 = (10..20).map(|q| v[q][x]).sum::<f32>() / 10.0;
+            mix[x] = 0.85 * m0 + m1; // about as much one topic as the other
+        }
+        v.push(mix);
+        let mut lab: Vec<usize> = (0..30).map(|i| i / 10).collect();
+        lab.push(0);
+        let dense: Vec<Vec<f64>> = v.iter().map(|x| unit(&x.iter().map(|f| *f as f64).collect::<Vec<_>>())).collect();
+        let also = shared_memories(&dense, &lab, 3);
+        assert_eq!(also.get(&30), Some(&vec![1usize]), "it belongs to its second topic too");
+        assert!(also.len() <= 6, "only the memories between topics are shared");
     }
 
     /// Lumi's real 1,515-memory corpus (dumped to a scratch folder): `cargo test real_corpus -- --ignored --nocapture`

@@ -387,7 +387,7 @@ const FACE_MAX_SIDE = 0.75;
 // its whole figure. At rest each draws just its backbone (the spanning tree, tier 0) dimly; the extra pairs (tier 1),
 // the closed faces and the bridges to neighbouring topics (tier 2) come up with focus, and while one is hovered every
 // other constellation's lines, faces, stars and name dim to FOCUS_DIM of what they were.
-const FOCUS_REST = [0.55, 0.1, 0.0, 0.2];        // resting brightness of tier 0, tier 1, tier 2 lines, and faces
+const FOCUS_REST = [0.55, 0.12, 0.4, 0.2];        // resting brightness of tier 0, tier 1, tier 2 lines, and faces
 const FOCUS_DIM = 0.18, FOCUS_STAR_DIM = 0.5, FOCUS_EASE = 7;
 // ...times FACE_DEPTH[0] for a face of the least important memories, out at the edge, up to FACE_DEPTH[1] for the most
 // important, near the core: as her map fills, the faces she has most of (the edge's) stay quiet.
@@ -644,7 +644,10 @@ function layout(data) {
       labelPos: out.map((v) => v * (dist + 0.22)),
     };
   });
-  for (const n of list) n.group = groups[n.grp] || null;
+  for (const n of list) {
+    n.group = groups[n.grp] || null;
+    n.alsoGroups = (n.also || []).map((g) => groups[g]).filter((g) => g && g !== n.group);   // a memory can belong to more than one
+  }
   return groups;
 }
 
@@ -2110,7 +2113,7 @@ export function createMindMap(host, opts = {}) {
       conversation: "conversation", moment: "part of a conversation", person: say("someone she knows"), song: say("a song she sings"),
       video: "watched together", sitting: "one sitting of a video", game: "game night", topic: "talked about with Aria & Ciel",
       trait: `personality · ${n.section || "trait"}` }[n.store] || n.store;
-    const bits = [kind, n.count > 1 ? `${n.count} notes` : "", when, n.group ? `near “${n.group.name}”` : ""].filter(Boolean);
+    const bits = [kind, n.count > 1 ? `${n.count} notes` : "", when, n.group ? `near “${[n.group, ...(n.alsoGroups || [])].map((g) => g.name).join("” and “")}”` : ""].filter(Boolean);
     tipEl.innerHTML = `<b>${esc(n.label || n.id)}</b>${n.detail && n.detail !== n.label ? `<p>${esc(n.detail)}</p>` : ""}<span>${esc(bits.join(" · "))}</span>`;
     // a star you can act on: the host jumps to its row (Lumilite's Her-mind view)
     if (opts.onOpenEntry && (opts.openEntryStores || ["memory", "kb", "thought"]).includes(n.store)) {
@@ -2448,7 +2451,8 @@ export function createMindMap(host, opts = {}) {
           glow[n.i] *= 1 - SHELL_BACK * clamp01(back);
         }
         if (n.group && !n.onSphere && focusMix > 0.01) {   // out of focus dims, the focused one swells a little
-          glow[n.i] *= 1 - (1 - FOCUS_STAR_DIM) * focusMix * (1 - n.group.hov) + 0.3 * n.group.hov;
+          const gh = n.alsoGroups.reduce((m, g) => Math.max(m, g.hov), n.group.hov);   // lit while any of its constellations is
+          glow[n.i] *= 1 - (1 - FOCUS_STAR_DIM) * focusMix * (1 - gh) + 0.3 * gh;
         }
         size[n.i] = n.baseSize * (1 + (n.onSphere ? 0.35 : 1.2) * h);
         if (n.group && h > n.group.heat) n.group.heat = h;

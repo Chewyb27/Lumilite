@@ -51,6 +51,7 @@ struct Cache {
     links: Vec<(usize, usize, f64, u8)>,
     groups: Vec<Value>,
     member: Vec<i64>,
+    also: HashMap<usize, Vec<usize>>,
     state: mind_layout::State,
 }
 static CACHE: LazyLock<Mutex<Option<Cache>>> = LazyLock::new(|| Mutex::new(None));
@@ -349,7 +350,7 @@ pub fn nodes() -> Value {
     if stale_rev || upgrade {
         let bonded: Vec<usize> = raw.iter().enumerate().filter(|(_, r)| r.about_self).map(|(i, _)| i).collect();
         let c = if raw.is_empty() {
-            Cache { rev: rev.clone(), basis: "tfidf", pos: vec![], links: vec![], groups: vec![], member: vec![], state: Default::default() }
+            Cache { rev: rev.clone(), basis: "tfidf", pos: vec![], links: vec![], groups: vec![], member: vec![], also: HashMap::new(), state: Default::default() }
         } else {
             let ids: Vec<String> = raw.iter().map(|r| r.node["id"].as_str().unwrap_or("").to_string()).collect();
             // a map on embeddings that loses them for a moment (host down) keeps what it has
@@ -367,7 +368,7 @@ pub fn nodes() -> Value {
             for ((g, lg), members) in gs.iter_mut().zip(&lay.groups).zip(&members_of) {
                 g["name"] = json!(if lg.bonded { "Self".to_string() } else { name_group(&raw, members) });
             }
-            Cache { rev: rev.clone(), basis, pos: lay.pos, links: lay.links, groups: gs, member: lay.member, state: lay.state }
+            Cache { rev: rev.clone(), basis, pos: lay.pos, links: lay.links, groups: gs, member: lay.member, also: lay.also, state: lay.state }
         };
         *cache = Some(c);
     }
@@ -381,6 +382,9 @@ pub fn nodes() -> Value {
             n["recalls"] = json!(recalls.get(n["id"].as_str().unwrap_or("")).map(|x| x.0).unwrap_or(0));
             n["pos"] = json!(c.pos.get(i).copied().unwrap_or([0.0, 0.0, 0.0]));
             n["grp"] = json!(c.member.get(i).copied().unwrap_or(-1));
+            if let Some(a) = c.also.get(&i) {
+                n["also"] = json!(a); // the other constellations it belongs to
+            }
             n
         })
         .collect();

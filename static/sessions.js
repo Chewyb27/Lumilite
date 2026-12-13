@@ -93,6 +93,11 @@ export async function refreshSessions() {
   render();
 }
 
+/** The active conversation's saved folder, for the workspace picker to start from (""). */
+export function activeWorkspace() {
+  return data.conversations.find((c) => c.id === data.active)?.workspace || "";
+}
+
 async function open(id) {
   if (id === data.active) return;
   // a reply still coming in this conversation carries on in the background; coming back shows it again

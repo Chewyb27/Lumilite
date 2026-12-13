@@ -487,10 +487,12 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
                 }
             }
             settings::update(&json!({"workspace": path, "recent_workspaces": recent})).map_err(bad)?;
+            // the folder belongs to the conversation being worked in; settings keeps a copy as the fallback
+            conversations::set_workspace(&path);
             ok(state())
         }
         (Get, ["git", "status"]) => {
-            let ws = s(&settings::load(), &["workspace"]).to_string();
+            let ws = conversations::effective();
             if !gitdrv::is_repo(&ws) {
                 ok(json!({"repo": false}))
             } else {
@@ -523,7 +525,7 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
             }
             // the turn belongs to this character and conversation, and carries on if the window switches away
             let character = paths::window_character();
-            let ws = s(&settings::load(), &["workspace"]).to_string();
+            let ws = conversations::effective();
             let turn = turns::begin(&character, &conversations::active_id(), &ws).map_err(bad)?;
             let t = turn.clone();
             std::thread::spawn(move || {
@@ -549,12 +551,12 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
         // ------------------------------------------------ the code tab: open any workspace file
         (Get, ["file"]) => {
             let rel = q.get("path").map(String::as_str).unwrap_or("");
-            let ws = s(&settings::load(), &["workspace"]).to_string();
+            let ws = conversations::effective();
             let content = tools::read_for_editor(&ws, rel).map_err(bad)?;
             ok(json!({"path": rel, "content": content}))
         }
         (Get, ["files"]) => {
-            let ws = s(&settings::load(), &["workspace"]).to_string();
+            let ws = conversations::effective();
             ok(json!({"files": tools::workspace_files(&ws, 20_000)}))
         }
         // ------------------------------------------------ language servers: errors and type colours (lsp.rs)
@@ -594,7 +596,7 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
             if rel.is_empty() {
                 return Err(bad("no file"));
             }
-            let ws = s(&settings::load(), &["workspace"]).to_string();
+            let ws = conversations::effective();
             if ws.is_empty() {
                 return Err(bad("no workspace is open"));
             }
@@ -682,7 +684,8 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
         (Post, ["conversations", id, "activate"]) => {
             // a turn running in the conversation left carries on in the background (turns.rs)
             let item = conversations::activate(id).ok_or_else(|| err(404, "no such conversation"))?;
-            // back to the folder this conversation was working in, if it is still there
+            // back to the folder this conversation was working in, if it is still there (settings keeps the copy
+            // so endpoints outside a conversation still fall back to something)
             let ws = item["workspace"].as_str().unwrap_or("");
             if !ws.is_empty() && Path::new(ws).is_dir() && ws != s(&settings::load(), &["workspace"]) {
                 let _ = settings::update(&json!({"workspace": ws}));
@@ -1014,7 +1017,10 @@ fn candidate() -> PathBuf {
 
 pub fn state() -> Value {
     let st = settings::load();
-    let ws = s(&st, &["workspace"]).to_string();
+    // the folder the window is working in belongs to the active conversation; settings only fills in when it has none
+    let ws = conversations::effective();
+    let mut st = st;
+    st["workspace"] = json!(ws);
     let exists = !ws.is_empty() && Path::new(&ws).is_dir();
     let is_repo = exists && gitdrv::is_repo(&ws);
     json!({

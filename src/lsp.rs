@@ -611,7 +611,7 @@ fn running(id: &str) -> Option<Arc<Conn>> {
 
 // ---------------------------------------------------------------- what the code tab asks
 fn workspace() -> String {
-    settings::s(&settings::load(), &["workspace"]).to_string()
+    crate::conversations::effective()
 }
 
 /// Does a C/C++ workspace need a compile database clangd can't work without (an Unreal project)?

@@ -113,6 +113,36 @@ fn current_workspace() -> String {
     settings::s(&settings::load(), &["workspace"]).to_string()
 }
 
+/// The workspace the window is working in: the active conversation's folder, falling back to settings when it has
+/// none of its own yet. Every endpoint that works on "the workspace" goes through here.
+pub fn effective() -> String {
+    let ws = {
+        let _g = LOCK.lock().unwrap();
+        let ix = read_index();
+        ix["items"].as_array().into_iter().flatten()
+            .find(|i| i["id"] == ix["active"].as_str().unwrap_or(""))
+            .and_then(|i| i["workspace"].as_str().filter(|w| !w.is_empty()).map(String::from))
+            .unwrap_or_default()
+    };
+    if !ws.is_empty() {
+        return ws;
+    }
+    settings::s(&settings::load(), &["workspace"]).to_string()
+}
+
+/// Set the active conversation's folder. Keeps a copy in settings as the fallback for installs and conversations
+/// without one of their own.
+pub fn set_workspace(path: &str) {
+    let _g = LOCK.lock().unwrap();
+    let mut ix = read_index();
+    let active = ix["active"].as_str().unwrap_or("").to_string();
+    if let Some(item) = ix["items"].as_array_mut().and_then(|a| a.iter_mut().find(|i| i["id"] == active)) {
+        item["workspace"] = json!(path);
+        write_index(&ix);
+    }
+    let _ = settings::update(&json!({"workspace": path}));
+}
+
 fn new_item(title: &str) -> Value {
     let now = sys::now();
     json!({"id": sys::hex_id(10), "title": title, "created_at": now, "updated_at": now, "count": 0, "workspace": current_workspace(), "named": false})

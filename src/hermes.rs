@@ -321,10 +321,10 @@ pub fn run(text: &str, history: &str, st: &Value, recalled: &[Value], emit: &Emi
             }
             let _ = gw.rpc("config.set", json!({"key": "model", "value": parts.join(" "), "session_id": session}));
         }
-        let ws = s(st, &["workspace"]);
-        let preamble = persona::system_prompt(st, ws, recalled, false, false);
+        let ws = crate::conversations::effective();
+        let preamble = persona::system_prompt(st, &ws, recalled, false, false);
         let hist = if history.is_empty() { String::new() } else { format!("\n\n[CONVERSATION SO FAR -- earlier messages in this chat, not something just said]\n{history}") };
-        let prompt = format!("[WHO YOU ARE -- speak as this character throughout]\n{preamble}\n\n[WORKSPACE] {}{hist}\n\n[YOUR USER SAYS]\n{text}", if ws.is_empty() { "(none)" } else { ws });
+        let prompt = format!("[WHO YOU ARE -- speak as this character throughout]\n{preamble}\n\n[WORKSPACE] {}{hist}\n\n[YOUR USER SAYS]\n{text}", if ws.is_empty() { "(none)" } else { ws.as_str() });
         events::emit("agent", json!({"type": "prompt"}));
         emit(json!({"type": "phase", "phase": "reading", "why": "message", "model": if model.is_empty() { "Hermes" } else { model }}));
         gw.rpc("prompt.submit", json!({"session_id": session, "text": prompt}))?;

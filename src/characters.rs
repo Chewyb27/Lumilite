@@ -21,11 +21,12 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-/// The settings that belong to a character (the rest of settings.json is shared).
+/// The settings that belong to a character (the rest of settings.json is shared). The workspace is not one of them:
+/// it belongs to the conversation being worked in (conversations.rs); her folder is only a starting point.
 pub const CHAR_KEYS: &[&str] =
-    &["name", "pronouns", "personality_seed", "coding_traits", "notes", "palette", "avatar", "tagline", "preset", "provider", "workspace", "recent_workspaces"];
-/// Kept in settings.json too, as the default for a character who hasn't chosen her own (the model, the workspace).
-pub const SHARED_DEFAULTS: &[&str] = &["provider", "workspace", "recent_workspaces"];
+    &["name", "pronouns", "personality_seed", "coding_traits", "notes", "palette", "avatar", "tagline", "preset", "provider"];
+/// Kept in settings.json too, as the default for a character who hasn't chosen her own (the model).
+pub const SHARED_DEFAULTS: &[&str] = &["provider"];
 /// ...and these parts of "voice" (the engine and autoplay are shared).
 pub const CHAR_VOICE: &[&str] = &["reference", "design_prompt", "fish_reference_id"];
 

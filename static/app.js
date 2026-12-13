@@ -17,7 +17,7 @@ import { openSetup } from "./setup.js";
 import { openSettings } from "./settings.js";
 import { createAttachments, renderAttachments } from "./attachments.js";
 import { startTask, loadDurations, toolLabel, resultLine, fmtDuration, commandExpectMs, writingExpectMs, samplesFor, recordDuration, estimateMs } from "./task_bubbles.js";
-import { initSessions, refreshSessions } from "./sessions.js";
+import { initSessions, refreshSessions, activeWorkspace } from "./sessions.js";
 import { createContextMeter } from "./context_meter.js";
 import { playApprovalCue, playTaskDoneCue } from "./cues.js";
 
@@ -1117,10 +1117,12 @@ function setPanel(p, save = true) {
 // ---------------------------------------------------------------- start
 async function pickWorkspace() {
   let path = "";
-  try { path = (await post("/api/pick-folder", { title: `Folder for ${aiName()} to work in`, start: app.state?.settings.workspace || "" })).path; }
-  catch { path = prompt(`Folder for ${aiName()} to work in:`, app.state?.settings.workspace || "") || ""; }
+  // the folder belongs to this conversation: start from what it saved, not the character's
+  const start = activeWorkspace() || app.state?.settings.workspace || "";
+  try { path = (await post("/api/pick-folder", { title: `Folder for ${aiName()} to work in`, start })).path; }
+  catch { path = prompt(`Folder for ${aiName()} to work in:`, start) || ""; }
   if (!path) return;
-  try { await post("/api/workspace", { path }); await refresh(); toast("Workspace set."); }
+  try { await post("/api/workspace", { path }); await refresh(); await refreshSessions(); toast("Workspace set for this conversation."); }
   catch (e) { toast(e.message); }
 }
 
@@ -1198,6 +1200,7 @@ async function start() {
   });
   $(".stop").addEventListener("click", () => post("/api/chat/stop", { turn: following?.turn || "" }).catch(() => {}));
   $(".ws").addEventListener("click", pickWorkspace);
+    $(".ws").title += " The folder belongs to this conversation.";
   $(".settings-btn").addEventListener("click", () => openSettings());
   initCharacterMenu({ state: () => app.state, openSettings: (t) => openSettings(t) });
   watchTurns();
@@ -1207,7 +1210,7 @@ async function start() {
   setTimeout(checkUpdate, 8000);
   setInterval(checkUpdate, 4 * 3600 * 1000);
   $(".git-pill").addEventListener("click", () => openGit({
-    workspace: app.state?.settings?.workspace || "",
+    workspace: app.state?.workspace?.path || app.state?.settings?.workspace || "",
     ask: (text) => { const ta = $(".composer-input"); ta.value = text; $(".composer").requestSubmit(); },
     onChange: () => refresh().catch(() => {}),
     openSettings: () => openSettings("git"),

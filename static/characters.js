@@ -87,7 +87,7 @@ export async function charactersForm(el, st) {
     el.innerHTML = `
       <h3>Characters</h3>
       <p class="lead">Each character has her own name, personality, memories, conversations, look, avatar, voice and model
-        (Settings → Brain, while she's active). Keys, approvals, git level and workspace are shared. Switch from the name
+        (Settings → Brain, while she's active). Keys, approvals and git level are shared; the workspace folder belongs to each conversation, not to her. Switch from the name
         in the top bar.</p>
       <div class="list">${list.characters.map((c) => `
         <div class="item ch-row${c.active ? " on" : ""}" data-id="${esc(c.id)}">${swatch(c, st)}

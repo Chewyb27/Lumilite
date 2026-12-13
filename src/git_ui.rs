@@ -238,13 +238,13 @@ fn norm(p: &str) -> String {
 pub fn known_repos() -> Vec<String> {
     let st = settings::load();
     let mut out: Vec<String> = vec![];
-    let ws = s(&st, &["workspace"]).to_string();
+    let ws = crate::conversations::effective();
     let mut add = |p: &str| {
         if !p.is_empty() && Path::new(p).join(".git").exists() && !out.iter().any(|x| norm(x) == norm(p)) {
             out.push(p.to_string());
         }
     };
-    add(&ws);
+    add(&crate::conversations::effective());
     for list in [&st["recent_workspaces"], &st["git_repos"]] {
         for p in list.as_array().into_iter().flatten().filter_map(Value::as_str) {
             add(p);
@@ -254,7 +254,7 @@ pub fn known_repos() -> Vec<String> {
 }
 
 fn repo_path(p: &str) -> R<PathBuf> {
-    let p = if p.trim().is_empty() { s(&settings::load(), &["workspace"]).to_string() } else { p.to_string() };
+    let p = if p.trim().is_empty() { crate::conversations::effective() } else { p.to_string() };
     if p.is_empty() {
         return Err(ge("Pick a repository (or a workspace folder that is one) first."));
     }
@@ -576,7 +576,7 @@ fn act(b: &Value) -> R<Value> {
                     Err(e) => json!({"path": p, "name": Path::new(p).file_name().map(|n| n.to_string_lossy().to_string()), "error": e.message}),
                 })
                 .collect();
-            return Ok(json!({"repos": list, "workspace": s(&settings::load(), &["workspace"])}));
+            return Ok(json!({"repos": list, "workspace": crate::conversations::effective()}));
         }
         "add_repo" => {
             let p = a("path");

@@ -1124,9 +1124,10 @@ let browserState = { open: false };
 let browserBusy = false;
 
 function browserConvId() {
-  // the server owns the answer (the sidebar keeps its own copy; app.state may not have it)
-  return app.state?.active_conversation || "";
+  // the server owns the answer; fall back to the last one we opened so a failed refresh can't strand the pane
+  return app.state?.active_conversation || browserLastConv || "";
 }
+let browserLastConv = "";
 
 /** Physical pixels of an element, relative to the window's client area (what the native pane wants). */
 function physicalRect(el) {
@@ -1160,6 +1161,7 @@ async function browserHidePane() {
 
 async function browserOpen(url) {
   const conv = browserConvId();
+  if (conv) browserLastConv = conv;
   if (!conv || browserBusy) return;
   browserBusy = true;
   try {
@@ -1209,12 +1211,20 @@ function initBrowserTab() {
   // regains focus through this page -- a click anywhere in the pane region counts as user input
   $(".browser-hole").addEventListener("mousedown", () => post("/api/browser/touch", { conversation: browserConvId() }).catch(() => {}));
   $(".browser-hole").addEventListener("keydown", () => post("/api/browser/touch", { conversation: browserConvId() }).catch(() => {}));
-  // the pane follows the hole: window resizes and panel drags
-  window.addEventListener("resize", () => { if (panel === "browser") browserSync(); });
+  // the pane follows the hole: window resizes and panel drags. requestAnimationFrame so a burst of
+  // resizes collapses into one sync instead of piling up POSTs
+  let syncPending = false;
+  const syncSoon = () => {
+    if (syncPending || panel !== "browser") return;
+    syncPending = true;
+    requestAnimationFrame(() => { syncPending = false; browserSync(); });
+  };
+  window.addEventListener("resize", syncSoon);
   const hole = $(".browser-hole");
-  if (hole && "ResizeObserver" in window) new ResizeObserver(() => { if (panel === "browser") browserSync(); }).observe(hole);
-  // the work panel's own drags change the hole's size too
-  setInterval(() => { if (panel === "browser") browserSync(); }, 1500);
+  if (hole && "ResizeObserver" in window) new ResizeObserver(syncSoon).observe(hole);
+  // the work panel's own drags change the hole's size too. 400ms so the pane feels live;
+  // and always while the tab is open -- the hole can move without resizing (scroll, layout reflow)
+  setInterval(() => { if (panel === "browser") browserSync(); }, 400);
   // switching conversations shows that conversation's own pane (or hides it if it has none)
   const origRefresh = refresh;
   refresh = async function () {

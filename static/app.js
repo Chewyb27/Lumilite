@@ -1125,7 +1125,7 @@ let browserBusy = false;
 
 function browserConvId() {
   // the server owns the answer (the sidebar keeps its own copy; app.state may not have it)
-  return app.state?.settings?.active_conversation || app.state?.conversations?.active || "";
+  return app.state?.active_conversation || "";
 }
 
 /** Physical pixels of an element, relative to the window's client area (what the native pane wants). */

@@ -274,6 +274,8 @@ fn build_pane(conversation: &str, url: &str, x: u32, y: u32, w: u32, h: u32, deb
     if PANES.with(|p| p.borrow().contains_key(conversation)) {
         return Ok(());
     }
+    let start = std::time::Instant::now();
+    crate::sys::log(&format!("browser: build_pane starting for {conversation}"));
     // a dedicated data directory per pane: clean cookies/storage (what Claude Code's pane gives) and wry's rule
     // that different browser args need different data directories
     let dir = crate::paths::sub("browser").join(sanitize(conversation));
@@ -309,6 +311,7 @@ fn build_pane(conversation: &str, url: &str, x: u32, y: u32, w: u32, h: u32, deb
         builder.with_additional_browser_args(args)
     };
     let webview = builder.build_as_child(window_handle().ok_or("the window handle is not installed")?).map_err(|e| e.to_string())?;
+    crate::sys::log(&format!("browser: build_pane completed in {:?}", start.elapsed()));
     PANES.with(|p| p.borrow_mut().insert(conversation.to_string(), webview));
     Ok(())
 }

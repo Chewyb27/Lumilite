@@ -1122,6 +1122,8 @@ function setPanel(p, save = true) {
 // in sync. When the tab is hidden the pane is hidden with it, so it never steals clicks.
 let browserState = { open: false };
 let browserBusy = false;
+// bounds POSTs are fire-and-forget: a hung server must never stack them up behind a stalled fetch
+let browserSyncInFlight = false;
 
 function browserConvId() {
   // the server owns the answer; fall back to the last one we opened so a failed refresh can't strand the pane
@@ -1139,9 +1141,10 @@ function physicalRect(el) {
 /** Tell the native pane where to sit. Called on tab switch, window resize, and layout changes. */
 async function browserSync() {
   const conv = browserConvId();
-  if (!conv) return;
+  if (!conv || browserSyncInFlight) return;
+  browserSyncInFlight = true;
   const hole = $(".browser-hole");
-  if (!hole || $(".browser-view").hidden) { await browserHidePane(); return; }
+  if (!hole || $(".browser-view").hidden) { browserSyncInFlight = false; await browserHidePane(); return; }
   const r = physicalRect(hole);
   try {
     const st = await post("/api/browser/bounds", { conversation: conv, x: r.x, y: r.y, w: r.w, h: r.h, visible: true });
@@ -1150,6 +1153,7 @@ async function browserSync() {
     if (browserState.url && document.activeElement !== urlEl) urlEl.value = browserState.url;
     $(".browser-close").hidden = !browserState.open;
   } catch { /* the server may be mid-restart; the next sync fixes it */ }
+  browserSyncInFlight = false;
   return browserState;
 }
 
@@ -1157,6 +1161,15 @@ async function browserHidePane() {
   const conv = browserConvId();
   if (!conv) return;
   try { await post("/api/browser/bounds", { conversation: conv, x: 0, y: 0, w: 0, h: 0, visible: false }); } catch {}
+}
+// the pane's own clicks land on it directly, but the window regains focus through this page -- a click
+// anywhere in the hole region counts as user input (the one-driver rule for browser_page)
+let browserTouchAt = 0;
+function browserTouch() {
+  const now = Date.now();
+  if (now - browserTouchAt < 400) return;
+  browserTouchAt = now;
+  post("/api/browser/touch", { conversation: browserConvId() }).catch(() => {});
 }
 
 async function browserOpen(url) {
@@ -1209,8 +1222,8 @@ function initBrowserTab() {
   $(".browser-open").addEventListener("click", () => { const v = $(".browser-url").value.trim(); if (v) browserGo(); else $(".browser-url").focus(); });
   // your clicks and typing in the pane are seen too: the native pane gets them directly, but the window
   // regains focus through this page -- a click anywhere in the pane region counts as user input
-  $(".browser-hole").addEventListener("mousedown", () => post("/api/browser/touch", { conversation: browserConvId() }).catch(() => {}));
-  $(".browser-hole").addEventListener("keydown", () => post("/api/browser/touch", { conversation: browserConvId() }).catch(() => {}));
+  $(".browser-hole").addEventListener("mousedown", browserTouch);
+  $(".browser-hole").addEventListener("keydown", browserTouch);
   // the pane follows the hole: window resizes and panel drags. requestAnimationFrame so a burst of
   // resizes collapses into one sync instead of piling up POSTs
   let syncPending = false;

@@ -422,12 +422,42 @@ impl Browser {
     }
 }
 
+/// Build a wry::Rect from physical pixels. wry::set_bounds multiplies by the DPI scale factor,
+/// so it expects logical pixels -- but we receive physical pixels from the frontend.
+/// The webview is a child window, so its DPI scale matches the window it is parented to.
+/// The parent window's DPI scale factor (physical / logical), for converting the physical pixels
+/// the frontend sends into the logical units wry's set_bounds expects. wry runs every bound through
+/// to_physical(scale), which multiplies -- so a Physical variant gets double-scaled; feeding it
+/// Logical (physical / scale) lands on the physical pixels we were given.
+fn parent_scale() -> f64 {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+        let hwnd = WINDOW_HWND.load(std::sync::atomic::Ordering::Relaxed) as *mut std::ffi::c_void;
+        if hwnd.is_null() { return 1.0; }
+        let dpi = unsafe { GetDpiForWindow(hwnd) };
+        if dpi == 0 { return 1.0; }
+        dpi as f64 / 96.0
+    }
+    #[cfg(not(windows))]
+    { 1.0 }
+}
+
+/// Build a wry::Rect from physical pixels, converted to the logical units wry expects.
 fn rect(x: u32, y: u32, w: u32, h: u32) -> wry::Rect {
+    let scale = parent_scale();
     wry::Rect {
-        position: wry::dpi::PhysicalPosition { x: x as f64, y: y as f64 }.into(),
-        size: wry::dpi::PhysicalSize { width: w as f64, height: h as f64 }.into(),
+        position: wry::dpi::Position::Logical(wry::dpi::LogicalPosition {
+            x: x as f64 / scale,
+            y: y as f64 / scale,
+        }),
+        size: wry::dpi::Size::Logical(wry::dpi::LogicalSize {
+            width: w as f64 / scale,
+            height: h as f64 / scale,
+        }),
     }
 }
+
 
 /// The WebContext for this conversation, created on first use: one per conversation, so all its tabs share
 /// one WebView2 browser process (and one debug port). On Windows a WebContext is just a data-directory

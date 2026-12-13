@@ -249,7 +249,14 @@ fn pump_one(cmd: Cmd) {
                 let inner = browser.inner.lock().unwrap();
                 inner.panes.get(&conversation).map(|e| e.debug_port).unwrap_or(0)
             };
-            let r = build_tab(&conversation, &url, port);
+            let (fx, fy, fw, fh) = {
+                let inner = browser.inner.lock().unwrap();
+                match inner.panes.get(&conversation) {
+                    Some(e) => (e.x, e.y, e.w, e.h),
+                    None => (0, 0, 0, 0),
+                }
+            };
+            let r = build_tab(&conversation, &url, port, (fx, fy, fw, fh));
             if let Ok(tab) = &r {
                 show_only(&tab_key(&conversation, tab));
                 let mut inner = browser.inner.lock().unwrap();
@@ -466,7 +473,7 @@ fn build_pane(conversation: &str, url: &str, x: u32, y: u32, w: u32, h: u32, deb
             }
         }
     }
-    let tab = build_tab(conversation, url, debug_port)?;
+    let tab = build_tab(conversation, url, debug_port, (x, y, w, h))?;
     {
         let mut inner = instance().inner.lock().unwrap();
         if let Some(e) = inner.panes.get_mut(conversation) {
@@ -480,7 +487,7 @@ fn build_pane(conversation: &str, url: &str, x: u32, y: u32, w: u32, h: u32, deb
 }
 
 /// Build one tab in the conversation's context and show it. Returns the new tab's id.
-fn build_tab(conversation: &str, url: &str, debug_port: u16) -> Result<String, String> {
+fn build_tab(conversation: &str, url: &str, debug_port: u16, fallback: (u32, u32, u32, u32)) -> Result<String, String> {
     let millis = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
     let mut id = format!("t{millis}");
     // two tabs in the same millisecond would collide -- bump until free
@@ -491,7 +498,8 @@ fn build_tab(conversation: &str, url: &str, debug_port: u16) -> Result<String, S
         let inner = instance().inner.lock().unwrap();
         match inner.panes.get(conversation) {
             Some(e) => (rect(e.x, e.y, e.w, e.h), true),
-            None => (rect(0, 0, 640, 480), true),
+            // no registry entry yet (first open): the caller passes x/y/w/h through the command -- take those
+            None => (rect(fallback.0, fallback.1, fallback.2, fallback.3), true),
         }
     };
     let ctx = ensure_context(conversation)?;

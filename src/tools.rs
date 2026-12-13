@@ -1,4 +1,4 @@
-﻿//! The companion's coding tools. Every path is locked to the workspace; every call goes through approvals first.
+//! The companion's coding tools. Every path is locked to the workspace; every call goes through approvals first.
 //!
 //! Each tool has a schema (what the model sees), a gate (what the approval card says, or a hard refusal) and a
 //! runner (does it). `call` puts the three together and never fails: the model always gets a text result.
@@ -586,19 +586,24 @@ fn run_tool(name: &str, a: &Value, ctx: &mut Ctx) -> Result<String, Fail> {
                 return Err(Fail::Refused("this turn has no conversation id, so there is no browser pane to drive.".into()));
             }
             let target = a_str(a, "url").to_string();
+            let tab = a_str(a, "tab").to_string();
+            let new_tab = a.get("new_tab").and_then(Value::as_bool).unwrap_or(false);
             let steps = actions_of(a);
-            if target.is_empty() && steps.is_empty() {
-                return Err(Fail::Refused("Say what to do: a url to open, or steps to run on the page.".into()));
+            if target.is_empty() && steps.is_empty() && !new_tab {
+                return Err(Fail::Refused("Say what to do: a url to open, a tab to switch to, or steps to run on the page.".into()));
             }
-            let out = match shots::pane(&conv, |d| {
+            // opening a new tab goes through the registry so it exists before we drive it
+            if new_tab {
+                let url = if target.is_empty() { String::new() } else { shots::target_url(&ws, &target).map_err(|r| r.0)? };
+                crate::browser::new_tab(&conv, &url).map_err(|e| Fail::Failed(e))?;
+            } else if !target.is_empty() {
+                let url = shots::target_url(&ws, &target).map_err(|r| r.0)?;
+                // navigate the active tab (or the tab matching `tab`)
+                crate::browser::navigate(&conv, &url).map_err(|e| e)?;
+            }
+            let out = match shots::pane(&conv, &tab, |d| {
                 // the one-driver rule: if your user is in the pane, let them finish before touching it
                 d.wait_for_user()?;
-                if !target.is_empty() {
-                    let url = shots::target_url(&ws, &target).map_err(|r| r.0)?;
-                    // open through the app's own endpoint so the pane exists in the registry, then drive it here
-                    crate::browser::navigate(&conv, &url).map_err(|e| e)?;
-                    std::thread::sleep(Duration::from_millis(400));
-                }
                 let mut notes = vec![];
                 for s in steps.iter().take(shots::MAX_ACTIONS) {
                     let what = shots::describe_action(s);
@@ -1094,12 +1099,12 @@ actions: steps run in order before the picture, each one of {\"action\":\"click\
             "Drive the live browser page of this conversation -- the Browser tab, the same page your user can see and click. \
   Use it to test what you built: open it, click things, type into fields, then read the result. The page keeps working between \
   calls (its cookies and what you typed stay), and your user may be looking at it at the same time -- if they are clicking, \
-  your calls wait for them to finish. url: open this page first (localhost or a workspace file). \
+  your calls wait for them to finish. url: open or navigate to this page (localhost or a workspace file). tab: drive a specific tab when the conversation has several (a url fragment that identifies it). new_tab: true opens the url in a fresh tab instead of navigating the current one. \
   steps: run in order, each {\"action\":\"click\",\"selector\":\"#save\"}, {\"action\":\"hover\",\"selector\":\".menu\"}, \
   {\"action\":\"type\",\"selector\":\"input[name=q]\",\"text\":\"hello\"}, {\"action\":\"press\",\"key\":\"Enter\"}, {\"action\":\"scroll\",\"y\":600}, \
   {\"action\":\"wait\",\"ms\":500}, {\"action\":\"eval\",\"js\":\"document.title\"}. \
   The result says what each step did and what the page shows now. For a one-off check of a page nobody else is using, screenshot is cheaper.",
-            json!({"url": s, "steps": {"type": "array", "items": {"type": "object", "properties": {
+            json!({"url": s, "tab": s, "new_tab": b, "steps": {"type": "array", "items": {"type": "object", "properties": {
                 "action": {"type": "string", "enum": ["click", "hover", "type", "press", "scroll", "wait", "eval"]},
                 "selector": s, "text": s, "key": s, "y": i, "ms": i, "js": s}, "required": ["action"]}}}),
             &[],

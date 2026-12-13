@@ -488,6 +488,23 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
             crate::sys::log(&format!("browser: navigate conv={conv} url={url}"));
             ok(crate::browser::navigate(conv, url).map_err(|e| { crate::sys::log(&format!("browser: navigate FAILED: {e}")); bad(e) })?)
         }
+        (Post, ["browser", "newtab"]) => {
+            let b = read_json(req)?;
+            let conv = b["conversation"].as_str().unwrap_or("");
+            let url = b["url"].as_str().unwrap_or("");
+            crate::sys::log(&format!("browser: newtab conv={conv} url={url}"));
+            ok(crate::browser::new_tab(conv, url).map_err(|e| { crate::sys::log(&format!("browser: newtab FAILED: {e}")); bad(e) })?)
+        }
+        (Post, ["browser", "selecttab"]) => {
+            let b = read_json(req)?;
+            ok(crate::browser::select_tab(b["conversation"].as_str().unwrap_or(""),
+                b["tab"].as_str().unwrap_or("")).map_err(bad)?)
+        }
+        (Post, ["browser", "closetab"]) => {
+            let b = read_json(req)?;
+            ok(crate::browser::close_tab(b["conversation"].as_str().unwrap_or(""),
+                b["tab"].as_str().unwrap_or("")).map_err(bad)?)
+        }
         (Post, ["browser", "bounds"]) => {
             let b = read_json(req)?;
             ok(crate::browser::bounds(b["conversation"].as_str().unwrap_or(""),

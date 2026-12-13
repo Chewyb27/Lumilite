@@ -138,14 +138,32 @@ pub struct PaneView {
 /// Open a session with one conversation's live pane (the Browser tab), run `f` (any number of steps), and return
 /// what the page shows. One connection per call: the pane stays open and untouched, so the user can be looking at
 /// it at the same time. Returns Refused when the conversation has no pane or no browser answered on the port.
-pub fn pane<F: FnOnce(&mut PaneDriver) -> Result<String, String>>(conversation: &str, f: F) -> Result<String, Refused> {
+/// `want_url`: when given, drive the tab whose url contains this string (so the right tab is driven when there
+/// are several); otherwise the first page target.
+pub fn pane<F: FnOnce(&mut PaneDriver) -> Result<String, String>>(conversation: &str, want_url: &str, f: F) -> Result<String, Refused> {
     let port = crate::browser::cdp_endpoint(conversation).ok_or_else(|| Refused("No browser page is open for this conversation yet -- open one first (or ask your user to switch to the Browser tab).".into()))?;
     let deadline = Instant::now() + TIMEOUT;
     let mut page = None;
     while Instant::now() < deadline {
         if let Ok(mut r) = crate::net::get(crate::net::Profile::Probe, &format!("http://127.0.0.1:{port}/json"), &[]) {
             if let Some(tabs) = crate::net::json(&mut r) {
-                page = tabs.as_array().and_then(|a| a.iter().find(|t| t["type"] == "page").cloned());
+                if let Some(arr) = tabs.as_array() {
+                    let mut chosen = None;
+                    for t in arr {
+                        if t["type"] != "page" { continue; }
+                        if want_url.is_empty() {
+                            if chosen.is_none() { chosen = Some(t.clone()); }
+                        } else if t["url"].as_str().unwrap_or("").contains(want_url) {
+                            chosen = Some(t.clone());
+                            break;
+                        }
+                    }
+                    if chosen.is_none() {
+                        // fall back to the first page target
+                        chosen = arr.iter().find(|t| t["type"] == "page").cloned();
+                    }
+                    page = chosen;
+                }
                 if page.is_some() {
                     break;
                 }

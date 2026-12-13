@@ -1116,11 +1116,12 @@ function setPanel(p, save = true) {
   if (save) post("/api/settings", { ui: { panel: p } }).catch(() => {});
 }
 
-// ---------------------------------------------------------------- the Browser tab (a native child webview, src/browser.rs)
-// The pane is a real webview the native side positions over the .browser-hole; the app's job is to tell it where
-// that hole is (physical pixels), to open/navigate/close it for the active conversation, and to keep the url bar
-// in sync. When the tab is hidden the pane is hidden with it, so it never steals clicks.
-let browserState = { open: false };
+// ---------------------------------------------------------------- the Browser tab (native child webviews, src/browser.rs)
+// One pane per conversation, with any number of tabs inside it. Every tab is a native webview stacked in the
+// hole; the active one is visible. The app's job: tell the native side where the hole is (physical pixels),
+// open/select/close tabs, and keep the url bar and tab strip in sync. When the tab is hidden the pane is
+// hidden with it, so it never steals clicks.
+let browserState = { open: false, tabs: [], active: 0 };
 let browserBusy = false;
 // bounds POSTs are fire-and-forget: a hung server must never stack them up behind a stalled fetch
 let browserSyncInFlight = false;
@@ -1138,6 +1139,41 @@ function physicalRect(el) {
   return { x: Math.round(r.left * dpr), y: Math.round(r.top * dpr), w: Math.round(r.width * dpr), h: Math.round(r.height * dpr) };
 }
 
+/** Render the tab strip: one chip per tab, the active one highlighted, click to switch, x to close. */
+function browserRenderTabs() {
+  const strip = $(".browser-tabs");
+  if (!strip) return;
+  strip.innerHTML = "";
+  const tabs = browserState.tabs || [];
+  for (const [i, t] of tabs.entries()) {
+    const chip = document.createElement("div");
+    chip.className = "browser-tab" + (i === browserState.active ? " on" : "");
+    chip.title = t.url || t.title || "tab";
+    const label = document.createElement("span");
+    label.textContent = t.title || (t.url || "new tab").replace(/^https?:\/\//, "").split("/")[0] || "tab";
+    chip.appendChild(label);
+    const x = document.createElement("button");
+    x.className = "browser-tab-x";
+    x.title = "Close tab";
+    x.textContent = "✕";
+    x.addEventListener("click", (e) => { e.stopPropagation(); browserCloseTab(t.id); });
+    chip.appendChild(x);
+    chip.addEventListener("click", () => browserSelectTab(t.id));
+    strip.appendChild(chip);
+  }
+  $(".browser-close").hidden = !browserState.open;
+}
+
+/** Pull the pane's state from the server and re-render everything. */
+async function browserRefreshState() {
+  const conv = browserConvId();
+  if (!conv) return;
+  try {
+    const st = await get("/api/browser/state?conversation=" + encodeURIComponent(conv));
+    if (st && st.open !== undefined) { browserState = st; browserRenderTabs(); }
+  } catch { /* the server may be mid-restart; the next sync fixes it */ }
+}
+
 /** Tell the native pane where to sit. Called on tab switch, window resize, and layout changes. */
 async function browserSync() {
   const conv = browserConvId();
@@ -1147,13 +1183,10 @@ async function browserSync() {
   if (!hole || $(".browser-view").hidden) { browserSyncInFlight = false; await browserHidePane(); return; }
   const r = physicalRect(hole);
   try {
-    const st = await post("/api/browser/bounds", { conversation: conv, x: r.x, y: r.y, w: r.w, h: r.h, visible: true });
-    if (st && st.open !== undefined) browserState = st;
-    const urlEl = $(".browser-url");
-    if (browserState.url && document.activeElement !== urlEl) urlEl.value = browserState.url;
-    $(".browser-close").hidden = !browserState.open;
+    await post("/api/browser/bounds", { conversation: conv, x: r.x, y: r.y, w: r.w, h: r.h, visible: true });
   } catch { /* the server may be mid-restart; the next sync fixes it */ }
   browserSyncInFlight = false;
+  await browserRefreshState();
   return browserState;
 }
 
@@ -1172,31 +1205,43 @@ function browserTouch() {
   post("/api/browser/touch", { conversation: browserConvId() }).catch(() => {});
 }
 
-async function browserOpen(url) {
+/** Open the pane (if needed) with this url, in the current tab or a new one. */
+async function browserOpen(url, inNewTab) {
   const conv = browserConvId();
   if (conv) browserLastConv = conv;
   if (!conv || browserBusy) return;
   browserBusy = true;
   try {
     const r = physicalRect($(".browser-hole"));
-    browserState = await post("/api/browser/open", { conversation: conv, url: url || "about:blank", x: r.x, y: r.y, w: r.w, h: r.h });
+    if (browserState.open && inNewTab) {
+      browserState = await post("/api/browser/newtab", { conversation: conv, url: url || "about:blank" });
+    } else if (browserState.open) {
+      browserState = await post("/api/browser/navigate", { conversation: conv, url: url || "about:blank" });
+    } else {
+      browserState = await post("/api/browser/open", { conversation: conv, url: url || "about:blank", x: r.x, y: r.y, w: r.w, h: r.h });
+    }
     // if the user already switched away while the pane was opening, hide it again
     if (panel !== "browser") { await browserHidePane(); return; }
-    $(".browser-url").value = browserState.url || url || "";
-    $(".browser-close").hidden = !browserState.open;
+    browserRenderTabs();
+    const urlEl = $(".browser-url");
+    urlEl.value = browserState.url || url || "";
     if (!browserState.open) toast(browserState.detail || "The page would not open.");
   } catch (e) { toast(e.message); }
   finally { browserBusy = false; }
 }
 
+/** The url bar's → button: navigate the active tab (or open the pane on this url the first time). */
 async function browserGo() {
   const conv = browserConvId();
   const url = $(".browser-url").value.trim();
   if (!conv || !url) return;
   browserBusy = true;
   try {
-    browserState = await post("/api/browser/navigate", { conversation: conv, url });
+    browserState = browserState.open
+      ? await post("/api/browser/navigate", { conversation: conv, url })
+      : await browserOpen(url, false);
     $(".browser-url").value = browserState.url || url;
+    browserRenderTabs();
   } catch (e) { toast(e.message); }
   finally { browserBusy = false; }
 }
@@ -1204,15 +1249,54 @@ async function browserGo() {
 async function browserReload() {
   const conv = browserConvId();
   if (!conv || !browserState.open) return;
-  try { await post("/api/browser/navigate", { conversation: conv, url: browserState.url || "" }); } catch (e) { toast(e.message); }
+  try {
+    browserState = await post("/api/browser/navigate", { conversation: conv, url: browserState.url || "" });
+    browserRenderTabs();
+  } catch (e) { toast(e.message); }
+}
+
+async function browserNewTab() {
+  const conv = browserConvId();
+  if (!conv) return;
+  browserBusy = true;
+  try {
+    browserState = await post("/api/browser/newtab", { conversation: conv, url: "about:blank" });
+    browserRenderTabs();
+    await browserSync();
+    $(".browser-url").focus();
+  } catch (e) { toast(e.message); }
+  finally { browserBusy = false; }
+}
+
+async function browserSelectTab(tab) {
+  const conv = browserConvId();
+  if (!conv) return;
+  try {
+    browserState = await post("/api/browser/selecttab", { conversation: conv, tab });
+    browserRenderTabs();
+    await browserSync();
+    const urlEl = $(".browser-url");
+    urlEl.value = browserState.url || "";
+  } catch (e) { toast(e.message); }
+}
+
+async function browserCloseTab(tab) {
+  const conv = browserConvId();
+  if (!conv) return;
+  try {
+    browserState = await post("/api/browser/closetab", { conversation: conv, tab });
+    browserRenderTabs();
+    if (!browserState.open) { $(".browser-url").value = ""; await browserHidePane(); }
+    else await browserSync();
+  } catch (e) { toast(e.message); }
 }
 
 async function browserClose() {
   const conv = browserConvId();
   if (!conv) return;
   try { await post("/api/browser/close", { conversation: conv }); } catch {}
-  browserState = { open: false };
-  $(".browser-close").hidden = true;
+  browserState = { open: false, tabs: [], active: 0 };
+  browserRenderTabs();
   $(".browser-url").value = "";
 }
 
@@ -1220,8 +1304,8 @@ function initBrowserTab() {
   $(".browser-go").addEventListener("click", browserGo);
   $(".browser-url").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); browserGo(); } });
   $(".browser-reload").addEventListener("click", browserReload);
+  $(".browser-newtab").addEventListener("click", browserNewTab);
   $(".browser-close").addEventListener("click", browserClose);
-  $(".browser-open").addEventListener("click", () => { const v = $(".browser-url").value.trim(); if (v) browserGo(); else $(".browser-url").focus(); });
   // your clicks and typing in the pane are seen too: the native pane gets them directly, but the window
   // regains focus through this page -- a click anywhere in the pane region counts as user input
   $(".browser-hole").addEventListener("mousedown", browserTouch);
@@ -1248,7 +1332,6 @@ function initBrowserTab() {
     return st;
   };
 }
-
 // opening the tab opens the pane on its last url (or about:blank the first time); at module level because
 // setPanel (called on every startup) refers to it before initBrowserTab() has run
 async function browserEnsure() {

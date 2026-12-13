@@ -13,21 +13,39 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Mutex, OnceLock};
 
-/// One pane's plain state. The webview itself lives on the window thread, behind a command queue.
+/// One tab's plain state.
+#[derive(Default, Clone, serde::Serialize)]
+struct TabState {
+    /// "t<timestamp>" -- what CDP calls a target id.
+    id: String,
+    url: String,
+    title: String,
+}
+
+/// One conversation's plain state. The webviews themselves live on the window thread, behind a command queue.
 #[derive(Default, Clone)]
 struct PaneState {
     conversation: String,
-    url: String,
-    title: String,
+    tabs: Vec<TabState>,
+    active: usize,
     /// Physical pixels, relative to the window's client area (what the frontend sends after scaling).
     x: u32,
     y: u32,
     w: u32,
     h: u32,
     visible: bool,
-    /// The CDP port this pane's browser process listens on (0 until the pane is built).
+    /// The CDP port this conversation's browser process listens on (0 until the first tab is built).
     debug_port: u16,
     last_user_input: u64,
+}
+
+impl PaneState {
+    fn active_url(&self) -> &str {
+        self.tabs.get(self.active).map(|t| t.url.as_str()).unwrap_or("")
+    }
+    fn active_title(&self) -> &str {
+        self.tabs.get(self.active).map(|t| t.title.as_str()).unwrap_or("")
+    }
 }
 
 pub struct Browser {
@@ -45,7 +63,7 @@ struct Inner {
 }
 
 enum Cmd {
-    /// Build (or reuse) the pane for this conversation, then reply with the result.
+    /// Build the pane for this conversation (its WebContext) and its first tab.
     Open {
         conversation: String,
         url: String,
@@ -54,6 +72,24 @@ enum Cmd {
         w: u32,
         h: u32,
         debug_port: u16,
+        reply: mpsc::Sender<Result<(), String>>,
+    },
+    /// Open a new tab in this conversation's context and show it.
+    NewTab {
+        conversation: String,
+        url: String,
+        reply: mpsc::Sender<Result<String, String>>,
+    },
+    /// Show the tab with this id (hiding the others).
+    SelectTab {
+        conversation: String,
+        tab: String,
+        reply: mpsc::Sender<Result<(), String>>,
+    },
+    /// Close this tab; the next surviving tab is shown, or the whole pane goes if it was the last.
+    CloseTab {
+        conversation: String,
+        tab: String,
         reply: mpsc::Sender<Result<(), String>>,
     },
     Navigate {
@@ -69,7 +105,7 @@ enum Cmd {
         h: u32,
         visible: bool,
     },
-    /// The pane's current url, read on the window thread (WebView::url is thread-bound).
+    /// The active tab's current url, read on the window thread (WebView::url is thread-bound).
     Url {
         conversation: String,
         reply: mpsc::Sender<Result<String, String>>,
@@ -139,18 +175,36 @@ fn registry_pump(rx: mpsc::Receiver<Cmd>) {
 }
 
 thread_local! {
+    /// Every built tab, keyed "conv/tab". The active one is visible; the rest are hidden behind it.
     static PANES: std::cell::RefCell<HashMap<String, wry::WebView>> = std::cell::RefCell::new(HashMap::new());
+    /// This thread's WebContexts, keyed by conversation -- one per conversation, shared by all its tabs
+    /// (one WebView2 browser process, one debug port, so every tab of a conversation is one CDP endpoint).
+    static CTXS: std::cell::RefCell<HashMap<String, wry::WebContext>> = std::cell::RefCell::new(HashMap::new());
 }
 
-fn with_webview<R>(conversation: &str, f: impl FnOnce(&wry::WebView) -> R) -> Result<R, String> {
+/// The key a tab is stored under.
+fn tab_key(conversation: &str, tab: &str) -> String {
+    format!("{conversation}/{tab}")
+}
+
+fn with_webview<R>(key: &str, f: impl FnOnce(&wry::WebView) -> R) -> Result<R, String> {
     // only the event loop thread may touch WebView; pump_webview is called from there, so this is safe in practice
     PANES.with(|p| {
         let p = p.borrow();
-        match p.get(conversation) {
+        match p.get(key) {
             Some(wv) => Ok(f(wv)),
-            None => Err("that conversation has no browser pane open".into()),
+            None => Err("that browser tab is not open".into()),
         }
     })
+}
+
+/// Show exactly one tab (by key), hide every other built tab.
+fn show_only(key: &str) {
+    let all: Vec<String> = PANES.with(|p| p.borrow().keys().cloned().collect());
+    for k in all {
+        let vis = k == key;
+        let _ = with_webview(&k, |wv| wv.set_visible(vis));
+    }
 }
 
 /// The event loop calls this every iteration: webview commands meant for this thread are applied here.
@@ -165,8 +219,12 @@ pub fn pump_webview() {
 }
 
 fn pump_one(cmd: Cmd) {
-    crate::sys::log("browser: pump_one starting");
     let browser = instance();
+    /// The active tab's id, from the registry (None when there is no pane).
+    fn active_tab(browser: &Browser, conversation: &str) -> Option<String> {
+        let inner = browser.inner.lock().unwrap();
+        inner.panes.get(conversation).and_then(|e| e.tabs.get(e.active)).map(|t| t.id.clone())
+    }
     match cmd {
         Cmd::Open { conversation, url, x, y, w, h, debug_port, reply } => {
             let r = build_pane(&conversation, &url, x, y, w, h, debug_port);
@@ -175,54 +233,122 @@ fn pump_one(cmd: Cmd) {
                 if r.is_ok() {
                     let e = inner.panes.entry(conversation.clone()).or_default();
                     e.conversation = conversation;
-                    e.url = url;
+                    e.debug_port = debug_port;
                     e.x = x;
                     e.y = y;
                     e.w = w;
                     e.h = h;
-                    e.debug_port = debug_port;
                     e.visible = w > 0 && h > 0;
                     inner.shown = e.conversation.clone();
                 }
             }
             let _ = reply.send(r);
         }
-        Cmd::Navigate { conversation, url, reply } => {
-        crate::sys::log(&format!("browser: pump_one Navigate for {conversation} url={url}"));
-            let r = match with_webview(&conversation, |wv| wv.load_url(&url).map_err(|e| e.to_string())) {
-                Ok(inner) => inner,
-                Err(e) => Err(e),
+        Cmd::NewTab { conversation, url, reply } => {
+            let port = {
+                let inner = browser.inner.lock().unwrap();
+                inner.panes.get(&conversation).map(|e| e.debug_port).unwrap_or(0)
             };
+            let r = build_tab(&conversation, &url, port);
+            if let Ok(tab) = &r {
+                show_only(&tab_key(&conversation, tab));
+                let mut inner = browser.inner.lock().unwrap();
+                if let Some(e) = inner.panes.get_mut(&conversation) {
+                    e.tabs.push(TabState { id: tab.clone(), url, title: String::new() });
+                    e.active = e.tabs.len() - 1;
+                }
+            }
+            let _ = reply.send(r);
+        }
+        Cmd::SelectTab { conversation, tab, reply } => {
+            let key = tab_key(&conversation, &tab);
+            let r = match PANES.with(|p| p.borrow().contains_key(&key)) {
+                true => {
+                    show_only(&key);
+                    let mut inner = browser.inner.lock().unwrap();
+                    if let Some(e) = inner.panes.get_mut(&conversation) {
+                        if let Some(i) = e.tabs.iter().position(|t| t.id == tab) {
+                            e.active = i;
+                        }
+                    }
+                    Ok(())
+                }
+                false => Err("that tab is not open".into()),
+            };
+            let _ = reply.send(r);
+        }
+        Cmd::CloseTab { conversation, tab, reply } => {
+            let key = tab_key(&conversation, &tab);
+            let r = match PANES.with(|p| p.borrow_mut().remove(&key)) {
+                Some(_) => {
+                    let mut inner = browser.inner.lock().unwrap();
+                    if let Some(e) = inner.panes.get_mut(&conversation) {
+                        if let Some(i) = e.tabs.iter().position(|t| t.id == tab) {
+                            e.tabs.remove(i);
+                            if e.tabs.is_empty() {
+                                // last tab: the whole pane goes
+                                drop(inner);
+                                CTXS.with(|c| c.borrow_mut().remove(&conversation));
+                                let mut inner = browser.inner.lock().unwrap();
+                                inner.panes.remove(&conversation);
+                                if inner.shown == conversation {
+                                    inner.shown = String::new();
+                                }
+                            } else {
+                                e.active = e.active.min(e.tabs.len() - 1);
+                                let next = e.tabs[e.active].id.clone();
+                                drop(inner);
+                                show_only(&tab_key(&conversation, &next));
+                            }
+                        }
+                    }
+                    Ok(())
+                }
+                None => Err("that tab is not open".into()),
+            };
+            let _ = reply.send(r);
+        }
+        Cmd::Navigate { conversation, url, reply } => {
+            let r = match active_tab(&browser, &conversation) {
+                Some(key) => with_webview(&key, |wv| wv.load_url(&url).map_err(|e| e.to_string())),
+                None => Err("that conversation has no browser tab open".into()),
+            }.and_then(|x| x);
             if r.is_ok() {
                 let mut inner = browser.inner.lock().unwrap();
                 if let Some(e) = inner.panes.get_mut(&conversation) {
-                    e.url = url;
+                    if let Some(t) = e.tabs.get_mut(e.active) {
+                        t.url = url;
+                    }
                 }
             }
             let _ = reply.send(r);
         }
         Cmd::Bounds { conversation, x, y, w, h, visible } => {
-            crate::sys::log(&format!("browser: bounds {conversation} {w}x{h}@{x},{y} visible={visible}"));
-            let _ = with_webview(&conversation, |wv| -> Result<(), String> {
-                // set bounds first, then visibility: set_visible calls SetWindowPos before
-                // controller.SetIsVisible, so the order matters (wry webview2 set_visible)
-                wv.set_bounds(rect(x, y, w, h)).map_err(|e| e.to_string())?;
-                if visible && w > 0 && h > 0 {
-                    wv.set_visible(true).map_err(|e| e.to_string())?;
-                }
-                Ok(())
-            });
+            if let Some(key) = active_tab(&browser, &conversation) {
+                let _ = with_webview(&key, |wv| -> Result<(), String> {
+                    // set bounds first, then visibility: set_visible calls SetWindowPos before
+                    // controller.SetIsVisible, so the order matters (wry webview2 set_visible)
+                    wv.set_bounds(rect(x, y, w, h)).map_err(|e| e.to_string())?;
+                    if visible && w > 0 && h > 0 {
+                        wv.set_visible(true).map_err(|e| e.to_string())?;
+                    }
+                    Ok(())
+                });
+            }
         }
         Cmd::Url { conversation, reply } => {
-        crate::sys::log(&format!("browser: pump_one Url for {conversation}"));
-            let r = match with_webview(&conversation, |wv| wv.url().map_err(|e| e.to_string())) {
-                Ok(inner) => inner,
-                Err(e) => Err(e),
-            };
+            let r = match active_tab(&browser, &conversation) {
+                Some(key) => with_webview(&key, |wv| wv.url().map_err(|e| e.to_string())),
+                None => Err("that conversation has no browser tab open".into()),
+            }.and_then(|x| x);
             let _ = reply.send(r);
         }
         Cmd::Close { conversation } => {
-            PANES.with(|p| p.borrow_mut().remove(&conversation));
+            let keys: Vec<String> = PANES.with(|p| p.borrow().keys().filter(|k| k.starts_with(&format!("{conversation}/"))).cloned().collect());
+            for k in keys {
+                PANES.with(|p| p.borrow_mut().remove(&k));
+            }
+            CTXS.with(|c| c.borrow_mut().remove(&conversation));
             let mut inner = browser.inner.lock().unwrap();
             inner.panes.remove(&conversation);
             if inner.shown == conversation {
@@ -231,6 +357,7 @@ fn pump_one(cmd: Cmd) {
         }
     }
 }
+
 
 // webview queue plumbing (kept as statics so the Browser struct stays plain data)
 static WEBVIEW_QUEUE: OnceLock<Mutex<Option<mpsc::Receiver<Cmd>>>> = OnceLock::new();
@@ -295,27 +422,91 @@ fn rect(x: u32, y: u32, w: u32, h: u32) -> wry::Rect {
     }
 }
 
+/// The WebContext for this conversation, created on first use: one per conversation, so all its tabs share
+/// one WebView2 browser process (and one debug port). On Windows a WebContext is just a data-directory
+/// record, and different browser args need different data directories -- which each conversation gets anyway.
+/// Returns a leaked reference: the context must outlive every tab built from it, and CTXS (a thread-local
+/// RefCell) can't hand out a borrow that survives the call.
+fn context_for(conversation: &str) -> Result<&'static wry::WebContext, String> {
+    CTXS.with(|c| {
+        let map = c.borrow();
+        if let Some(ctx) = map.get(conversation) {
+            // safe: the context lives in the thread-local for the process lifetime; we only hand out a shared
+            // reference to build a webview from it, and CTXS is only ever mutated from this same thread
+            return unsafe { Ok(&*(ctx as *const wry::WebContext)) };
+        }
+        Err("the browser context vanished".into())
+    })
+}
+
+/// Create (or reuse) this conversation's WebContext, and return a leaked reference to it.
+fn ensure_context(conversation: &str) -> Result<&'static mut wry::WebContext, String> {
+    CTXS.with(|c| {
+        let mut map = c.borrow_mut();
+        if !map.contains_key(conversation) {
+            let dir = crate::paths::sub("browser").join(sanitize(conversation));
+            let _ = std::fs::create_dir_all(&dir);
+            map.insert(conversation.to_string(), wry::WebContext::new(Some(dir)));
+        }
+        let ctx = map.get_mut(conversation).ok_or("the browser context vanished")?;
+        // leak the reference: the context lives in the thread-local for the process lifetime
+        unsafe { Ok(std::mem::transmute::<&mut wry::WebContext, &'static mut wry::WebContext>(ctx)) }
+    })
+}
+
+/// Build (or reuse) the conversation's pane: its context and its first tab.
 fn build_pane(conversation: &str, url: &str, x: u32, y: u32, w: u32, h: u32, debug_port: u16) -> Result<(), String> {
-    if PANES.with(|p| p.borrow().contains_key(conversation)) {
-        return Ok(());
-    }
     let start = std::time::Instant::now();
     crate::sys::log(&format!("browser: build_pane starting for {conversation}"));
-    // a dedicated data directory per pane: clean cookies/storage (what Claude Code's pane gives) and wry's rule
-    // that different browser args need different data directories
-    let dir = crate::paths::sub("browser").join(sanitize(conversation));
-    let _ = std::fs::create_dir_all(&dir);
-    let mut ctx = wry::WebContext::new(Some(dir));
-    // keep wry's own defaults (see WebViewBuilderExtWindows docs) and add the debug port
-    let args = format!(
-        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required --remote-debugging-port={debug_port}"
-    );
-    let builder = wry::WebViewBuilder::new_with_web_context(&mut ctx)
+    {
+        let inner = instance().inner.lock().unwrap();
+        if let Some(e) = inner.panes.get(conversation) {
+            if !e.tabs.is_empty() {
+                return Ok(()); // already open
+            }
+        }
+    }
+    let tab = build_tab(conversation, url, debug_port)?;
+    {
+        let mut inner = instance().inner.lock().unwrap();
+        if let Some(e) = inner.panes.get_mut(conversation) {
+            e.tabs = vec![TabState { id: tab.clone(), url: url.to_string(), title: String::new() }];
+            e.active = 0;
+        }
+    }
+    show_only(&tab_key(conversation, &tab));
+    crate::sys::log(&format!("browser: build_pane completed in {:?}", start.elapsed()));
+    Ok(())
+}
+
+/// Build one tab in the conversation's context and show it. Returns the new tab's id.
+fn build_tab(conversation: &str, url: &str, debug_port: u16) -> Result<String, String> {
+    let millis = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    let mut id = format!("t{millis}");
+    // two tabs in the same millisecond would collide -- bump until free
+    while PANES.with(|p| p.borrow().keys().any(|k| k == &tab_key(conversation, &id))) {
+        id = format!("t{millis}x{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_micros()).unwrap_or(0) % 1000);
+    }
+    let (bounds, show) = {
+        let inner = instance().inner.lock().unwrap();
+        match inner.panes.get(conversation) {
+            Some(e) => (rect(e.x, e.y, e.w, e.h), true),
+            None => (rect(0, 0, 640, 480), true),
+        }
+    };
+    let ctx = ensure_context(conversation)?;
+    // the debug port rides on the first tab's browser args (one process per conversation); later tabs reuse it
+    let args = if debug_port > 0 {
+        format!("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required --remote-debugging-port={debug_port}")
+    } else {
+        String::new()
+    };
+    let builder = wry::WebViewBuilder::new_with_web_context(ctx)
         .with_url(url)
-        .with_bounds(rect(x, y, w, h))
+        .with_bounds(bounds)
         // show it right away: wry's set_visible does SetWindowPos BEFORE controller.SetIsVisible, and a
         // child window left hidden can never be shown again (the pane would hang forever)
-        .with_visible(true)
+        .with_visible(show)
         .with_clipboard(true)
         .with_devtools(false)
         // links open outside the pane (the app's own window pins navigation to its origin; this one must not)
@@ -325,12 +516,15 @@ fn build_pane(conversation: &str, url: &str, x: u32, y: u32, w: u32, h: u32, deb
         })
         .with_document_title_changed_handler({
             let conversation = conversation.to_string();
+            let tab = id.clone();
             move |title: String| {
                 // try_lock: this runs on the event loop thread (WebView2 callbacks dispatch there),
                 // and the same thread may already hold the lock elsewhere in the pump cycle.
                 if let Ok(mut inner) = instance().inner.try_lock() {
                     if let Some(e) = inner.panes.get_mut(&conversation) {
-                        e.title = title;
+                        if let Some(t) = e.tabs.iter_mut().find(|t| t.id == tab) {
+                            t.title = title;
+                        }
                     }
                 }
             }
@@ -338,14 +532,13 @@ fn build_pane(conversation: &str, url: &str, x: u32, y: u32, w: u32, h: u32, deb
     #[cfg(windows)]
     let builder = {
         use wry::WebViewBuilderExtWindows;
-        builder.with_additional_browser_args(args)
+        if args.is_empty() { builder } else { builder.with_additional_browser_args(args) }
     };
     let webview = builder.build_as_child(window_handle().ok_or("the window handle is not installed")?).map_err(|e| e.to_string())?;
-    crate::sys::log(&format!("browser: build_pane completed in {:?}", start.elapsed()));
-    PANES.with(|p| p.borrow_mut().insert(conversation.to_string(), webview));
-    Ok(())
+    crate::sys::log(&format!("browser: build_tab {conversation}/{id} completed"));
+    PANES.with(|p| p.borrow_mut().insert(tab_key(conversation, &id), webview));
+    Ok(id)
 }
-
 // The window handle is shared across threads: nudge() (called from the HTTP server thread) needs it to
 // post WM_NULL. The Window itself is !Sync, so only the raw HWND is stored globally -- safe because
 // it is set once before the event loop starts and lives for the process lifetime.
@@ -434,8 +627,51 @@ pub fn navigate(conversation: &str, url: &str) -> Result<Value, String> {
     };
     let mut inner = instance().inner.lock().unwrap();
     if let Some(e) = inner.panes.get_mut(conversation) {
-        e.url = url;
+        if let Some(t) = e.tabs.get_mut(e.active) {
+            t.url = url;
+        }
     }
+    Ok(state_of(conversation))
+}
+
+/// Open a new tab in this conversation's pane (same browser process, same cookies).
+pub fn new_tab(conversation: &str, url: &str) -> Result<Value, String> {
+    if !valid_conversation(conversation) {
+        return Err("that is not a conversation id.".into());
+    }
+    let url = if url.trim().is_empty() || url.eq_ignore_ascii_case("about:blank") {
+        "about:blank".to_string()
+    } else {
+        crate::shots::target_url("", url).map_err(|r| r.0)?
+    };
+    let (tx, rx) = mpsc::channel();
+    instance().send(Cmd::NewTab { conversation: conversation.to_string(), url, reply: tx });
+    rx.recv_timeout(std::time::Duration::from_secs(20))
+        .map_err(|_| "the new tab took too long to open.".to_string())??;
+    Ok(state_of(conversation))
+}
+
+/// Show this tab (hiding the others).
+pub fn select_tab(conversation: &str, tab: &str) -> Result<Value, String> {
+    if !valid_conversation(conversation) {
+        return Err("that is not a conversation id.".into());
+    }
+    let (tx, rx) = mpsc::channel();
+    instance().send(Cmd::SelectTab { conversation: conversation.to_string(), tab: tab.to_string(), reply: tx });
+    rx.recv_timeout(std::time::Duration::from_secs(10))
+        .map_err(|_| "the tab switch took too long.".to_string())??;
+    Ok(state_of(conversation))
+}
+
+/// Close this tab; the pane goes with it when it was the last one.
+pub fn close_tab(conversation: &str, tab: &str) -> Result<Value, String> {
+    if !valid_conversation(conversation) {
+        return Err("that is not a conversation id.".into());
+    }
+    let (tx, rx) = mpsc::channel();
+    instance().send(Cmd::CloseTab { conversation: conversation.to_string(), tab: tab.to_string(), reply: tx });
+    rx.recv_timeout(std::time::Duration::from_secs(10))
+        .map_err(|_| "closing the tab took too long.".to_string())??;
     Ok(state_of(conversation))
 }
 
@@ -467,7 +703,9 @@ pub fn state(conversation: &str) -> Result<Value, String> {
     if let Ok(Ok(u)) = rx.recv_timeout(std::time::Duration::from_secs(3)) {
         let mut inner = instance().inner.lock().unwrap();
         if let Some(e) = inner.panes.get_mut(conversation) {
-            e.url = u;
+            if let Some(t) = e.tabs.get_mut(e.active) {
+                t.url = u;
+            }
         }
     }
     Ok(state_of(conversation))
@@ -479,8 +717,10 @@ fn state_of(conversation: &str) -> Value {
         Some(e) => json!({
             "open": true,
             "conversation": e.conversation,
-            "url": e.url,
-            "title": e.title,
+            "tabs": e.tabs,
+            "active": e.active,
+            "url": e.active_url(),
+            "title": e.active_title(),
             "x": e.x, "y": e.y, "w": e.w, "h": e.h,
             "visible": e.visible,
             "debug_port": e.debug_port,

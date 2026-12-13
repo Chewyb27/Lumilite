@@ -165,6 +165,7 @@ pub fn pump_webview() {
 }
 
 fn pump_one(cmd: Cmd) {
+    crate::sys::log("browser: pump_one starting");
     let browser = instance();
     match cmd {
         Cmd::Open { conversation, url, x, y, w, h, debug_port, reply } => {
@@ -187,6 +188,7 @@ fn pump_one(cmd: Cmd) {
             let _ = reply.send(r);
         }
         Cmd::Navigate { conversation, url, reply } => {
+        crate::sys::log(&format!("browser: pump_one Navigate for {conversation} url={url}"));
             let r = match with_webview(&conversation, |wv| wv.load_url(&url).map_err(|e| e.to_string())) {
                 Ok(inner) => inner,
                 Err(e) => Err(e),
@@ -212,6 +214,7 @@ fn pump_one(cmd: Cmd) {
             });
         }
         Cmd::Url { conversation, reply } => {
+        crate::sys::log(&format!("browser: pump_one Url for {conversation}"));
             let r = match with_webview(&conversation, |wv| wv.url().map_err(|e| e.to_string())) {
                 Ok(inner) => inner,
                 Err(e) => Err(e),
@@ -248,7 +251,10 @@ pub fn wire_signal() {
 /// Whether the event loop should wake itself soon (a pane exists and may still need pumping): a 20ms
 /// tick while any pane is open, plain Wait otherwise -- so the Browser tab costs nothing when unused.
 pub fn webview_control_flow() -> tao::event_loop::ControlFlow {
-    let any = instance().inner.lock().unwrap().panes.values().any(|e| e.visible || e.debug_port > 0);
+    // try_lock, not lock: the event loop thread must never block on this mutex -- WebView2 callbacks
+    // (e.g. document_title_changed) run on this same thread and also need it. If the lock is held,
+    // assume a pane exists and pump again next tick (worst case: one extra 20ms wake).
+    let any = instance().inner.try_lock().map(|g| g.panes.values().any(|e| e.visible || e.debug_port > 0)).unwrap_or(true);
     if any { tao::event_loop::ControlFlow::WaitUntil(std::time::Instant::now() + std::time::Duration::from_millis(20)) } else { tao::event_loop::ControlFlow::Wait }
 }
 
@@ -320,9 +326,12 @@ fn build_pane(conversation: &str, url: &str, x: u32, y: u32, w: u32, h: u32, deb
         .with_document_title_changed_handler({
             let conversation = conversation.to_string();
             move |title: String| {
-                let mut inner = instance().inner.lock().unwrap();
-                if let Some(e) = inner.panes.get_mut(&conversation) {
-                    e.title = title;
+                // try_lock: this runs on the event loop thread (WebView2 callbacks dispatch there),
+                // and the same thread may already hold the lock elsewhere in the pump cycle.
+                if let Ok(mut inner) = instance().inner.try_lock() {
+                    if let Some(e) = inner.panes.get_mut(&conversation) {
+                        e.title = title;
+                    }
                 }
             }
         });
@@ -399,6 +408,7 @@ pub fn open(conversation: &str, url: &str, x: u32, y: u32, w: u32, h: u32) -> Re
 }
 
 pub fn navigate(conversation: &str, url: &str) -> Result<Value, String> {
+    crate::sys::log(&format!("browser::navigate: HTTP thread sending Navigate for {conversation}"));
     if !valid_conversation(conversation) {
         return Err("that is not a conversation id.".into());
     }
@@ -411,11 +421,13 @@ pub fn navigate(conversation: &str, url: &str) -> Result<Value, String> {
     };
     let (tx, rx) = mpsc::channel();
     instance().send(Cmd::Navigate { conversation: conversation.to_string(), url, reply: tx });
+    crate::sys::log("browser::navigate: HTTP thread waiting for Navigate reply");
     rx.recv_timeout(std::time::Duration::from_secs(10))
         .map_err(|_| "the page took too long to answer.".to_string())??;
     // let the window thread read the real url back (redirects, relative paths)
     let (tx2, rx2) = mpsc::channel();
     instance().send(Cmd::Url { conversation: conversation.to_string(), reply: tx2 });
+    crate::sys::log("browser::navigate: HTTP thread waiting for Url reply");
     let url = match rx2.recv_timeout(std::time::Duration::from_secs(5)) {
         Ok(Ok(u)) => u,
         _ => String::new(),

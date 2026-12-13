@@ -1180,6 +1180,8 @@ async function browserOpen(url) {
   try {
     const r = physicalRect($(".browser-hole"));
     browserState = await post("/api/browser/open", { conversation: conv, url: url || "about:blank", x: r.x, y: r.y, w: r.w, h: r.h });
+    // if the user already switched away while the pane was opening, hide it again
+    if (panel !== "browser") { await browserHidePane(); return; }
     $(".browser-url").value = browserState.url || url || "";
     $(".browser-close").hidden = !browserState.open;
     if (!browserState.open) toast(browserState.detail || "The page would not open.");

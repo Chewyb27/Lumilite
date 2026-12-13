@@ -339,8 +339,12 @@ fn pump_one(cmd: Cmd) {
         }
         Cmd::Bounds { conversation, x, y, w, h, visible } => {
             crate::sys::log(&format!("browser: bounds cmd conv={conversation} {x},{y} {w}x{h} vis={visible}"));
-            if let Some(key) = active_tab(&browser, &conversation) {
-                let _ = with_webview(&key, |wv| -> Result<(), String> {
+            let key = active_tab(&browser, &conversation);
+            let pane_keys: Vec<String> = browser.inner.lock().unwrap().panes.keys().cloned().collect();
+            let pane_tabs = browser.inner.lock().unwrap().panes.get(&conversation).map(|e| (e.tabs.len(), e.active));
+            crate::sys::log(&format!("browser: bounds apply key={key:?} panes={pane_keys:?} conv_tabs={pane_tabs:?}"));
+            if let Some(key) = key {
+                let r = with_webview(&key, |wv| -> Result<(), String> {
                     // set bounds first, then visibility: set_visible calls SetWindowPos before
                     // controller.SetIsVisible, so the order matters (wry webview2 set_visible)
                     wv.set_bounds(rect(x, y, w, h)).map_err(|e| e.to_string())?;
@@ -349,6 +353,7 @@ fn pump_one(cmd: Cmd) {
                     }
                     Ok(())
                 });
+                crate::sys::log(&format!("browser: bounds apply result ok={}", r.is_ok()));
             }
         }
         Cmd::Url { conversation, reply } => {
@@ -516,10 +521,9 @@ fn build_pane(conversation: &str, url: &str, x: u32, y: u32, w: u32, h: u32, deb
     let tab = build_tab(conversation, url, debug_port, (x, y, w, h))?;
     {
         let mut inner = instance().inner.lock().unwrap();
-        if let Some(e) = inner.panes.get_mut(conversation) {
-            e.tabs = vec![TabState { id: tab.clone(), url: url.to_string(), title: String::new() }];
-            e.active = 0;
-        }
+        let e = inner.panes.entry(conversation.to_string()).or_default();
+        e.tabs = vec![TabState { id: tab.clone(), url: url.to_string(), title: String::new() }];
+        e.active = 0;
     }
     show_only(&tab_key(conversation, &tab));
     crate::sys::log(&format!("browser: build_pane completed in {:?}", start.elapsed()));

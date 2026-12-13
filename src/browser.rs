@@ -79,15 +79,6 @@ enum Cmd {
     },
 }
 
-impl Browser {
-    fn send(&self, cmd: Cmd) {
-        let q = self.queue.lock().unwrap();
-        if let Some(tx) = q.as_ref() {
-            let _ = tx.send(cmd);
-        }
-    }
-}
-
 static INSTANCE: OnceLock<Browser> = OnceLock::new();
 
 pub fn instance() -> &'static Browser {
@@ -117,6 +108,7 @@ pub fn init() -> Result<(), String> {
     let (wtx, wrx) = mpsc::channel::<Cmd>();
     *WEBVIEW_QUEUE.get_or_init(|| Mutex::new(None)).lock().unwrap() = Some(wrx);
     *WEBVIEW_SENDER.get_or_init(|| Mutex::new(None)).lock().unwrap() = Some(wtx);
+    wire_signal();
     Ok(())
 }
 
@@ -234,6 +226,42 @@ fn pump_one(cmd: Cmd) {
 // webview queue plumbing (kept as statics so the Browser struct stays plain data)
 static WEBVIEW_QUEUE: OnceLock<Mutex<Option<mpsc::Receiver<Cmd>>>> = OnceLock::new();
 static WEBVIEW_SENDER: OnceLock<Mutex<Option<mpsc::Sender<Cmd>>>> = OnceLock::new();
+/// Wakes the event loop when a command is queued: the loop pumps on a 20ms timer, but a signal makes an
+/// open/navigate reply come back at once instead of after the tick. Without either, an idle loop never
+/// pumps -- and the HTTP request that queued the command is blocked waiting for that very reply.
+static WEBVIEW_SIGNAL: OnceLock<std::sync::mpsc::SyncSender<()>> = OnceLock::new();
+
+/// Wire the wake-up channel (once, from init).
+pub fn wire_signal() {
+    WEBVIEW_SIGNAL.get_or_init(|| {
+        let (tx, _rx) = std::sync::mpsc::sync_channel::<()>(64);
+        tx
+    });
+}
+
+/// Whether the event loop should wake itself soon (a pane exists and may still need pumping): a 20ms
+/// tick while any pane is open, plain Wait otherwise -- so the Browser tab costs nothing when unused.
+pub fn webview_control_flow() -> tao::event_loop::ControlFlow {
+    let any = instance().inner.lock().unwrap().panes.values().any(|e| e.visible || e.debug_port > 0);
+    if any { tao::event_loop::ControlFlow::WaitUntil(std::time::Instant::now() + std::time::Duration::from_millis(20)) } else { tao::event_loop::ControlFlow::Wait }
+}
+
+/// Nudge the event loop to pump now.
+pub fn nudge() {
+    if let Some(tx) = WEBVIEW_SIGNAL.get() {
+        let _ = tx.try_send(());
+    }
+}
+
+impl Browser {
+    fn send(&self, cmd: Cmd) {
+        let q = self.queue.lock().unwrap();
+        if let Some(tx) = q.as_ref() {
+            let _ = tx.send(cmd);
+        }
+        nudge();
+    }
+}
 
 fn rect(x: u32, y: u32, w: u32, h: u32) -> wry::Rect {
     wry::Rect {

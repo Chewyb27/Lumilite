@@ -478,11 +478,15 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
             let url = b["url"].as_str().unwrap_or("");
             let (x, y, w, h) = (b["x"].as_u64().unwrap_or(0) as u32, b["y"].as_u64().unwrap_or(0) as u32,
                                 b["w"].as_u64().unwrap_or(0) as u32, b["h"].as_u64().unwrap_or(0) as u32);
-            ok(crate::browser::open(conv, url, x, y, w, h).map_err(bad)?)
+            crate::sys::log(&format!("browser: open conv={conv} url={url} {x}x{h}@{x},{y}"));
+            ok(crate::browser::open(conv, url, x, y, w, h).map_err(|e| { crate::sys::log(&format!("browser: open FAILED: {e}")); bad(e) })?)
         }
         (Post, ["browser", "navigate"]) => {
             let b = read_json(req)?;
-            ok(crate::browser::navigate(b["conversation"].as_str().unwrap_or(""), b["url"].as_str().unwrap_or("")).map_err(bad)?)
+            let conv = b["conversation"].as_str().unwrap_or("");
+            let url = b["url"].as_str().unwrap_or("");
+            crate::sys::log(&format!("browser: navigate conv={conv} url={url}"));
+            ok(crate::browser::navigate(conv, url).map_err(|e| { crate::sys::log(&format!("browser: navigate FAILED: {e}")); bad(e) })?)
         }
         (Post, ["browser", "bounds"]) => {
             let b = read_json(req)?;

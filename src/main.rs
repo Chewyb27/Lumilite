@@ -192,10 +192,13 @@ mod window {
             .build(&window)
             .map_err(|e| e.to_string())?;
         let mut webview = Some(webview);
+        // the Browser tab's webview commands are applied on this thread (WebView is !Send). The loop pumps
+        // on a 20ms timer so commands queued from the HTTP server come back promptly even when no window
+        // event arrives; browser::nudge() wakes it sooner (see browser::wire_signal).
         event_loop.run(move |event, _, control_flow| {
             *control_flow = ControlFlow::Wait;
-            // the Browser tab's webview commands are applied on this thread (WebView is !Send)
             browser::pump_webview();
+            *control_flow = browser::webview_control_flow();
             match event {
                 Event::UserEvent(title) => window.set_title(&title),
                 Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {

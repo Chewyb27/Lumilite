@@ -1068,6 +1068,7 @@ pub fn state() -> Value {
         "setup_complete": settings::setup_complete(&st),
         "stages": settings::STAGES,
         "workspace": {"path": ws, "exists": exists, "git": is_repo, "branch": if is_repo { gitdrv::current_branch(&ws) } else { String::new() }},
+        "active_conversation": conversations::active_id(),
         "git_installed": gitdrv::available(),
         "storage": {"chosen": paths::locations_chosen(), "data": paths::data_dir(), "components": paths::components_dir()},
         "windowed": WINDOWED.load(Ordering::Relaxed),

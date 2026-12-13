@@ -97,9 +97,13 @@ attaches rather than streaming video.
 
 1. **Pane + session** (browser.rs: dedicated WebContext + child webview, bounds sync, per-conversation session,
    URL bar + Reload, idle close) + the tab itself. ~1-2 days. The user can already browse and interact natively;
-   I can attach but haven't been given tools yet.
+   I can attach but haven't been given tools yet. **DONE (2026-12-13, commit 87d2414).**
 2. **Lumi's tools** (browser_open/click/type/key/eval/state over CDP on the session's port, the one-driver rule,
    approvals, persona line, `browser_state` screenshot). ~1-2 days. Then both sides drive the same page.
+   **DONE (2026-12-13): one `browser_page` tool** -- shots::pane() connects over the pane's debug port and runs
+   screenshot-style steps (click/hover/type/press/scroll/wait/eval), then reports the page state. The one-driver
+   rule lives in browser::last_user_input (the frontend posts /api/browser/touch on user clicks); approvals reuse
+   the screenshot gate pattern.
 3. Polish: remember last URL per conversation, viewport presets, "give me control back" button, optional
    screencast frames only if an external viewer ever needs them. ~1 day.
 

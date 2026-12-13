@@ -1039,7 +1039,9 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
     }
     // everything after this is this turn's own work (kept with the reply for later turns, see work_of)
     let turn_start = messages.len();
-    let mut ctx = tools::Ctx { workspace: ws, settings: st.clone(), images: vec![] };
+    // the conversation's id, so tools can find this conversation's browser pane (Browser tab)
+    let browser_conv = st["conversation"].as_str().unwrap_or("").to_string();
+    let mut ctx = tools::Ctx { workspace: ws, settings: st.clone(), images: vec![], conversation: browser_conv };
     let mut said: Vec<String> = vec![];
     let mut thought: Option<String> = None;
     let mut used: Vec<Value> = vec![];

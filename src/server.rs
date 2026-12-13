@@ -499,6 +499,11 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
             let conv = q.get("conversation").map(String::as_str).unwrap_or("");
             ok(crate::browser::state(conv).map_err(bad)?)
         }
+        (Post, ["browser", "touch"]) => {
+            let b = read_json(req)?;
+            crate::browser::note_user_input(b["conversation"].as_str().unwrap_or(""));
+            ok(json!({"ok": true}))
+        }
         // ------------------------------------------------ workspace & git
         (Post, ["workspace"]) => {
             let b = read_json(req)?;

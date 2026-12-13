@@ -1202,7 +1202,11 @@ function initBrowserTab() {
   $(".browser-url").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); browserGo(); } });
   $(".browser-reload").addEventListener("click", browserReload);
   $(".browser-close").addEventListener("click", browserClose);
-  $(".browser-open").addEventListener("click", () => $(".browser-url").focus());
+  $(".browser-open").addEventListener("click", () => { const v = $(".browser-url").value.trim(); if (v) browserGo(); else $(".browser-url").focus(); });
+  // your clicks and typing in the pane are seen too: the native pane gets them directly, but the window
+  // regains focus through this page -- a click anywhere in the pane region counts as user input
+  $(".browser-hole").addEventListener("mousedown", () => post("/api/browser/touch", { conversation: browserConvId() }).catch(() => {}));
+  $(".browser-hole").addEventListener("keydown", () => post("/api/browser/touch", { conversation: browserConvId() }).catch(() => {}));
   // the pane follows the hole: window resizes and panel drags
   window.addEventListener("resize", () => { if (panel === "browser") browserSync(); });
   const hole = $(".browser-hole");

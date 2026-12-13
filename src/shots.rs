@@ -122,6 +122,93 @@ fn sweep() {
     }
 }
 
+// ---------------------------------------------------------------- driving a pane that is already open (the Browser tab)
+
+/// What the pane is showing right now, read over its debug port.
+#[derive(Default)]
+pub struct PaneView {
+    pub url: String,
+    pub title: String,
+    /// The page's visible text, squashed to one line.
+    pub text: String,
+    /// Script errors / failed loads seen since the connection opened, deduplicated.
+    pub problems: Vec<String>,
+}
+
+/// Open a session with one conversation's live pane (the Browser tab), run `f` (any number of steps), and return
+/// what the page shows. One connection per call: the pane stays open and untouched, so the user can be looking at
+/// it at the same time. Returns Refused when the conversation has no pane or no browser answered on the port.
+pub fn pane<F: FnOnce(&mut PaneDriver) -> Result<String, String>>(conversation: &str, f: F) -> Result<String, Refused> {
+    let port = crate::browser::cdp_endpoint(conversation).ok_or_else(|| Refused("No browser page is open for this conversation yet -- open one first (or ask your user to switch to the Browser tab).".into()))?;
+    let deadline = Instant::now() + TIMEOUT;
+    let mut page = None;
+    while Instant::now() < deadline {
+        if let Ok(mut r) = crate::net::get(crate::net::Profile::Probe, &format!("http://127.0.0.1:{port}/json"), &[]) {
+            if let Some(tabs) = crate::net::json(&mut r) {
+                page = tabs.as_array().and_then(|a| a.iter().find(|t| t["type"] == "page").cloned());
+                if page.is_some() {
+                    break;
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    let page = page.ok_or_else(|| Refused("The pane didn't answer on its debug port -- try again, or open the page again.".into()))?;
+    let ws_url = page["webSocketDebuggerUrl"].as_str().ok_or_else(|| Refused("The pane didn't answer on its debug port -- try again.".into()))?;
+    let (ws, _) = tungstenite::connect(ws_url).map_err(|e| Refused(format!("The pane couldn't be driven ({e}).")))?;
+    let mut d = PaneDriver { cdp: Cdp { ws, n: 0, events: vec![], deadline }, busy: false };
+    for dom in ["Page", "Runtime", "Log", "Network"] {
+        d.cdp.send(&format!("{dom}.enable"), json!({})).map_err(|e| Refused(e))?;
+    }
+    let out = f(&mut d).map_err(|e| Refused(e))?;
+    let view = d.view();
+    Ok(match (out.is_empty(), view.problems.is_empty()) {
+        (true, true) => format!("ok -- showing {} {}", short_url(&view.url), if view.title.is_empty() { String::new() } else { format!("\"{}\"", view.title.chars().take(80).collect::<String>()) }),
+        (true, false) => format!("ok, but: {}", view.problems.join("; ")),
+        (false, _) => out,
+    })
+}
+
+/// One session with the pane; steps run in order, then the page state comes back with the result.
+pub struct PaneDriver {
+    cdp: Cdp,
+    busy: bool,
+}
+
+impl PaneDriver {
+    /// The page's url, title and visible text, plus what went wrong while this session was open.
+    pub fn view(&mut self) -> PaneView {
+        let v = self.cdp
+            .eval("(() => { const t = (document.body && document.body.innerText || '').replace(/\\s+/g, ' ').trim(); return {title: document.title, text: t.slice(0, 400), url: location.href}; })()")
+            .unwrap_or(Value::Null);
+        self.cdp.events.clear();
+        PaneView { url: v["url"].as_str().unwrap_or("").to_string(), title: v["title"].as_str().unwrap_or("").to_string(), text: v["text"].as_str().unwrap_or("").to_string(), problems: problems(&std::mem::take(&mut self.cdp.events)) }
+    }
+
+    /// One step (the same shapes as screenshot's actions: click/hover/type/press/scroll/wait/eval).
+    pub fn step(&mut self, a: &Value) -> Result<String, String> {
+        self.cdp.step(a)
+    }
+
+    /// The one-driver rule: while your user is clicking and typing in the pane (last 1.5s), don't reach for the mouse.
+    pub fn wait_for_user(&mut self) -> Result<(), String> {
+        let conv = crate::conversations::active_id();
+        let mut quiet = false;
+        while !quiet {
+            let last = crate::browser::last_user_input(&conv);
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            quiet = last == 0 || now.saturating_sub(last) > 1;
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        Ok(())
+    }
+}
+
+fn short_url(u: &str) -> String {
+    let u = u.trim();
+    if u.len() > 120 { format!("{}...", &u[..117]) } else { u.to_string() }
+}
+
 fn problems(events: &[Value]) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     let mut urls: std::collections::HashMap<String, String> = Default::default();

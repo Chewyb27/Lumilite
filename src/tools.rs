@@ -1,4 +1,4 @@
-//! The companion's coding tools. Every path is locked to the workspace; every call goes through approvals first.
+﻿//! The companion's coding tools. Every path is locked to the workspace; every call goes through approvals first.
 //!
 //! Each tool has a schema (what the model sees), a gate (what the approval card says, or a hard refusal) and a
 //! runner (does it). `call` puts the three together and never fails: the model always gets a text result.
@@ -29,6 +29,8 @@ pub struct Ctx {
     pub settings: Value,
     /// Pictures taken this round (the agent shows them to the model after the tool results).
     pub images: Vec<Value>,
+    /// This conversation's id (the agent fills it from the request); the browser tools use it to find the pane.
+    pub conversation: String,
 }
 
 pub enum PathErr {
@@ -578,6 +580,53 @@ fn run_tool(name: &str, a: &Value, ctx: &mut Ctx) -> Result<String, Fail> {
             }
             Ok(text)
         }
+        "browser_page" => {
+            let conv = ctx.conversation.clone();
+            if conv.is_empty() {
+                return Err(Fail::Refused("this turn has no conversation id, so there is no browser pane to drive.".into()));
+            }
+            let target = a_str(a, "url").to_string();
+            let steps = actions_of(a);
+            if target.is_empty() && steps.is_empty() {
+                return Err(Fail::Refused("Say what to do: a url to open, or steps to run on the page.".into()));
+            }
+            let out = match shots::pane(&conv, |d| {
+                // the one-driver rule: if your user is in the pane, let them finish before touching it
+                d.wait_for_user()?;
+                if !target.is_empty() {
+                    let url = shots::target_url(&ws, &target).map_err(|r| r.0)?;
+                    // open through the app's own endpoint so the pane exists in the registry, then drive it here
+                    crate::browser::navigate(&conv, &url).map_err(|e| e)?;
+                    std::thread::sleep(Duration::from_millis(400));
+                }
+                let mut notes = vec![];
+                for s in steps.iter().take(shots::MAX_ACTIONS) {
+                    let what = shots::describe_action(s);
+                    match d.step(s) {
+                        Ok(found) if found.is_empty() => notes.push(format!("{what}: ok")),
+                        Ok(found) => notes.push(format!("{what} {found}")),
+                        Err(e) => notes.push(format!("{what}: FAILED -- {e}")),
+                    }
+                }
+                let v = d.view();
+                let mut text = String::new();
+                if !notes.is_empty() {
+                    text.push_str(&notes.join("\n"));
+                }
+                text.push_str(&format!("\nNow showing {} \"{}\"", v.url.chars().take(120).collect::<String>(), v.title));
+                if !v.text.is_empty() {
+                    text.push_str(&format!("\nVisible text: {}", v.text));
+                }
+                if !v.problems.is_empty() {
+                    text.push_str(&format!("\nThe page reported: {}", v.problems.join("; ")));
+                }
+                Ok(text)
+            }) {
+                Ok(out) => out,
+                Err(r) => return Err(Fail::Refused(r.0)),
+            };
+            Ok(out)
+        }
         "list_dir" => {
             let rel = a_str(a, "path");
             let p = resolve(&ws, rel, false)?;
@@ -854,6 +903,27 @@ fn gate(name: &str, a: &Value, ctx: &Ctx) -> Result<(String, String, String, boo
             }
             Ok((format!("screenshot {target}"), detail, target.to_string(), false, String::new()))
         }
+        "browser_page" => {
+            let conv = ctx.conversation.clone();
+            if conv.is_empty() {
+                return Err(Fail::Refused("this turn has no conversation id, so there is no browser pane to drive.".into()));
+            }
+            // the same URL rule as screenshot: localhost or a workspace file only (the pane itself already enforces this)
+            let target = a_str(a, "url");
+            let detail = if target.is_empty() {
+                "Drives the live browser page of this conversation (the Browser tab) -- the same page your user can see and click.".to_string()
+            } else {
+                let url = shots::target_url(ws, target).map_err(|r| Fail::Refused(r.0))?;
+                format!("Opens {url} in this conversation's live browser pane -- your user sees it too.")
+            };
+            let steps = actions_of(a);
+            let mut all = detail.clone();
+            if !steps.is_empty() {
+                all.push_str("\nFirst:\n");
+                all.push_str(&steps.iter().take(shots::MAX_ACTIONS).map(|s| format!("- {}", shots::describe_action(s))).collect::<Vec<_>>().join("\n"));
+            }
+            Ok((format!("browser pane{}", if target.is_empty() { String::new() } else { format!(": {target}") }), all, target.to_string(), false, String::new()))
+        }
         "git_commit" => git_gate("commit", format!("commit: {}", a_str(a, "message").chars().take(120).collect::<String>())),
         "git_branch" => git_gate(if a_str(a, "action") == "list" { "none" } else { "branch" }, format!("branch {} {}", a_str(a, "action"), a_str(a, "name"))),
         "git_merge" => git_gate("branch", format!("merge {}", a_str(a, "branch"))),
@@ -987,7 +1057,7 @@ pub fn register_builtin_tools(reg: &mut crate::tool_trait::Registry) {
 }
 
 pub const NAMES: &[&str] = &[
-    "read_file", "read_upload", "screenshot", "list_dir", "glob", "search", "write_file", "edit_file", "delete_file", "run_command",
+    "read_file", "read_upload", "screenshot", "browser_page", "list_dir", "glob", "search", "write_file", "edit_file", "delete_file", "run_command",
     "git_status", "git_diff", "git_log", "git_commit", "git_branch", "git_merge", "git_push", "remember", "recall",
     "web_search", "read_page", "system_stats", "todo", "project_notes",
 ];
@@ -1018,6 +1088,21 @@ actions: steps run in order before the picture, each one of {\"action\":\"click\
                        "action": {"type": "string", "enum": ["click", "hover", "type", "press", "scroll", "wait", "eval"]},
                        "selector": s, "text": s, "key": s, "y": i, "ms": i, "js": s}, "required": ["action"]}}}),
             &["target"],
+        ),
+        "browser_page" => f(
+            name,
+            "Drive the live browser page of this conversation -- the Browser tab, the same page your user can see and click. \
+  Use it to test what you built: open it, click things, type into fields, then read the result. The page keeps working between \
+  calls (its cookies and what you typed stay), and your user may be looking at it at the same time -- if they are clicking, \
+  your calls wait for them to finish. url: open this page first (localhost or a workspace file). \
+  steps: run in order, each {\"action\":\"click\",\"selector\":\"#save\"}, {\"action\":\"hover\",\"selector\":\".menu\"}, \
+  {\"action\":\"type\",\"selector\":\"input[name=q]\",\"text\":\"hello\"}, {\"action\":\"press\",\"key\":\"Enter\"}, {\"action\":\"scroll\",\"y\":600}, \
+  {\"action\":\"wait\",\"ms\":500}, {\"action\":\"eval\",\"js\":\"document.title\"}. \
+  The result says what each step did and what the page shows now. For a one-off check of a page nobody else is using, screenshot is cheaper.",
+            json!({"url": s, "steps": {"type": "array", "items": {"type": "object", "properties": {
+                "action": {"type": "string", "enum": ["click", "hover", "type", "press", "scroll", "wait", "eval"]},
+                "selector": s, "text": s, "key": s, "y": i, "ms": i, "js": s}, "required": ["action"]}}}),
+            &[],
         ),
         "list_dir" => f(name, "List a folder in the workspace.", json!({"path": s}), &[]),
         "glob" => f(name, "Find files by glob pattern, e.g. **/*.py or *.md.", json!({"pattern": s, "path": s}), &["pattern"]),
@@ -1108,7 +1193,7 @@ mod tests {
         std::fs::write(dir.join("keep.txt"), "x").unwrap();
         let ws = dir.to_string_lossy().to_string();
         let st = json!({"work": {"protected": [".env", "assets/", "*.lock"]}});
-        let mut ctx = Ctx { workspace: ws.clone(), settings: st.clone(), images: vec![] };
+        let mut ctx = Ctx { workspace: ws.clone(), settings: st.clone(), images: vec![], conversation: String::new() };
         assert!(protected_by(&st, &ws, &dir.join("assets/a/b.png")).is_some());
         assert!(protected_by(&st, &ws, &dir.join("sub/Cargo.lock")).is_some());
         assert!(protected_by(&st, &ws, &dir.join(".env")).is_some());
@@ -1170,7 +1255,7 @@ mod tests {
         std::fs::write(dir.join("latin.txt"), b"caf\xe9 Blueprint Runtime Error\n").unwrap();
         assert!(log.len() > 4_000_000);
         let ws = dir.to_string_lossy().to_string();
-        let mut ctx = Ctx { workspace: ws.clone(), settings: json!({}), images: vec![] };
+        let mut ctx = Ctx { workspace: ws.clone(), settings: json!({}), images: vec![], conversation: String::new() };
         let (ok, out) = call("search", &json!({"pattern": "Runtime Error", "path": "big.log", "max_results": 5, "context": 1}), &mut ctx);
         assert!(ok, "{out}");
         assert_eq!(out.matches("big.log:").count(), 5, "{out}");

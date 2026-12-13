@@ -526,6 +526,39 @@ pub fn status() -> Value {
     }
 }
 
+thread_local! { pub static PROBING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
+/// Whether whatever answers at this model address is a Strata server, whatever its port or machine: Strata's /metrics
+/// has an "engine" and a "hardware" section no other server sends. Probed in the background and remembered for a minute,
+/// so the mind map never waits on it; until the first answer arrives it is "no".
+pub fn is_strata_at(base_url: &str) -> bool {
+    use std::collections::HashMap;
+    use std::time::Instant;
+    static SEEN: LazyLock<Mutex<HashMap<String, (Instant, bool, bool)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+    let origin = base_url.trim().trim_end_matches('/').trim_end_matches("/v1").to_string();
+    if !origin.starts_with("http") {
+        return false;
+    }
+    let mut seen = SEEN.lock().unwrap();
+    let e = seen.entry(origin.clone()).or_insert((Instant::now(), false, false));
+    let known = e.1;
+    let stale = !e.2 || e.0.elapsed() > Duration::from_secs(60);
+    if stale && !e.2 {
+        e.2 = true;   // a probe is running
+        e.0 = Instant::now();
+        std::thread::spawn(move || {
+            PROBING.with(|p| p.set(true));   // the probe itself isn't a call worth drawing on the map
+            let yes = net::get(Profile::Normal, &format!("{origin}/metrics"), &[]).ok()
+                .filter(|r| net::status(r) == 200)
+                .and_then(|mut r| serde_json::from_str::<Value>(&net::text(&mut r)).ok())
+                .is_some_and(|v| v["engine"].is_object() && v["hardware"].is_object());
+            let mut seen = SEEN.lock().unwrap();
+            seen.insert(origin, (Instant::now(), yes, false));
+        });
+    }
+    known
+}
+
 /// Whether the running Strata was started with its picture reader (local_server::sees).
 pub fn sees() -> bool {
     let st = ST.lock().unwrap();

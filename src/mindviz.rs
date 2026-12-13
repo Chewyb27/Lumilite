@@ -302,7 +302,10 @@ fn services() -> Vec<Value> {
     let st = settings::load();
     let kind = s(&st, &["provider", "kind"]);
     let where_ = if kind == "nim" || kind == "openai" { "cloud" } else { "PC" };
+    // a server at any address that answers like Strata is Strata (another port, another device)
+    let at_strata = !matches!(kind, "nim" | "ollama" | "lmstudio") && strata::is_strata_at(&crate::llm::from_settings(&st).base_url);
     let pname = match kind {
+        _ if at_strata => "Strata",
         "nim" => "NVIDIA NIM",
         "openai" => "OpenAI-compatible",
         "ollama" => "Ollama",

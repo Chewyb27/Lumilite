@@ -119,6 +119,9 @@ pub fn since(after: u64, limit: usize) -> Value {
 
 /// Hosts the companion talks to, by name and category (the map's outer ring). Our own server is skipped.
 pub fn service_for(url: &str) -> Option<(String, &'static str)> {
+    if crate::strata::PROBING.with(|p| p.get()) {
+        return None;
+    }
     let u = url::Url::parse(url).ok()?;
     let host = u.host_str().unwrap_or("").to_lowercase();
     let host = host.trim_matches(['[', ']']).to_string();
@@ -137,11 +140,16 @@ pub fn service_for(url: &str) -> Option<(String, &'static str)> {
     if host.contains("huggingface") || host.contains("hf.co") {
         return Some(("Hugging Face".into(), "other"));
     }
-    if matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1") {
-        let port = u.port_or_known_default().unwrap_or(0);
-        if port == crate::server::port() {
-            return None;
-        }
+    let local = matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1");
+    let port = u.port_or_known_default().unwrap_or(0);
+    if local && port == crate::server::port() {
+        return None;
+    }
+    // Strata, on any port and any device: it answers /metrics in its own shape (probed once, remembered)
+    if (local || url.contains("/v1/")) && crate::strata::is_strata_at(&format!("{}://{}", u.scheme(), u.host_str().map(|h| match u.port() { Some(p) => format!("{h}:{p}"), None => h.to_string() }).unwrap_or_default())) {
+        return Some(("Strata".into(), "llm"));
+    }
+    if local {
         return Some(match port {
             11434 => ("Ollama".into(), "llm"),
             8080 => ("llama.cpp".into(), "llm"),

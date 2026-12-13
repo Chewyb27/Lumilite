@@ -200,9 +200,15 @@ fn pump_one(cmd: Cmd) {
             let _ = reply.send(r);
         }
         Cmd::Bounds { conversation, x, y, w, h, visible } => {
-            let _ = with_webview(&conversation, |wv| {
+            crate::sys::log(&format!("browser: bounds {conversation} {w}x{h}@{x},{y} visible={visible}"));
+            let _ = with_webview(&conversation, |wv| -> Result<(), String> {
+                // set bounds first, then visibility: set_visible calls SetWindowPos before
+                // controller.SetIsVisible, so the order matters (wry webview2 set_visible)
                 wv.set_bounds(rect(x, y, w, h)).map_err(|e| e.to_string())?;
-                wv.set_visible(visible && w > 0 && h > 0).map_err(|e| e.to_string())
+                if visible && w > 0 && h > 0 {
+                    wv.set_visible(true).map_err(|e| e.to_string())?;
+                }
+                Ok(())
             });
         }
         Cmd::Url { conversation, reply } => {
@@ -288,7 +294,9 @@ fn build_pane(conversation: &str, url: &str, x: u32, y: u32, w: u32, h: u32, deb
     let builder = wry::WebViewBuilder::new_with_web_context(&mut ctx)
         .with_url(url)
         .with_bounds(rect(x, y, w, h))
-        .with_visible(false)
+        // show it right away: wry's set_visible does SetWindowPos BEFORE controller.SetIsVisible, and a
+        // child window left hidden can never be shown again (the pane would hang forever)
+        .with_visible(true)
         .with_clipboard(true)
         .with_devtools(false)
         // links open outside the pane (the app's own window pins navigation to its origin; this one must not)

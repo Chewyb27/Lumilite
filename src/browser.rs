@@ -264,12 +264,10 @@ unsafe extern "system" {
 /// loop would sleep forever between ticks.
 pub fn nudge() {
     #[cfg(windows)]
-    if let Some(hwnd) = window_handle() {
-        use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        if let Ok(h) = hwnd.window_handle() {
-            if let RawWindowHandle::Win32(h) = h.as_raw() {
-                unsafe { PostMessageW(h.hwnd.get() as *mut _, 0x0000, 0, 0); }
-            }
+    {
+        let hwnd = window_hwnd();
+        if !hwnd.is_null() {
+            unsafe { PostMessageW(hwnd, 0x0000, 0, 0); }
         }
     }
 }
@@ -339,20 +337,34 @@ fn build_pane(conversation: &str, url: &str, x: u32, y: u32, w: u32, h: u32, deb
     Ok(())
 }
 
-thread_local! {
-    // the window handle, handed over by window::run (it is not Clone, so it lives behind a thread-local reference
-    // that outlives the call -- set once, on the event loop thread, before any pane is built)
-    static WINDOW_HANDLE: std::cell::RefCell<Option<*const tao::window::Window>> = const { std::cell::RefCell::new(None) };
-}
+// The window handle is shared across threads: nudge() (called from the HTTP server thread) needs it to
+// post WM_NULL. The Window itself is !Sync, so only the raw HWND is stored globally -- safe because
+// it is set once before the event loop starts and lives for the process lifetime.
+static WINDOW_HWND: std::sync::atomic::AtomicPtr<std::ffi::c_void> = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
 
 /// window::run hands its window handle over once, before the loop starts.
 pub fn set_window_handle(window: &tao::window::Window) {
-    WINDOW_HANDLE.with(|h| *h.borrow_mut() = Some(window));
+    use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    if let Ok(h) = window.window_handle() {
+        if let RawWindowHandle::Win32(h) = h.as_raw() {
+            WINDOW_HWND.store(h.hwnd.get() as *mut _, std::sync::atomic::Ordering::Release);
+        }
+    }
+    // also store the typed reference for build_pane (event loop thread only)
+    WINDOW_REF.with(|h| *h.borrow_mut() = Some(window));
+}
+
+thread_local! {
+    static WINDOW_REF: std::cell::RefCell<Option<*const tao::window::Window>> = const { std::cell::RefCell::new(None) };
 }
 
 fn window_handle() -> Option<&'static tao::window::Window> {
-    // safety: the handle is set once on the event loop thread and the loop outlives every pane built from it
-    WINDOW_HANDLE.with(|h| unsafe { (*h.borrow()).as_ref().map(|w| &**w as *const _) }.map(|w| unsafe { &*w }))
+    // only called from the event loop thread (build_pane); set by set_window_handle
+    WINDOW_REF.with(|h| unsafe { (*h.borrow()).as_ref().map(|w| &**w as *const _) }.map(|w| unsafe { &*w }))
+}
+
+fn window_hwnd() -> *mut std::ffi::c_void {
+    WINDOW_HWND.load(std::sync::atomic::Ordering::Acquire)
 }
 
 // ---------------------------------------------------------------- the endpoints' view

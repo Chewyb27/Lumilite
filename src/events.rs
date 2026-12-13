@@ -146,7 +146,7 @@ pub fn service_for(url: &str) -> Option<(String, &'static str)> {
         return None;
     }
     // Strata, on any port and any device: it answers /metrics in its own shape (probed once, remembered)
-    if (local || url.contains("/v1/")) && crate::strata::is_strata_at(&format!("{}://{}", u.scheme(), u.host_str().map(|h| match u.port() { Some(p) => format!("{h}:{p}"), None => h.to_string() }).unwrap_or_default())) {
+    if url.contains("/v1/") && crate::strata::is_strata_at(&format!("{}://{}", u.scheme(), u.host_str().map(|h| match u.port() { Some(p) => format!("{h}:{p}"), None => h.to_string() }).unwrap_or_default())) {
         return Some(("Strata".into(), "llm"));
     }
     if local {

@@ -1107,7 +1107,7 @@ function setPanel(p, save = true) {
   $(".notes-view").hidden = p !== "notes";
   $(".sys-view").hidden = p !== "system";
   if (p === "system") app.sys?.show(); else app.sys?.hide();
-  if (p === "browser") browserSync(); else browserHidePane();
+  if (p === "browser") browserEnsure(); else browserHidePane();
   document.querySelectorAll(".work-seg button").forEach((b) => {
     b.classList.toggle("on", b.dataset.panel === p);
     if (b.dataset.panel === p) b.classList.remove("dot");
@@ -1148,6 +1148,7 @@ async function browserSync() {
     if (browserState.url && document.activeElement !== urlEl) urlEl.value = browserState.url;
     $(".browser-close").hidden = !browserState.open;
   } catch { /* the server may be mid-restart; the next sync fixes it */ }
+  return browserState;
 }
 
 async function browserHidePane() {
@@ -1207,7 +1208,9 @@ function initBrowserTab() {
   // regains focus through this page -- a click anywhere in the pane region counts as user input
   $(".browser-hole").addEventListener("mousedown", () => post("/api/browser/touch", { conversation: browserConvId() }).catch(() => {}));
   $(".browser-hole").addEventListener("keydown", () => post("/api/browser/touch", { conversation: browserConvId() }).catch(() => {}));
-  // the pane follows the hole: window resizes and panel drags
+  // opening the tab opens the pane on its last url (or about:blank the first time)
+async function browserEnsure() { await browserSync(); if (browserState.open || !browserConvId()) return; await browserOpen(""); }
+// the pane follows the hole: window resizes and panel drags
   window.addEventListener("resize", () => { if (panel === "browser") browserSync(); });
   const hole = $(".browser-hole");
   if (hole && "ResizeObserver" in window) new ResizeObserver(() => { if (panel === "browser") browserSync(); }).observe(hole);

@@ -594,10 +594,10 @@ fn run_tool(name: &str, a: &Value, ctx: &mut Ctx) -> Result<String, Fail> {
             }
             // opening a new tab goes through the registry so it exists before we drive it
             if new_tab {
-                let url = if target.is_empty() { String::new() } else { shots::target_url(&ws, &target).map_err(|r| r.0)? };
+                let url = if target.is_empty() { String::new() } else { crate::browser::check_url(&ws, &target).map_err(|e| Fail::Refused(e))?.0 };
                 crate::browser::new_tab(&conv, &url).map_err(|e| Fail::Failed(e))?;
             } else if !target.is_empty() {
-                let url = shots::target_url(&ws, &target).map_err(|r| r.0)?;
+                let url = crate::browser::check_url(&ws, &target).map_err(|e| Fail::Refused(e))?.0;
                 // navigate the active tab (or the tab matching `tab`)
                 crate::browser::navigate(&conv, &url).map_err(|e| e)?;
             }
@@ -913,13 +913,21 @@ fn gate(name: &str, a: &Value, ctx: &Ctx) -> Result<(String, String, String, boo
             if conv.is_empty() {
                 return Err(Fail::Refused("this turn has no conversation id, so there is no browser pane to drive.".into()));
             }
-            // the same URL rule as screenshot: localhost or a workspace file only (the pane itself already enforces this)
             let target = a_str(a, "url");
             let detail = if target.is_empty() {
                 "Drives the live browser page of this conversation (the Browser tab) -- the same page your user can see and click.".to_string()
             } else {
-                let url = shots::target_url(ws, target).map_err(|r| Fail::Refused(r.0))?;
-                format!("Opens {url} in this conversation's live browser pane -- your user sees it too.")
+                // localhost and workspace files are always allowed; non-localhost web addresses need approval
+                match crate::browser::check_url(ws, target) {
+                    Ok((url, needs_approval)) => {
+                        if needs_approval {
+                            format!("Opens {url} in this conversation's live browser pane -- your user sees it too. This is an external site; your user will be asked to approve it.")
+                        } else {
+                            format!("Opens {url} in this conversation's live browser pane -- your user sees it too.")
+                        }
+                    }
+                    Err(e) => return Err(Fail::Refused(e)),
+                }
             };
             let steps = actions_of(a);
             let mut all = detail.clone();
@@ -927,7 +935,8 @@ fn gate(name: &str, a: &Value, ctx: &Ctx) -> Result<(String, String, String, boo
                 all.push_str("\nFirst:\n");
                 all.push_str(&steps.iter().take(shots::MAX_ACTIONS).map(|s| format!("- {}", shots::describe_action(s))).collect::<Vec<_>>().join("\n"));
             }
-            Ok((format!("browser pane{}", if target.is_empty() { String::new() } else { format!(": {target}") }), all, target.to_string(), false, String::new()))
+            let dangerous = !target.is_empty() && matches!(crate::browser::check_url(ws, target), Ok((_, true)));
+            Ok((format!("browser pane{}", if target.is_empty() { String::new() } else { format!(": {target}") }), all, target.to_string(), dangerous, String::new()))
         }
         "git_commit" => git_gate("commit", format!("commit: {}", a_str(a, "message").chars().take(120).collect::<String>())),
         "git_branch" => git_gate(if a_str(a, "action") == "list" { "none" } else { "branch" }, format!("branch {} {}", a_str(a, "action"), a_str(a, "name"))),

@@ -13,6 +13,51 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Mutex, OnceLock};
 
+/// Check a URL for the browser pane. Returns Ok(url) for allowed URLs, or Err(message) for refused ones.
+/// Localhost and workspace files are always allowed. Non-localhost http(s) URLs require approval.
+/// The `needs_approval` return value is true when the URL is a non-localhost web address that should
+/// be shown to the user before navigating.
+pub fn check_url(ws: &str, url: &str) -> Result<(String, bool), String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("about:blank") {
+        return Ok(("about:blank".to_string(), false));
+    }
+    // workspace files and localhost are always allowed (same rule as screenshot)
+    if let Ok(u) = crate::shots::target_url(ws, trimmed) {
+        return Ok((u, false));
+    }
+    // try non-localhost http(s)
+    let low = trimmed.to_lowercase();
+    let has_scheme = trimmed.find("://").is_some_and(|i| trimmed[..i].chars().all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c)) && i > 0);
+    if has_scheme || low.starts_with("http://") || low.starts_with("https://") {
+        if let Ok(parsed) = url::Url::parse(trimmed) {
+            if matches!(parsed.scheme(), "http" | "https") {
+                let host = parsed.host_str().unwrap_or("").trim_matches(['[', ']']).to_lowercase();
+                // localhost is handled above; this is a real external site
+                if !matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1" | "") {
+                    return Ok((trimmed.to_string(), true));
+                }
+            }
+        }
+    }
+    // fall through: not a valid URL at all
+    Err(format!("that doesn't look like a web address or a file in the workspace: {trimmed}"))
+}
+
+/// Check approval for a non-localhost URL. If approval is needed and not yet granted, shows an approval card.
+/// Returns Ok(()) if allowed, Err(message) if refused.
+fn check_url_approval(url: &str) -> Result<(), String> {
+    let gate = crate::approvals::Gate {
+        tool: "browser_navigate",
+        summary: format!("open {url} in the browser pane"),
+        detail: format!("This will navigate the browser pane to {url}, which is not on this computer. The page can run scripts and load external resources."),
+        key: format!("browser:{url}"),
+        dangerous: false,
+        refuse: String::new(),
+    };
+    crate::approvals::MANAGER.check(&gate).map_err(|r| r.0)
+}
+
 /// One tab's plain state.
 #[derive(Default, Clone, serde::Serialize)]
 struct TabState {
@@ -628,13 +673,10 @@ pub fn open(conversation: &str, url: &str, x: u32, y: u32, w: u32, h: u32) -> Re
     if !valid_conversation(conversation) {
         return Err("that is not a conversation id.".into());
     }
-    // the pane starts on about:blank: the URL rule (workspace files, localhost) is for navigation, and an
-    // empty or blank start must not require a picked workspace
-    let url = if url.trim().is_empty() || url.eq_ignore_ascii_case("about:blank") {
-        "about:blank".to_string()
-    } else {
-        crate::shots::target_url("", url).map_err(|r| r.0)?
-    };
+    let (url, needs_approval) = check_url("", url)?;
+    if needs_approval {
+        check_url_approval(&url)?;
+    }
     let port = free_port()?;
     let (tx, rx) = mpsc::channel();
     instance().send(Cmd::Open {
@@ -657,13 +699,10 @@ pub fn navigate(conversation: &str, url: &str) -> Result<Value, String> {
     if !valid_conversation(conversation) {
         return Err("that is not a conversation id.".into());
     }
-    // the pane starts on about:blank: the URL rule (workspace files, localhost) is for navigation, and an
-    // empty or blank start must not require a picked workspace
-    let url = if url.trim().is_empty() || url.eq_ignore_ascii_case("about:blank") {
-        "about:blank".to_string()
-    } else {
-        crate::shots::target_url("", url).map_err(|r| r.0)?
-    };
+    let (url, needs_approval) = check_url("", url)?;
+    if needs_approval {
+        check_url_approval(&url)?;
+    }
     let (tx, rx) = mpsc::channel();
     instance().send(Cmd::Navigate { conversation: conversation.to_string(), url, reply: tx });
     crate::sys::log("browser::navigate: HTTP thread waiting for Navigate reply");
@@ -691,11 +730,10 @@ pub fn new_tab(conversation: &str, url: &str) -> Result<Value, String> {
     if !valid_conversation(conversation) {
         return Err("that is not a conversation id.".into());
     }
-    let url = if url.trim().is_empty() || url.eq_ignore_ascii_case("about:blank") {
-        "about:blank".to_string()
-    } else {
-        crate::shots::target_url("", url).map_err(|r| r.0)?
-    };
+    let (url, needs_approval) = check_url("", url)?;
+    if needs_approval {
+        check_url_approval(&url)?;
+    }
     let (tx, rx) = mpsc::channel();
     instance().send(Cmd::NewTab { conversation: conversation.to_string(), url, reply: tx });
     rx.recv_timeout(std::time::Duration::from_secs(20))

@@ -1209,8 +1209,8 @@ function initBrowserTab() {
   $(".browser-hole").addEventListener("mousedown", () => post("/api/browser/touch", { conversation: browserConvId() }).catch(() => {}));
   $(".browser-hole").addEventListener("keydown", () => post("/api/browser/touch", { conversation: browserConvId() }).catch(() => {}));
   // opening the tab opens the pane on its last url (or about:blank the first time)
-async function browserEnsure() { await browserSync(); if (browserState.open || !browserConvId()) return; await browserOpen(""); }
-// the pane follows the hole: window resizes and panel drags
+  async function browserEnsure() { await browserSync(); if (browserState.open || !browserConvId()) return; await browserOpen(""); }
+  // the pane follows the hole: window resizes and panel drags
   window.addEventListener("resize", () => { if (panel === "browser") browserSync(); });
   const hole = $(".browser-hole");
   if (hole && "ResizeObserver" in window) new ResizeObserver(() => { if (panel === "browser") browserSync(); }).observe(hole);

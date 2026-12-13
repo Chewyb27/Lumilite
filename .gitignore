@@ -14,3 +14,8 @@ serve.log
 
 # the code tab editor bundle build (tools/codemirror); its output is static/vendor/codemirror
 tools/codemirror/node_modules/
+
+serve3000/
+serve_err.txt
+serve_out.txt
+serve_test.html

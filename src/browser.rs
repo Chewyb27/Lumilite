@@ -336,7 +336,13 @@ pub fn open(conversation: &str, url: &str, x: u32, y: u32, w: u32, h: u32) -> Re
     if !valid_conversation(conversation) {
         return Err("that is not a conversation id.".into());
     }
-    let url = crate::shots::target_url("", url).map_err(|r| r.0)?;
+    // the pane starts on about:blank: the URL rule (workspace files, localhost) is for navigation, and an
+    // empty or blank start must not require a picked workspace
+    let url = if url.trim().is_empty() || url.eq_ignore_ascii_case("about:blank") {
+        "about:blank".to_string()
+    } else {
+        crate::shots::target_url("", url).map_err(|r| r.0)?
+    };
     let port = free_port()?;
     let (tx, rx) = mpsc::channel();
     instance().send(Cmd::Open {
@@ -358,7 +364,13 @@ pub fn navigate(conversation: &str, url: &str) -> Result<Value, String> {
     if !valid_conversation(conversation) {
         return Err("that is not a conversation id.".into());
     }
-    let url = crate::shots::target_url("", url).map_err(|r| r.0)?;
+    // the pane starts on about:blank: the URL rule (workspace files, localhost) is for navigation, and an
+    // empty or blank start must not require a picked workspace
+    let url = if url.trim().is_empty() || url.eq_ignore_ascii_case("about:blank") {
+        "about:blank".to_string()
+    } else {
+        crate::shots::target_url("", url).map_err(|r| r.0)?
+    };
     let (tx, rx) = mpsc::channel();
     instance().send(Cmd::Navigate { conversation: conversation.to_string(), url, reply: tx });
     rx.recv_timeout(std::time::Duration::from_secs(10))

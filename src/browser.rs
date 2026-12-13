@@ -253,9 +253,24 @@ pub fn webview_control_flow() -> tao::event_loop::ControlFlow {
 }
 
 /// Nudge the event loop to pump now.
+// WM_NULL posted to the app window: wakes tao's event loop with a no-op event (its WM_USER is 0x0400+;
+// 0x0000 is safe -- tao ignores unknown messages).
+unsafe extern "system" {
+    fn PostMessageW(hwnd: *mut core::ffi::c_void, msg: u32, wParam: isize, lParam: isize) -> i32;
+}
+
+/// Wake the event loop with a real window event: the signal channel alone is only ever *checked* after
+/// an event arrives, and try_send fails silently once its buffer is full -- with nothing arriving the
+/// loop would sleep forever between ticks.
 pub fn nudge() {
-    if let Some(tx) = WEBVIEW_SIGNAL.get() {
-        let _ = tx.try_send(());
+    #[cfg(windows)]
+    if let Some(hwnd) = window_handle() {
+        use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        if let Ok(h) = hwnd.window_handle() {
+            if let RawWindowHandle::Win32(h) = h.as_raw() {
+                unsafe { PostMessageW(h.hwnd.get() as *mut _, 0x0000, 0, 0); }
+            }
+        }
     }
 }
 

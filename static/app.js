@@ -1208,8 +1208,6 @@ function initBrowserTab() {
   // regains focus through this page -- a click anywhere in the pane region counts as user input
   $(".browser-hole").addEventListener("mousedown", () => post("/api/browser/touch", { conversation: browserConvId() }).catch(() => {}));
   $(".browser-hole").addEventListener("keydown", () => post("/api/browser/touch", { conversation: browserConvId() }).catch(() => {}));
-  // opening the tab opens the pane on its last url (or about:blank the first time)
-  async function browserEnsure() { await browserSync(); if (browserState.open || !browserConvId()) return; await browserOpen(""); }
   // the pane follows the hole: window resizes and panel drags
   window.addEventListener("resize", () => { if (panel === "browser") browserSync(); });
   const hole = $(".browser-hole");
@@ -1223,6 +1221,14 @@ function initBrowserTab() {
     if (panel === "browser") browserSync();
     return st;
   };
+}
+
+// opening the tab opens the pane on its last url (or about:blank the first time); at module level because
+// setPanel (called on every startup) refers to it before initBrowserTab() has run
+async function browserEnsure() {
+  await browserSync();
+  if (browserState.open || !browserConvId()) return;
+  await browserOpen("");
 }
 
 async function pickWorkspace() {

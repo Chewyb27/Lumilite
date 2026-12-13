@@ -155,13 +155,20 @@ fn registry_pump(rx: mpsc::Receiver<Cmd>) {
         // registry-only commands are applied here; webview commands are re-sent by the caller's reply path
         match cmd {
             Cmd::Bounds { conversation, x, y, w, h, visible } => {
-                let mut inner = instance().inner.lock().unwrap();
-                if let Some(e) = inner.panes.get_mut(&conversation) {
-                    e.x = x;
-                    e.y = y;
-                    e.w = w;
-                    e.h = h;
-                    e.visible = visible && w > 0 && h > 0;
+            crate::sys::log(&format!("browser: bounds cmd conv={conversation} {x},{y} {w}x{h} vis={visible}"));
+                {
+                    let mut inner = instance().inner.lock().unwrap();
+                    if let Some(e) = inner.panes.get_mut(&conversation) {
+                        e.x = x;
+                        e.y = y;
+                        e.w = w;
+                        e.h = h;
+                        e.visible = visible && w > 0 && h > 0;
+                    }
+                }
+                // forward to the event loop too: it owns the native webview and must call set_bounds
+                if let Some(tx) = WEBVIEW_SENDER.get().and_then(|s| s.lock().unwrap().clone()) {
+                    let _ = tx.send(Cmd::Bounds { conversation, x, y, w, h, visible });
                 }
             }
             other => {
@@ -331,6 +338,7 @@ fn pump_one(cmd: Cmd) {
             let _ = reply.send(r);
         }
         Cmd::Bounds { conversation, x, y, w, h, visible } => {
+            crate::sys::log(&format!("browser: bounds cmd conv={conversation} {x},{y} {w}x{h} vis={visible}"));
             if let Some(key) = active_tab(&browser, &conversation) {
                 let _ = with_webview(&key, |wv| -> Result<(), String> {
                     // set bounds first, then visibility: set_visible calls SetWindowPos before
@@ -445,6 +453,8 @@ fn parent_scale() -> f64 {
 
 /// Build a wry::Rect from physical pixels, converted to the logical units wry expects.
 fn rect(x: u32, y: u32, w: u32, h: u32) -> wry::Rect {
+    // TEMP DIAGNOSTIC: log what we send and what the window thread thinks the scale is
+    crate::sys::log(&format!("browser: rect({x},{y},{w},{h}) scale={}", parent_scale()));
     let scale = parent_scale();
     wry::Rect {
         position: wry::dpi::Position::Logical(wry::dpi::LogicalPosition {

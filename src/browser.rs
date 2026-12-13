@@ -220,10 +220,10 @@ pub fn pump_webview() {
 
 fn pump_one(cmd: Cmd) {
     let browser = instance();
-    /// The active tab's id, from the registry (None when there is no pane).
+    /// The active tab's registry key ("conv/tab"), from the registry (None when there is no pane).
     fn active_tab(browser: &Browser, conversation: &str) -> Option<String> {
         let inner = browser.inner.lock().unwrap();
-        inner.panes.get(conversation).and_then(|e| e.tabs.get(e.active)).map(|t| t.id.clone())
+        inner.panes.get(conversation).and_then(|e| e.tabs.get(e.active)).map(|t| tab_key(conversation, &t.id))
     }
     match cmd {
         Cmd::Open { conversation, url, x, y, w, h, debug_port, reply } => {

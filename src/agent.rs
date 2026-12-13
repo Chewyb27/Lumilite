@@ -989,6 +989,9 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
     if names.iter().any(|n| n == "screenshot") && shots::find_browser().is_none() {
         names.retain(|n| n != "screenshot");
     }
+    if !crate::pi::available(st) {
+        names.retain(|n| n != crate::pi::NAME);
+    }
     if st["_lumi"].is_object() {
         // Lumi's memory is at home: it grows from what's said (lumi_link::said), and her own tools read it
         names.retain(|n| n != "remember" && n != "recall");

@@ -39,6 +39,7 @@ mod model_fetch;
 mod net;
 mod paths;
 mod persona;
+mod pi;
 mod server;
 mod settings;
 mod shots;

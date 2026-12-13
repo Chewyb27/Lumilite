@@ -1103,9 +1103,11 @@ function setPanel(p, save = true) {
   panel = p;
   $(".mind").hidden = p !== "mind";
   $(".code-view").hidden = p !== "code";
+  $(".browser-view").hidden = p !== "browser";
   $(".notes-view").hidden = p !== "notes";
   $(".sys-view").hidden = p !== "system";
   if (p === "system") app.sys?.show(); else app.sys?.hide();
+  if (p === "browser") browserSync(); else browserHidePane();
   document.querySelectorAll(".work-seg button").forEach((b) => {
     b.classList.toggle("on", b.dataset.panel === p);
     if (b.dataset.panel === p) b.classList.remove("dot");
@@ -1114,7 +1116,108 @@ function setPanel(p, save = true) {
   if (save) post("/api/settings", { ui: { panel: p } }).catch(() => {});
 }
 
-// ---------------------------------------------------------------- start
+// ---------------------------------------------------------------- the Browser tab (a native child webview, src/browser.rs)
+// The pane is a real webview the native side positions over the .browser-hole; the app's job is to tell it where
+// that hole is (physical pixels), to open/navigate/close it for the active conversation, and to keep the url bar
+// in sync. When the tab is hidden the pane is hidden with it, so it never steals clicks.
+let browserState = { open: false };
+let browserBusy = false;
+
+function browserConvId() {
+  return app.state?.conversations?.active || "";
+}
+
+/** Physical pixels of an element, relative to the window's client area (what the native pane wants). */
+function physicalRect(el) {
+  const dpr = window.devicePixelRatio || 1;
+  const r = el.getBoundingClientRect();
+  return { x: Math.round(r.left * dpr), y: Math.round(r.top * dpr), w: Math.round(r.width * dpr), h: Math.round(r.height * dpr) };
+}
+
+/** Tell the native pane where to sit. Called on tab switch, window resize, and layout changes. */
+async function browserSync() {
+  const conv = browserConvId();
+  if (!conv) return;
+  const hole = $(".browser-hole");
+  if (!hole || $(".browser-view").hidden) { await browserHidePane(); return; }
+  const r = physicalRect(hole);
+  try {
+    const st = await post("/api/browser/bounds", { conversation: conv, x: r.x, y: r.y, w: r.w, h: r.h, visible: true });
+    if (st && st.open !== undefined) browserState = st;
+    const urlEl = $(".browser-url");
+    if (browserState.url && document.activeElement !== urlEl) urlEl.value = browserState.url;
+    $(".browser-close").hidden = !browserState.open;
+  } catch { /* the server may be mid-restart; the next sync fixes it */ }
+}
+
+async function browserHidePane() {
+  const conv = browserConvId();
+  if (!conv) return;
+  try { await post("/api/browser/bounds", { conversation: conv, x: 0, y: 0, w: 0, h: 0, visible: false }); } catch {}
+}
+
+async function browserOpen(url) {
+  const conv = browserConvId();
+  if (!conv || browserBusy) return;
+  browserBusy = true;
+  try {
+    const r = physicalRect($(".browser-hole"));
+    browserState = await post("/api/browser/open", { conversation: conv, url: url || "about:blank", x: r.x, y: r.y, w: r.w, h: r.h });
+    $(".browser-url").value = browserState.url || url || "";
+    $(".browser-close").hidden = !browserState.open;
+    if (!browserState.open) toast(browserState.detail || "The page would not open.");
+  } catch (e) { toast(e.message); }
+  finally { browserBusy = false; }
+}
+
+async function browserGo() {
+  const conv = browserConvId();
+  const url = $(".browser-url").value.trim();
+  if (!conv || !url) return;
+  browserBusy = true;
+  try {
+    browserState = await post("/api/browser/navigate", { conversation: conv, url });
+    $(".browser-url").value = browserState.url || url;
+  } catch (e) { toast(e.message); }
+  finally { browserBusy = false; }
+}
+
+async function browserReload() {
+  const conv = browserConvId();
+  if (!conv || !browserState.open) return;
+  try { await post("/api/browser/navigate", { conversation: conv, url: browserState.url || "" }); } catch (e) { toast(e.message); }
+}
+
+async function browserClose() {
+  const conv = browserConvId();
+  if (!conv) return;
+  try { await post("/api/browser/close", { conversation: conv }); } catch {}
+  browserState = { open: false };
+  $(".browser-close").hidden = true;
+  $(".browser-url").value = "";
+}
+
+function initBrowserTab() {
+  $(".browser-go").addEventListener("click", browserGo);
+  $(".browser-url").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); browserGo(); } });
+  $(".browser-reload").addEventListener("click", browserReload);
+  $(".browser-close").addEventListener("click", browserClose);
+  $(".browser-open").addEventListener("click", () => $(".browser-url").focus());
+  // the pane follows the hole: window resizes and panel drags
+  window.addEventListener("resize", () => { if (panel === "browser") browserSync(); });
+  const hole = $(".browser-hole");
+  if (hole && "ResizeObserver" in window) new ResizeObserver(() => { if (panel === "browser") browserSync(); }).observe(hole);
+  // the work panel's own drags change the hole's size too
+  setInterval(() => { if (panel === "browser") browserSync(); }, 1500);
+  // switching conversations shows that conversation's own pane (or hides it if it has none)
+  const origRefresh = refresh;
+  refresh = async function () {
+    const st = await origRefresh();
+    if (panel === "browser") browserSync();
+    return st;
+  };
+}
+
 async function pickWorkspace() {
   let path = "";
   // the folder belongs to this conversation: start from what it saved, not the character's
@@ -1159,6 +1262,7 @@ async function start() {
     },
   });
   app.sys = createSystemView($(".sys-view"));
+  initBrowserTab();
   setPanel(["code", "notes", "system"].includes(st.settings.ui?.panel) ? st.settings.ui.panel : "mind", false);
   document.querySelectorAll(".work-seg button").forEach((b) => b.addEventListener("click", () => setPanel(b.dataset.panel)));
   await loadHistory();

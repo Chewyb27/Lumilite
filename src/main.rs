@@ -12,6 +12,7 @@
 mod agent;
 mod animations;
 mod approvals;
+mod browser;
 mod characters;
 mod checkpoints;
 mod conversations;
@@ -130,6 +131,8 @@ mod window {
     use tao::window::WindowBuilder;
     use wry::{NewWindowResponse, WebContext, WebViewBuilder};
 
+    use crate::browser;
+
     pub fn run(url: &str, debug: bool) -> Result<(), String> {
         // the page's title (the companion's name) becomes the window's, through the event loop
         let event_loop = EventLoopBuilder::<String>::with_user_event().build();
@@ -159,6 +162,12 @@ mod window {
         let local = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
         let mut ctx = WebContext::new(Some(local.join("LumiNite").join("webview")));
         let origin = url.split("/#").next().unwrap_or("").to_string();
+        // the Browser tab's pane: one native child webview per conversation (src/browser.rs). Built hidden, on
+        // demand; the frontend reports its rect on every layout change.
+        browser::init()?;
+        // the pane's webview is built on this thread (build_as_child needs the window handle; WebView is !Send),
+        // so window::run hands it over here rather than cloning it
+        browser::set_window_handle(&window);
         let webview = WebViewBuilder::new_with_web_context(&mut ctx)
             .with_url(url)
             .with_background_color((8, 11, 16, 255))
@@ -185,9 +194,12 @@ mod window {
         let mut webview = Some(webview);
         event_loop.run(move |event, _, control_flow| {
             *control_flow = ControlFlow::Wait;
+            // the Browser tab's webview commands are applied on this thread (WebView is !Send)
+            browser::pump_webview();
             match event {
                 Event::UserEvent(title) => window.set_title(&title),
                 Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
+                    browser::shutdown();
                     webview.take();
                     crate::discord::stop();
                     crate::voice::shutdown();

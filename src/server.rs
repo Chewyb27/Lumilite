@@ -471,6 +471,34 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
             local_server::stop();
             ok(json!({"server": local_server::status()}))
         }
+        // ------------------------------------------------ the Browser tab's page pane (src/browser.rs)
+        (Post, ["browser", "open"]) => {
+            let b = read_json(req)?;
+            let conv = b["conversation"].as_str().unwrap_or("");
+            let url = b["url"].as_str().unwrap_or("");
+            let (x, y, w, h) = (b["x"].as_u64().unwrap_or(0) as u32, b["y"].as_u64().unwrap_or(0) as u32,
+                                b["w"].as_u64().unwrap_or(0) as u32, b["h"].as_u64().unwrap_or(0) as u32);
+            ok(crate::browser::open(conv, url, x, y, w, h).map_err(bad)?)
+        }
+        (Post, ["browser", "navigate"]) => {
+            let b = read_json(req)?;
+            ok(crate::browser::navigate(b["conversation"].as_str().unwrap_or(""), b["url"].as_str().unwrap_or("")).map_err(bad)?)
+        }
+        (Post, ["browser", "bounds"]) => {
+            let b = read_json(req)?;
+            ok(crate::browser::bounds(b["conversation"].as_str().unwrap_or(""),
+                b["x"].as_u64().unwrap_or(0) as u32, b["y"].as_u64().unwrap_or(0) as u32,
+                b["w"].as_u64().unwrap_or(0) as u32, b["h"].as_u64().unwrap_or(0) as u32,
+                b["visible"].as_bool().unwrap_or(false)).map_err(bad)?)
+        }
+        (Post, ["browser", "close"]) => {
+            let b = read_json(req)?;
+            ok(crate::browser::close(b["conversation"].as_str().unwrap_or("")).map_err(bad)?)
+        }
+        (Get, ["browser", "state"]) => {
+            let conv = q.get("conversation").map(String::as_str).unwrap_or("");
+            ok(crate::browser::state(conv).map_err(bad)?)
+        }
         // ------------------------------------------------ workspace & git
         (Post, ["workspace"]) => {
             let b = read_json(req)?;

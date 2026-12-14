@@ -166,10 +166,9 @@ pub fn instance() -> &'static Browser {
     INSTANCE.get().expect("browser::instance() before main() wired it")
 }
 
-/// main() calls this once, on the window thread's setup, before the event loop starts. The window handle is
-/// installed here (tao::window::Window is Clone on Windows? no -- it isn't, so the handle is stored as a
-/// HasWindowHandle proxy: see set_window, called from window::run with the real window).
-pub fn init() -> Result<(), String> {
+/// Wire the registry (once, from main()). The `headless` build calls this directly -- there is no window thread,
+/// so commands are applied by the registry pump itself (see registry_pump's headless arm).
+pub fn init_registry() -> Result<(), String> {
     let browser = Browser {
         inner: Mutex::new(Inner { panes: HashMap::new(), shown: String::new() }),
         queue: Mutex::new(None),
@@ -185,6 +184,15 @@ pub fn init() -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     instance().queue.lock().unwrap().replace(tx);
     instance().ready.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+/// main() calls this once, on the window thread's setup, before the event loop starts. The window handle is
+/// installed here (tao::window::Window is Clone on Windows? no -- it isn't, so the handle is stored as a
+/// HasWindowHandle proxy: see set_window, called from window::run with the real window).
+#[cfg(feature = "ui")]
+pub fn init() -> Result<(), String> {
+    init_registry()?;
     // the event loop drains webview commands through pump_webview()
     let (wtx, wrx) = mpsc::channel::<Cmd>();
     *WEBVIEW_QUEUE.get_or_init(|| Mutex::new(None)).lock().unwrap() = Some(wrx);
@@ -197,7 +205,14 @@ pub fn init() -> Result<(), String> {
 // webview_sender to the event loop. Splitting them keeps the !Send WebView handle on its thread.
 fn registry_pump(rx: mpsc::Receiver<Cmd>) {
     while let Ok(cmd) = rx.recv() {
+        // the headless build has no event loop: the registry pump thread applies every command itself
+        #[cfg(not(feature = "ui"))]
+        {
+            hl::pump_one(cmd);
+            continue;
+        }
         // registry-only commands are applied here; webview commands are re-sent by the caller's reply path
+        #[cfg(feature = "ui")]
         match cmd {
             Cmd::Bounds { conversation, x, y, w, h, visible } => {
             crate::sys::log(&format!("browser: bounds cmd conv={conversation} {x},{y} {w}x{h} vis={visible}"));
@@ -226,19 +241,26 @@ fn registry_pump(rx: mpsc::Receiver<Cmd>) {
     }
 }
 
+// The windowed build's native panes (wry WebView2 on the event loop thread). The headless build's pane
+// backend is the `hl` module at the bottom of this file -- same registry, same commands.
+
 thread_local! {
     /// Every built tab, keyed "conv/tab". The active one is visible; the rest are hidden behind it.
+    #[cfg(feature = "ui")]
     static PANES: std::cell::RefCell<HashMap<String, wry::WebView>> = std::cell::RefCell::new(HashMap::new());
     /// This thread's WebContexts, keyed by conversation -- one per conversation, shared by all its tabs
     /// (one WebView2 browser process, one debug port, so every tab of a conversation is one CDP endpoint).
+    #[cfg(feature = "ui")]
     static CTXS: std::cell::RefCell<HashMap<String, wry::WebContext>> = std::cell::RefCell::new(HashMap::new());
 }
 
 /// The key a tab is stored under.
+#[cfg(feature = "ui")]
 fn tab_key(conversation: &str, tab: &str) -> String {
     format!("{conversation}/{tab}")
 }
 
+#[cfg(feature = "ui")]
 fn with_webview<R>(key: &str, f: impl FnOnce(&wry::WebView) -> R) -> Result<R, String> {
     // only the event loop thread may touch WebView; pump_webview is called from there, so this is safe in practice
     PANES.with(|p| {
@@ -251,6 +273,7 @@ fn with_webview<R>(key: &str, f: impl FnOnce(&wry::WebView) -> R) -> Result<R, S
 }
 
 /// Show exactly one tab (by key), hide every other built tab.
+#[cfg(feature = "ui")]
 fn show_only(key: &str) {
     let all: Vec<String> = PANES.with(|p| p.borrow().keys().cloned().collect());
     for k in all {
@@ -260,6 +283,7 @@ fn show_only(key: &str) {
 }
 
 /// The event loop calls this every iteration: webview commands meant for this thread are applied here.
+#[cfg(feature = "ui")]
 pub fn pump_webview() {
     // drain the queue under its own lock: the receiver is !Clone, so it cannot leave the Mutex
     let q = WEBVIEW_QUEUE.get();
@@ -270,6 +294,7 @@ pub fn pump_webview() {
     }
 }
 
+#[cfg(feature = "ui")]
 fn pump_one(cmd: Cmd) {
     let browser = instance();
     /// The active tab's registry key ("conv/tab"), from the registry (None when there is no pane).
@@ -423,120 +448,8 @@ fn pump_one(cmd: Cmd) {
     }
 }
 
-
-// webview queue plumbing (kept as statics so the Browser struct stays plain data)
-static WEBVIEW_QUEUE: OnceLock<Mutex<Option<mpsc::Receiver<Cmd>>>> = OnceLock::new();
-static WEBVIEW_SENDER: OnceLock<Mutex<Option<mpsc::Sender<Cmd>>>> = OnceLock::new();
-/// Wakes the event loop when a command is queued: the loop pumps on a 20ms timer, but a signal makes an
-/// open/navigate reply come back at once instead of after the tick. Without either, an idle loop never
-/// pumps -- and the HTTP request that queued the command is blocked waiting for that very reply.
-static WEBVIEW_SIGNAL: OnceLock<std::sync::mpsc::SyncSender<()>> = OnceLock::new();
-
-/// Wire the wake-up channel (once, from init).
-pub fn wire_signal() {
-    WEBVIEW_SIGNAL.get_or_init(|| {
-        let (tx, _rx) = std::sync::mpsc::sync_channel::<()>(64);
-        tx
-    });
-}
-
-/// Whether the event loop should wake itself soon (a pane exists and may still need pumping): a 20ms
-/// tick while any pane is open, plain Wait otherwise -- so the Browser tab costs nothing when unused.
-pub fn webview_control_flow() -> tao::event_loop::ControlFlow {
-    // try_lock, not lock: the event loop thread must never block on this mutex -- WebView2 callbacks
-    // (e.g. document_title_changed) run on this same thread and also need it. If the lock is held,
-    // assume a pane exists and pump again next tick (worst case: one extra 20ms wake).
-    let any = instance().inner.try_lock().map(|g| g.panes.values().any(|e| e.visible || e.debug_port > 0)).unwrap_or(true);
-    if any { tao::event_loop::ControlFlow::WaitUntil(std::time::Instant::now() + std::time::Duration::from_millis(20)) } else { tao::event_loop::ControlFlow::Wait }
-}
-
-/// Nudge the event loop to pump now.
-// WM_NULL posted to the app window: wakes tao's event loop with a no-op event (its WM_USER is 0x0400+;
-// 0x0000 is safe -- tao ignores unknown messages).
-unsafe extern "system" {
-    fn PostMessageW(hwnd: *mut core::ffi::c_void, msg: u32, wParam: isize, lParam: isize) -> i32;
-}
-
-/// Wake the event loop with a real window event: the signal channel alone is only ever *checked* after
-/// an event arrives, and try_send fails silently once its buffer is full -- with nothing arriving the
-/// loop would sleep forever between ticks.
-pub fn nudge() {
-    #[cfg(windows)]
-    {
-        let hwnd = window_hwnd();
-        if !hwnd.is_null() {
-            unsafe { PostMessageW(hwnd, 0x0000, 0, 0); }
-        }
-    }
-}
-
-impl Browser {
-    fn send(&self, cmd: Cmd) {
-        let q = self.queue.lock().unwrap();
-        if let Some(tx) = q.as_ref() {
-            let _ = tx.send(cmd);
-        }
-        nudge();
-    }
-}
-
-/// Build a wry::Rect from physical pixels. wry::set_bounds multiplies by the DPI scale factor,
-/// so it expects logical pixels -- but we receive physical pixels from the frontend.
-/// The webview is a child window, so its DPI scale matches the window it is parented to.
-/// The parent window's DPI scale factor (physical / logical), for converting the physical pixels
-/// the frontend sends into the logical units wry's set_bounds expects. wry runs every bound through
-/// to_physical(scale), which multiplies -- so a Physical variant gets double-scaled; feeding it
-/// Logical (physical / scale) lands on the physical pixels we were given.
-fn parent_scale() -> f64 {
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
-        let hwnd = WINDOW_HWND.load(std::sync::atomic::Ordering::Relaxed) as *mut std::ffi::c_void;
-        if hwnd.is_null() { return 1.0; }
-        let dpi = unsafe { GetDpiForWindow(hwnd) };
-        if dpi == 0 { return 1.0; }
-        dpi as f64 / 96.0
-    }
-    #[cfg(not(windows))]
-    { 1.0 }
-}
-
-/// Build a wry::Rect from physical pixels, converted to the logical units wry expects.
-fn rect(x: u32, y: u32, w: u32, h: u32) -> wry::Rect {
-    // TEMP DIAGNOSTIC: log what we send and what the window thread thinks the scale is
-    crate::sys::log(&format!("browser: rect({x},{y},{w},{h}) scale={}", parent_scale()));
-    let scale = parent_scale();
-    wry::Rect {
-        position: wry::dpi::Position::Logical(wry::dpi::LogicalPosition {
-            x: x as f64 / scale,
-            y: y as f64 / scale,
-        }),
-        size: wry::dpi::Size::Logical(wry::dpi::LogicalSize {
-            width: w as f64 / scale,
-            height: h as f64 / scale,
-        }),
-    }
-}
-
-
-/// The WebContext for this conversation, created on first use: one per conversation, so all its tabs share
-/// one WebView2 browser process (and one debug port). On Windows a WebContext is just a data-directory
-/// record, and different browser args need different data directories -- which each conversation gets anyway.
-/// Returns a leaked reference: the context must outlive every tab built from it, and CTXS (a thread-local
-/// RefCell) can't hand out a borrow that survives the call.
-fn context_for(conversation: &str) -> Result<&'static wry::WebContext, String> {
-    CTXS.with(|c| {
-        let map = c.borrow();
-        if let Some(ctx) = map.get(conversation) {
-            // safe: the context lives in the thread-local for the process lifetime; we only hand out a shared
-            // reference to build a webview from it, and CTXS is only ever mutated from this same thread
-            return unsafe { Ok(&*(ctx as *const wry::WebContext)) };
-        }
-        Err("the browser context vanished".into())
-    })
-}
-
 /// Create (or reuse) this conversation's WebContext, and return a leaked reference to it.
+#[cfg(feature = "ui")]
 fn ensure_context(conversation: &str) -> Result<&'static mut wry::WebContext, String> {
     CTXS.with(|c| {
         let mut map = c.borrow_mut();
@@ -552,6 +465,7 @@ fn ensure_context(conversation: &str) -> Result<&'static mut wry::WebContext, St
 }
 
 /// Build (or reuse) the conversation's pane: its context and its first tab.
+#[cfg(feature = "ui")]
 fn build_pane(conversation: &str, url: &str, x: u32, y: u32, w: u32, h: u32, debug_port: u16) -> Result<(), String> {
     let start = std::time::Instant::now();
     crate::sys::log(&format!("browser: build_pane starting for {conversation}"));
@@ -576,6 +490,7 @@ fn build_pane(conversation: &str, url: &str, x: u32, y: u32, w: u32, h: u32, deb
 }
 
 /// Build one tab in the conversation's context and show it. Returns the new tab's id.
+#[cfg(feature = "ui")]
 fn build_tab(conversation: &str, url: &str, debug_port: u16, fallback: (u32, u32, u32, u32)) -> Result<String, String> {
     let millis = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
     let mut id = format!("t{millis}");
@@ -636,12 +551,373 @@ fn build_tab(conversation: &str, url: &str, debug_port: u16, fallback: (u32, u32
     PANES.with(|p| p.borrow_mut().insert(tab_key(conversation, &id), webview));
     Ok(id)
 }
+
+// ---------------------------------------------------------------- the headless build's pane backend
+//
+// No window, no wry: a conversation's "pane" is one Chromium process started with --headless=new, its own
+// debug port and its own profile dir -- the same browser shots::capture uses for a throwaway picture, except
+// it lives as long as its conversation. Tabs are real CDP targets in that one process: a tab is opened with
+// Target.createTarget (so the registry's tab ids match what /json lists, and shots::pane's `tab` matching by
+// url fragment works as usual). Every command runs on the registry thread.
+
+#[cfg(not(feature = "ui"))]
+mod hl {
+    use super::*;
+
+    /// One live Chromium process per conversation, keyed by conversation id.
+    static PROCS: OnceLock<Mutex<HashMap<String, std::process::Child>>> = OnceLock::new();
+
+    fn procs() -> &'static Mutex<HashMap<String, std::process::Child>> {
+        PROCS.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    pub fn pump_one(cmd: Cmd) {
+        let browser = instance();
+        match cmd {
+            Cmd::Open { conversation, url, x, y, w, h, debug_port, reply } => {
+                let r = start_chrome(&conversation, &url, debug_port).and_then(|()| {
+                    wait_port(debug_port, std::time::Instant::now() + std::time::Duration::from_secs(20))?;
+                    // the process was started on `url`: its first page target is this pane's first tab
+                    let targets = list_targets(debug_port)?;
+                    let id = targets.iter().find(|t| t["type"] == "page")
+                        .and_then(|t| t["id"].as_str()).unwrap_or("").to_string();
+                    if id.is_empty() {
+                        return Err("the browser opened no page".to_string());
+                    }
+                    let mut inner = browser.inner.lock().unwrap();
+                    let e = inner.panes.entry(conversation.clone()).or_default();
+                    e.conversation = conversation.clone();
+                    e.debug_port = debug_port;
+                    e.x = x;
+                    e.y = y;
+                    e.w = w;
+                    e.h = h;
+                    e.visible = w > 0 && h > 0;
+                    e.tabs = vec![TabState { id, url: url.to_string(), title: String::new() }];
+                    e.active = 0;
+                    inner.shown = conversation;
+                    Ok(())
+                });
+                let _ = reply.send(r);
+            }
+            Cmd::NewTab { conversation, url, reply } => {
+                let port = browser.inner.lock().unwrap().panes.get(&conversation).map(|e| e.debug_port).unwrap_or(0);
+                let r = match (port, create_target(port, &url)) {
+                    (0, _) => Err("this conversation has no browser open".into()),
+                    (_, Err(e)) => Err(e),
+                    (_, Ok(id)) => {
+                        let mut inner = browser.inner.lock().unwrap();
+                        if let Some(e) = inner.panes.get_mut(&conversation) {
+                            e.tabs.push(TabState { id: id.clone(), url, title: String::new() });
+                            e.active = e.tabs.len() - 1;
+                        }
+                        Ok(id)
+                    }
+                };
+                let _ = reply.send(r);
+            }
+            Cmd::SelectTab { conversation, tab, reply } => {
+                let r = {
+                    let mut inner = browser.inner.lock().unwrap();
+                    match inner.panes.get_mut(&conversation).and_then(|e| e.tabs.iter().position(|t| t.id == tab)) {
+                        Some(i) => {
+                            inner.panes.get_mut(&conversation).unwrap().active = i;
+                            Ok(())
+                        }
+                        None => Err("that tab is not open".into()),
+                    }
+                };
+                let _ = reply.send(r);
+            }
+            Cmd::CloseTab { conversation, tab, reply } => {
+                let port = browser.inner.lock().unwrap().panes.get(&conversation).map(|e| e.debug_port).unwrap_or(0);
+                let _ = close_target(port, &tab);
+                let r = {
+                    let mut inner = browser.inner.lock().unwrap();
+                    if let Some(e) = inner.panes.get_mut(&conversation) {
+                        if let Some(i) = e.tabs.iter().position(|t| t.id == tab) {
+                            e.tabs.remove(i);
+                            if e.tabs.is_empty() {
+                                drop(inner);
+                                stop_chrome(&conversation);
+                                let mut inner = browser.inner.lock().unwrap();
+                                inner.panes.remove(&conversation);
+                                if inner.shown == conversation {
+                                    inner.shown = String::new();
+                                }
+                            } else {
+                                e.active = e.active.min(e.tabs.len() - 1);
+                            }
+                            Ok(())
+                        } else {
+                            Err("that tab is not open".into())
+                        }
+                    } else {
+                        Err("that conversation has no browser open".into())
+                    }
+                };
+                let _ = reply.send(r);
+            }
+            Cmd::Navigate { conversation, url, reply } => {
+                let port = browser.inner.lock().unwrap().panes.get(&conversation).map(|e| e.debug_port).unwrap_or(0);
+                let active = browser.inner.lock().unwrap().panes.get(&conversation).and_then(|e| e.tabs.get(e.active).cloned());
+                let r = match (port, active) {
+                    (0, _) => Err("that conversation has no browser open".into()),
+                    (_, None) => Err("that conversation has no browser tab open".into()),
+                    (_, Some(t)) => {
+                        // navigate the target; the registry's url follows from the page itself
+                        match cdp_send(port, &t.id, "Page.navigate", json!({"url": url})) {
+                            Ok(_) => Ok(()),
+                            Err(e) => Err(e),
+                        }
+                    }
+                };
+                let _ = reply.send(r);
+            }
+            Cmd::Bounds { .. } => { /* no window: nothing to place */ }
+            Cmd::Url { conversation, reply } => {
+                let port = browser.inner.lock().unwrap().panes.get(&conversation).map(|e| e.debug_port).unwrap_or(0);
+                let active = browser.inner.lock().unwrap().panes.get(&conversation).and_then(|e| e.tabs.get(e.active).cloned());
+                let r = match (port, active) {
+                    (0, _) => Err("that conversation has no browser open".into()),
+                    (_, None) => Err("that conversation has no browser tab open".into()),
+                    (_, Some(t)) => {
+                        let targets = list_targets(port).unwrap_or_default();
+                        Ok(targets.iter().find(|v| v["id"].as_str() == Some(t.id.as_str()))
+                            .and_then(|v| v["url"].as_str()).unwrap_or("").to_string())
+                    }
+                };
+                let _ = reply.send(r);
+            }
+            Cmd::Close { conversation } => {
+                stop_chrome(&conversation);
+                let mut inner = browser.inner.lock().unwrap();
+                inner.panes.remove(&conversation);
+                if inner.shown == conversation {
+                    inner.shown = String::new();
+                }
+            }
+        }
+    }
+
+    /// Start the conversation's Chromium (if it is not already running). Its debug port is the pane's.
+    fn start_chrome(conversation: &str, url: &str, debug_port: u16) -> Result<(), String> {
+        let mut table = procs().lock().unwrap();
+        if table.contains_key(conversation) {
+            return Ok(());
+        }
+        let exe = crate::shots::find_browser().ok_or("No Chromium-family browser is installed, so the headless build can't open pages.")?;
+        let dir = crate::paths::sub("browser").join(sanitize(conversation));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut child = crate::sys::command(&exe)
+            .args([
+                "--headless=new",
+                &format!("--remote-debugging-port={debug_port}"),
+                &format!("--user-data-dir={}", dir.display()),
+                "--no-first-run",
+                "--mute-audio",
+                "--disable-extensions",
+                "--disable-sync",
+                "--disable-background-networking",
+                "--no-default-browser-check",
+                url,
+            ])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| format!("the browser wouldn't start ({e})."))?;
+        table.insert(conversation.to_string(), child);
+        Ok(())
+    }
+
+    fn stop_chrome(conversation: &str) {
+        if let Some(mut child) = procs().lock().unwrap().remove(conversation) {
+            crate::sys::kill_tree(&mut child);
+            let _ = child.wait();
+        }
+    }
+
+    /// Wait until the browser's debug port answers (it takes a moment after spawn), with the deadline the
+    /// pane APIs promise their callers: 20s for open/new-tab, 10s for navigate.
+    fn wait_port(port: u16, deadline: std::time::Instant) -> Result<(), String> {
+        while std::time::Instant::now() < deadline {
+            if let Ok(mut r) = crate::net::get(crate::net::Profile::Probe, &format!("http://127.0.0.1:{port}/json/list"), &[]) {
+                if crate::net::json(&mut r).is_some() {
+                    return Ok(());
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        Err("the browser started but never answered on its debug port -- try again.".into())
+    }
+
+    /// The page targets this conversation's browser lists right now.
+    fn list_targets(port: u16) -> Result<Vec<Value>, String> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            if let Ok(mut r) = crate::net::get(crate::net::Profile::Probe, &format!("http://127.0.0.1:{port}/json/list"), &[]) {
+                if let Some(arr) = crate::net::json(&mut r).and_then(|v| v.as_array().cloned()) {
+                    return Ok(arr);
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        Err("the browser didn't answer on its debug port".into())
+    }
+
+    /// Open a new page target; returns its CDP target id. Newer Chromium only accepts PUT on /json/new.
+    fn create_target(port: u16, url: &str) -> Result<String, String> {
+        let opened = |m: &str| cdp_http(port, m, &format!("/json/new?{url}"))
+            .and_then(|v| v["id"].as_str().map(str::to_string));
+        opened("PUT").or_else(|| opened("GET"))
+            .ok_or_else(|| "the browser refused to open a new page".to_string())
+    }
+
+    fn close_target(port: u16, id: &str) -> Result<(), String> {
+        cdp_http(port, "GET", &format!("/json/close/{id}")).map(|_| ()).ok_or_else(|| "closing the page failed".to_string())
+    }
+
+    /// One HTTP call against the debug port (the /json* family uses the browser's own REST API, not CDP).
+    fn cdp_http(port: u16, method: &str, path: &str) -> Option<Value> {
+        crate::net::request(crate::net::Profile::Probe, method, &format!("http://127.0.0.1:{port}{path}"), &[], None)
+            .ok()
+            .and_then(|mut r| crate::net::json(&mut r))
+    }
+
+    /// Send one CDP command to a target over its websocket (the same wire shots::pane speaks).
+    fn cdp_send(port: u16, target_id: &str, method: &str, params: Value) -> Result<Value, String> {
+        let targets = list_targets(port)?;
+        let t = targets.iter().find(|t| t["id"].as_str() == Some(target_id))
+            .ok_or_else(|| "that page is gone".to_string())?;
+        let ws_url = t["webSocketDebuggerUrl"].as_str().ok_or_else(|| "that page didn't give us a debug socket".to_string())?;
+        let (mut ws, _) = tungstenite::connect(ws_url).map_err(|e| e.to_string())?;
+        let id = 1u64;
+        ws.send(tungstenite::Message::Text(serde_json::to_string(&json!({"id": id, "method": method, "params": params})).unwrap().into()))
+            .map_err(|e| e.to_string())?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let msg = ws.read().map_err(|e| e.to_string())?;
+            let v: Value = match msg {
+                tungstenite::Message::Text(t) => serde_json::from_str(&t).map_err(|e| e.to_string())?,
+                tungstenite::Message::Binary(b) => serde_json::from_slice(&b).map_err(|e| e.to_string())?,
+                tungstenite::Message::Close(_) => break,
+                _ => continue,
+            };
+            if v["id"].as_u64() == Some(id) {
+                if let Some(e) = v["error"].as_object() {
+                    return Err(e.get("message").and_then(Value::as_str).unwrap_or("cdp error").to_string());
+                }
+                return Ok(v["result"].clone());
+            }
+            if std::time::Instant::now() > deadline {
+                return Err("the page didn't answer".into());
+            }
+        }
+        Err("the connection closed".into())
+    }
+}
+
+
+// webview queue plumbing (kept as statics so the Browser struct stays plain data)
+static WEBVIEW_QUEUE: OnceLock<Mutex<Option<mpsc::Receiver<Cmd>>>> = OnceLock::new();
+static WEBVIEW_SENDER: OnceLock<Mutex<Option<mpsc::Sender<Cmd>>>> = OnceLock::new();
+/// Wakes the event loop when a command is queued: the loop pumps on a 20ms timer, but a signal makes an
+/// open/navigate reply come back at once instead of after the tick. Without either, an idle loop never
+/// pumps -- and the HTTP request that queued the command is blocked waiting for that very reply.
+static WEBVIEW_SIGNAL: OnceLock<std::sync::mpsc::SyncSender<()>> = OnceLock::new();
+
+#[cfg(feature = "ui")]
+pub fn wire_signal() {
+    WEBVIEW_SIGNAL.get_or_init(|| {
+        let (tx, _rx) = std::sync::mpsc::sync_channel::<()>(64);
+        tx
+    });
+}
+
+/// Whether the event loop should wake itself soon (a pane exists and may still need pumping): a 20ms
+/// tick while any pane is open, plain Wait otherwise -- so the Browser tab costs nothing when unused.
+#[cfg(feature = "ui")]
+pub fn webview_control_flow() -> tao::event_loop::ControlFlow {
+    // try_lock, not lock: the event loop thread must never block on this mutex -- WebView2 callbacks
+    // (e.g. document_title_changed) run on this same thread and also need it. If the lock is held,
+    // assume a pane exists and pump again next tick (worst case: one extra 20ms wake).
+    let any = instance().inner.try_lock().map(|g| g.panes.values().any(|e| e.visible || e.debug_port > 0)).unwrap_or(true);
+    if any { tao::event_loop::ControlFlow::WaitUntil(std::time::Instant::now() + std::time::Duration::from_millis(20)) } else { tao::event_loop::ControlFlow::Wait }
+}
+
+/// Nudge the event loop to pump now.
+// WM_NULL posted to the app window: wakes tao's event loop with a no-op event (its WM_USER is 0x0400+;
+// 0x0000 is safe -- tao ignores unknown messages).
+unsafe extern "system" {
+    fn PostMessageW(hwnd: *mut core::ffi::c_void, msg: u32, wParam: isize, lParam: isize) -> i32;
+}
+
+/// Wake the event loop with a real window event: the signal channel alone is only ever *checked* after
+/// an event arrives, and try_send fails silently once its buffer is full -- with nothing arriving the
+/// loop would sleep forever between ticks.
+pub fn nudge() {
+    #[cfg(feature = "ui")]
+    {
+        let hwnd = window_hwnd();
+        if !hwnd.is_null() {
+            unsafe { PostMessageW(hwnd, 0x0000, 0, 0); }
+        }
+    }
+}
+
+impl Browser {
+    fn send(&self, cmd: Cmd) {
+        let q = self.queue.lock().unwrap();
+        if let Some(tx) = q.as_ref() {
+            let _ = tx.send(cmd);
+        }
+        nudge();
+    }
+}
+/// Build a wry::Rect from physical pixels, converted to the logical units wry expects.
+#[cfg(feature = "ui")]
+fn rect(x: u32, y: u32, w: u32, h: u32) -> wry::Rect {
+    // TEMP DIAGNOSTIC: log what we send and what the window thread thinks the scale is
+    crate::sys::log(&format!("browser: rect({x},{y},{w},{h}) scale={}", parent_scale()));
+    let scale = parent_scale();
+    wry::Rect {
+        position: wry::dpi::Position::Logical(wry::dpi::LogicalPosition {
+            x: x as f64 / scale,
+            y: y as f64 / scale,
+        }),
+        size: wry::dpi::Size::Logical(wry::dpi::LogicalSize {
+            width: w as f64 / scale,
+            height: h as f64 / scale,
+        }),
+    }
+}
+
+
+/// The parent window's DPI scale factor (physical / logical), for converting the physical pixels
+/// the frontend sends into the logical units wry's set_bounds expects.
+#[cfg(feature = "ui")]
+fn parent_scale() -> f64 {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+        let hwnd = WINDOW_HWND.load(std::sync::atomic::Ordering::Relaxed) as *mut std::ffi::c_void;
+        if hwnd.is_null() { return 1.0; }
+        let dpi = unsafe { GetDpiForWindow(hwnd) };
+        if dpi == 0 { return 1.0; }
+        dpi as f64 / 96.0
+    }
+    #[cfg(not(windows))]
+    { 1.0 }
+}
+
 // The window handle is shared across threads: nudge() (called from the HTTP server thread) needs it to
 // post WM_NULL. The Window itself is !Sync, so only the raw HWND is stored globally -- safe because
 // it is set once before the event loop starts and lives for the process lifetime.
+#[cfg(feature = "ui")]
 static WINDOW_HWND: std::sync::atomic::AtomicPtr<std::ffi::c_void> = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
 
 /// window::run hands its window handle over once, before the loop starts.
+#[cfg(feature = "ui")]
 pub fn set_window_handle(window: &tao::window::Window) {
     use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     if let Ok(h) = window.window_handle() {
@@ -653,19 +929,21 @@ pub fn set_window_handle(window: &tao::window::Window) {
     WINDOW_REF.with(|h| *h.borrow_mut() = Some(window));
 }
 
+#[cfg(feature = "ui")]
 thread_local! {
     static WINDOW_REF: std::cell::RefCell<Option<*const tao::window::Window>> = const { std::cell::RefCell::new(None) };
 }
 
+#[cfg(feature = "ui")]
 fn window_handle() -> Option<&'static tao::window::Window> {
     // only called from the event loop thread (build_pane); set by set_window_handle
     WINDOW_REF.with(|h| unsafe { (*h.borrow()).as_ref().map(|w| &**w as *const _) }.map(|w| unsafe { &*w }))
 }
 
+#[cfg(feature = "ui")]
 fn window_hwnd() -> *mut std::ffi::c_void {
     WINDOW_HWND.load(std::sync::atomic::Ordering::Acquire)
 }
-
 // ---------------------------------------------------------------- the endpoints' view
 
 /// Open (or reuse) the pane for a conversation. Returns its state.

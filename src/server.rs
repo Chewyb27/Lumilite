@@ -331,11 +331,17 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
         }
         (Post, ["pick-folder"]) => {
             let b = read_json(req)?;
-            let mut d = rfd::FileDialog::new().set_title(b["title"].as_str().unwrap_or("Choose a folder"));
-            if let Some(start) = b["start"].as_str().filter(|s| Path::new(s).is_dir()) {
-                d = d.set_directory(start);
+            #[cfg(feature = "ui")]
+            {
+                let mut d = rfd::FileDialog::new().set_title(b["title"].as_str().unwrap_or("Choose a folder"));
+                if let Some(start) = b["start"].as_str().filter(|s| Path::new(s).is_dir()) {
+                    d = d.set_directory(start);
+                }
+                ok(json!({"path": d.pick_folder().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()}))
             }
-            ok(json!({"path": d.pick_folder().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()}))
+            #[cfg(not(feature = "ui"))]
+            // headless: no dialog -- the caller names the folder itself
+            ok(json!({"path": b["start"].as_str().unwrap_or("").to_string()}))
         }
         (Post, ["reveal"]) => {
             let b = read_json(req)?;
@@ -1003,7 +1009,15 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
             // LUMINITE_TEST_SAVE_DIR: tests save there instead of asking (a dialog nobody can answer would hang them)
             let picked = match std::env::var_os("LUMINITE_TEST_SAVE_DIR") {
                 Some(d) => Some(PathBuf::from(d).join(&name)),
+                #[cfg(feature = "ui")]
                 None => rfd::FileDialog::new().set_title("Save the voice clip for Fish Audio").set_file_name(&name).add_filter("WAV audio", &["wav"]).save_file(),
+                #[cfg(not(feature = "ui"))]
+                // headless: no dialog -- the clip is saved next to the app's data, reported back in the response
+                None => {
+                    let p = crate::paths::sub("output").join(&name);
+                    let _ = std::fs::create_dir_all(p.parent().unwrap());
+                    Some(p)
+                }
             };
             let Some(path) = picked else {
                 return Ok(ok(json!({"saved": false})));
@@ -1031,7 +1045,11 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
                         // LUMINITE_TEST_OPEN_FILE: tests name the file instead of a dialog nobody can answer
                         match std::env::var_os("LUMINITE_TEST_OPEN_FILE") {
                             Some(f) => Some(PathBuf::from(f)),
+                            #[cfg(feature = "ui")]
                             None => rfd::FileDialog::new().set_title("Choose a clip of the voice (WAV, 20-60 seconds of one person speaking)").add_filter("WAV audio", &["wav"]).pick_file(),
+                            #[cfg(not(feature = "ui"))]
+                            // headless: no dialog -- the API takes the file path in the request body instead
+                            None => b["file"].as_str().filter(|s| Path::new(s).is_file()).map(PathBuf::from),
                         }
                     } else {
                         None

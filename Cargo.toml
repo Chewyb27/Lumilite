@@ -12,20 +12,30 @@ flate2 = "1"
 percent-encoding = "2.3.2"
 rand = "0.10.4"
 regex = "1.13.2"
-rfd = "0.18.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha1_smol = "1.0.1"
 sha2 = "0.11.1"
 similar = "3.2.1"
-tao = "0.37.3"
 tiny_http = "0.12.0"
 tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
 ureq = { version = "3.5.2", features = ["json"] }
 url = "2.5.9"
 walkdir = "2.5.1"
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Credentials", "Win32_System_SystemInformation", "Win32_Storage_FileSystem", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_System_Threading", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Performance"] }
-wry = "0.57.3"
+
+# the desktop window (tao) and its native panes (wry); the file picker (rfd). The "headless" build has no window at all
+tao = { version = "0.37.3", optional = true }
+wry = { version = "0.57.3", optional = true }
+rfd = { version = "0.18.0", optional = true }
+
+[features]
+# the app as usual: window, native Browser-tab panes, file dialogs. What the installer builds
+default = ["ui"]
+# the Pi build: no window, no native panes, no dialogs -- the Browser tab becomes a headless Chromium
+# process driven over its debug port, so screenshots and browser_page keep working (src/browser.rs headless_pane)
+ui = ["dep:tao", "dep:wry", "dep:rfd"]
+headless = []
 
 [build-dependencies]
 winresource = "0.1.34"

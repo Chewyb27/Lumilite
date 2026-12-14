@@ -101,9 +101,15 @@ fn main() {
     local_server::autostart();
     lumi_link::socket::start(); // her link (dormant without LUMINITE_LUMI_LINK=1)
 
-    if serve {
+    // the headless build (the Pi) never opens a window: the server is the whole app
+    #[cfg(not(feature = "ui"))]
+    {
         attach_console();
-        let line = format!("Lumilite is at {url}  (this link carries the window's token -- keep it to yourself)");
+        if let Err(e) = crate::browser::init_registry() {
+            sys::message_box(&format!("Lumilite couldn't wire its browser registry ({e})."));
+            return;
+        }
+        let line = format!("Lumilite (headless) is at {url}  (this link carries the window's token -- keep it to yourself)");
         println!("{line}");
         sys::log(&line);
         loop {
@@ -111,13 +117,26 @@ fn main() {
         }
     }
 
-    server::WINDOWED.store(true, Ordering::Relaxed);
-    if let Err(e) = window::run(&url, debug) {
-        sys::log(&format!("the window could not open: {e}"));
-        sys::message_box(&format!(
-            "Lumilite could not open its window.\n\nThis usually means Microsoft Edge WebView2 is missing. Install it from\nhttps://go.microsoft.com/fwlink/p/?LinkId=2124703\nand start Lumilite again.\n\n({})",
-            e.chars().take(200).collect::<String>()
-        ));
+    #[cfg(feature = "ui")]
+    {
+        if serve {
+            attach_console();
+            let line = format!("Lumilite is at {url}  (this link carries the window's token -- keep it to yourself)");
+            println!("{line}");
+            sys::log(&line);
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(3600));
+            }
+        }
+
+        server::WINDOWED.store(true, Ordering::Relaxed);
+        if let Err(e) = window::run(&url, debug) {
+            sys::log(&format!("the window could not open: {e}"));
+            sys::message_box(&format!(
+                "Lumilite could not open its window.\n\nThis usually means Microsoft Edge WebView2 is missing. Install it from\nhttps://go.microsoft.com/fwlink/p/?LinkId=2124703\nand start Lumilite again.\n\n({})",
+                e.chars().take(200).collect::<String>()
+            ));
+        }
     }
     discord::stop();
     voice::shutdown();
@@ -125,6 +144,7 @@ fn main() {
     lsp::shutdown();
 }
 
+#[cfg(feature = "ui")]
 mod window {
     use tao::dpi::LogicalSize;
     use tao::event::{Event, WindowEvent};

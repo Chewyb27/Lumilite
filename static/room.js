@@ -8,6 +8,8 @@
 //           toon shading. "portrait" is Lumi's home screen: a warm key, a faint fill, a cool rim, deepened toon
 //           shade and neutral tone mapping. Shadows optional; eye / outfit glow for VRMs patched with
 //           tools/vrm_glow (as in Lumi). A backdrop that glows a little at the horizon
+//   look    "anime" (default): toon_look.js draws the avatar with a HoYo-style toon shader in place of the model's
+//           MToon (lighter on phones); "model" keeps the model's own shading
 //   avatar  framed to fit the panel (from the knees up when the panel is short); how the avatar moves is
 //           avatar_anim.js (premade clips with a few procedural touches on top)
 //   camera  an orbit camera: drag to go round, scroll (or pinch) to zoom, right-drag or Shift-drag to move the view,
@@ -19,6 +21,7 @@
 
 import * as THREE from "three";
 import { createAvatarAnimator } from "./avatar_anim.js";
+import { createToonLook } from "./toon_look.js";
 import { api } from "./api.js";
 
 const GRID_RADIUS = 2.6;
@@ -39,6 +42,8 @@ export function createRoom(canvas, { colors, getAnalyser }) {
   renderer.shadowMap.autoUpdate = false;
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 40);
+  // full colour at the room light's default strength (1.5); an opaque canvas, so it can bloom
+  const look = createToonLook(renderer, { keyRef: 1.5 / Math.PI, bloom: true });
 
   const C = (h) => new THREE.Color(h);
   const read = (c) => ({ bg: C(c.bg), idle: C(c.idle), thinking: C(c.thinking), ripple: C(c.ripple), done: C(c.done),
@@ -72,7 +77,8 @@ export function createRoom(canvas, { colors, getAnalyser }) {
   key.shadow.radius = 2;
   scene.add(ambient, sky);
   // the defaults are the values Lumi's user tuned in Lumi's Settings -> Lighting (custom light on)
-  const LIGHT_DEFAULTS = { style: "room", intensity: 1.5, color: "#ffffff", azimuth: 45, elevation: 35, ambient: 0, shadows: true, eye_glow: 1, outfit_glow: 1 };
+  const LIGHT_DEFAULTS = { style: "room", intensity: 1.5, color: "#ffffff", azimuth: 45, elevation: 35, ambient: 0, shadows: true, eye_glow: 1, outfit_glow: 1,
+    look: "anime", look_quality: "auto" };
   let lighting = { ...LIGHT_DEFAULTS };
   const keyDir = new THREE.Vector3();
   function applyLighting() {
@@ -94,6 +100,8 @@ export function createRoom(canvas, { colors, getAnalyser }) {
       sky.intensity = 0.5; sky.color.copy(key.color); sky.groundColor.set("#222222");
       renderer.toneMapping = THREE.NoToneMapping;
     }
+    look.setEnabled(L.look !== "model");
+    look.setQuality(L.look_quality);
     const shadows = L.shadows !== false;
     if (renderer.shadowMap.enabled !== shadows) {
       renderer.shadowMap.enabled = shadows;
@@ -222,6 +230,7 @@ export function createRoom(canvas, { colors, getAnalyser }) {
     });
     addEyeGlow(vrm);
     scene.add(vrm.scene);
+    look.attach(vrm);
     vrm.scene.updateMatrixWorld(true);
     const headBone = vrm.humanoid.getNormalizedBoneNode("head");
     bodyHeight = headBone ? headBone.getWorldPosition(new THREE.Vector3()).y + 0.17 : 1.5;
@@ -239,7 +248,7 @@ export function createRoom(canvas, { colors, getAnalyser }) {
   const SHADE_DEPTH = 0.82, SHADE_KEEP = /skin|face|eye|mouth|brow|lash|teeth|tongue/i;
   const shadeOrig = new Map();
   function applyShading(v) {
-    const k = lighting.style === "portrait" ? SHADE_DEPTH : 1;
+    const k = lighting.style === "portrait" && lighting.look === "model" ? SHADE_DEPTH : 1;   // the anime look has its own
     v.scene.traverse((o) => {
       for (const m of [].concat(o.material || [])) {
         const shade = m.shadeColorFactor ?? m.uniforms?.shadeColorFactor?.value;
@@ -336,6 +345,7 @@ export function createRoom(canvas, { colors, getAnalyser }) {
     shadow.visible = false;
     if (!vrm) return;
     scene.remove(vrm.scene);
+    look.detach(vrm);
     if (disposeVRM) disposeVRM(vrm.scene);
     else vrm.scene.traverse((o) => {
       o.geometry?.dispose?.();
@@ -558,7 +568,7 @@ export function createRoom(canvas, { colors, getAnalyser }) {
     }
     updateOrbit(delta);
     if (vrm && (shadowFlip = !shadowFlip)) renderer.shadowMap.needsUpdate = true;
-    renderer.render(scene, camera);
+    look.draw(camera, () => renderer.render(scene, camera));
   }
   resize();
   raf = requestAnimationFrame(frame);
@@ -609,6 +619,6 @@ export function createRoom(canvas, { colors, getAnalyser }) {
     },
     setMotionWrap(fn) { if (fn === motionWrap) return; motionWrap = fn; if (vrm) vrm.scene.visible = true; wrapMotion(); },
     setActive, loadAvatar, removeAvatar, voiceLevel: () => level || voiceLevel(),
-    destroy() { stopped = true; removeAvatar(); renderer.dispose(); },
+    destroy() { stopped = true; removeAvatar(); look.dispose(); renderer.dispose(); },
   };
 }

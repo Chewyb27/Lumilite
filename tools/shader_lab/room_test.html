@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Lumilite room test</title>
+<script type="importmap">
+{ "imports": {
+  "three": "/vendor/three/build/three.module.js",
+  "three/addons/": "/vendor/three/examples/jsm/",
+  "@pixiv/three-vrm": "/vendor/three-vrm/three-vrm.module.js"
+} }
+</script>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; color: #ddd; font: 13px system-ui; }
+  #wrap { position: absolute; inset: 0; }
+  canvas { width: 100%; height: 100%; display: block; }
+  #bar { position: absolute; left: 8px; top: 8px; display: flex; gap: 6px; z-index: 2; }
+  #bar button { background: #222a; color: #eee; border: 1px solid #555; border-radius: 6px; padding: 4px 9px; cursor: pointer; }
+</style>
+</head>
+<body>
+<!-- Lumilite's real static/room.js (and static/toon_look.js) on the lab's server, with the lab's model -->
+<div id="wrap"><canvas id="c"></canvas></div>
+<div id="bar">
+  <button data-l='{"look":"anime"}'>Anime</button>
+  <button data-l='{"look":"model"}'>Model's own</button>
+  <button data-l='{"look_quality":"full"}'>Full</button>
+  <button data-l='{"look_quality":"lite"}'>Lite</button>
+  <button data-l='{"style":"room"}'>Room light</button>
+  <button data-l='{"style":"portrait"}'>Portrait</button>
+</div>
+<script type="module">
+import { createRoom } from "/static/room.js";
+import { PRESETS, roomColors } from "/static/palettes.js";
+const room = createRoom(document.getElementById("c"), { colors: roomColors(PRESETS.midnight), getAnalyser: () => null });
+let lighting = {};
+room.setLighting(lighting);
+await room.loadAvatar("/model.vrm");
+for (const b of document.querySelectorAll("#bar button"))
+  b.onclick = () => { lighting = { ...lighting, ...JSON.parse(b.dataset.l) }; room.setLighting(lighting); };
+window.room = room;
+window.setLook = (l) => { lighting = { ...lighting, ...l }; room.setLighting(lighting); };
+</script>
+</body>
+</html>

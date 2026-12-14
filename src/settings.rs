@@ -42,7 +42,7 @@ pub fn defaults() -> Value {
         "motion": {"energy": 0.55, "gestures": true, "idle_life": true},
         "performance": {"fps_idle": 30, "fps_active": 60, "pixel_ratio": 1.5},
         "lighting": {"style": "room", "intensity": 1.5, "color": "#ffffff", "azimuth": 45, "elevation": 35, "ambient": 0.0,
-                     "shadows": true, "eye_glow": 1.0, "outfit_glow": 1.0},
+                     "shadows": true, "eye_glow": 1.0, "outfit_glow": 1.0, "look": "anime", "look_quality": "auto"},
         "vision": {"enabled": true, "native": "auto",
                    "models": ["z-ai/glm-5.3-flash", "nvidia/nemotron-3.5-super-vl-120b-a12b", "meta/muse-glimmer-30b"],
                    "local_model": "", "describe_max_tokens": 700},

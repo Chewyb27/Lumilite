@@ -1361,6 +1361,11 @@ export function motionForm(el, st) {
         <option value="room" ${lt.style !== "portrait" ? "selected" : ""}>Room light (Lumi's main view)</option>
         <option value="portrait" ${lt.style === "portrait" ? "selected" : ""}>Portrait (Lumi's home screen)</option></select></label>
       <label class="row"><input type="checkbox" class="l-shadows" ${lt.shadows !== false ? "checked" : ""}> Shadows</label>
+      <label class="field"><span>Look</span><select class="l-look">
+        <option value="anime" ${lt.look !== "model" ? "selected" : ""}>Anime (toon shading, hair shadows, rim light)</option>
+        <option value="model" ${lt.look === "model" ? "selected" : ""}>The model's own shading</option></select></label>
+      <label class="field"><span>Look quality</span><select class="l-look_quality">
+        ${[["auto", "Automatic (lighter on phones)"], ["full", "Full"], ["lite", "Light (no contact shadows or glow)"]].map(([v, t]) => `<option value="${v}" ${(lt.look_quality || "auto") === v ? "selected" : ""}>${t}</option>`).join("")}</select></label>
     </div>
     <div class="grid2 l-room">
       ${lightSlider("intensity", "Intensity", 0, 5, 0.05, lt.intensity ?? 1.5)}
@@ -1407,7 +1412,7 @@ export function motionForm(el, st) {
     const v = (k) => +q(el, `.l-${k}`).value;
     return { style: q(el, ".l-style").value, shadows: q(el, ".l-shadows").checked, color: q(el, ".l-color").value,
       intensity: v("intensity"), azimuth: v("azimuth"), elevation: v("elevation"), ambient: v("ambient"),
-      eye_glow: v("eye_glow"), outfit_glow: v("outfit_glow") };
+      eye_glow: v("eye_glow"), outfit_glow: v("outfit_glow"), look: q(el, ".l-look").value, look_quality: q(el, ".l-look_quality").value };
   };
   const showLight = () => {
     const l = readLight();
@@ -1418,10 +1423,10 @@ export function motionForm(el, st) {
     q(el, ".l-glow-hint").textContent = !st.settings.avatar?.file ? "" : (g.eye || g.outfit) ? ""
       : "This avatar has no glowing eyes or lit trim, so the glow sliders do nothing for it.";
   };
-  qa(el, ".l-room input, .l-eye_glow, .l-outfit_glow, .l-style, .l-shadows").forEach((i) => i.addEventListener("input", showLight));
+  qa(el, ".l-room input, .l-eye_glow, .l-outfit_glow, .l-style, .l-shadows, .l-look, .l-look_quality").forEach((i) => i.addEventListener("input", showLight));
   q(el, ".l-reset").addEventListener("click", () => {
-    const d = { style: "room", shadows: true, color: "#ffffff", intensity: 1.5, azimuth: 45, elevation: 35, ambient: 0, eye_glow: 1, outfit_glow: 1 };
-    q(el, ".l-style").value = d.style; q(el, ".l-shadows").checked = d.shadows; q(el, ".l-color").value = d.color;
+    const d = { style: "room", shadows: true, color: "#ffffff", intensity: 1.5, azimuth: 45, elevation: 35, ambient: 0, eye_glow: 1, outfit_glow: 1, look: "anime", look_quality: "auto" };
+    q(el, ".l-style").value = d.style; q(el, ".l-look").value = d.look; q(el, ".l-look_quality").value = d.look_quality; q(el, ".l-shadows").checked = d.shadows; q(el, ".l-color").value = d.color;
     for (const k of ["intensity", "azimuth", "elevation", "ambient", "eye_glow", "outfit_glow"]) q(el, `.l-${k}`).value = d[k];
     showLight();
     save().catch((e) => toast(e.message));

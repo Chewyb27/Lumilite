@@ -1,0 +1,43 @@
+name: Build pi headless
+
+# headless aarch64 binary for the Lumi server's Pi, so tasks can be started from a phone while the PC is off.
+# Its own workflow rather than a job in release.yml: that one only runs on main, this runs on any branch
+# (and from Actions tab), so a Pi binary exists before anything is merged. rustls, so only libssl-dev is needed.
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pi-build
+  cancel-in-progress: false
+
+jobs:
+  build-pi:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: pi-headless
+      - name: Build
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libssl-dev pkg-config
+          cargo build --release --no-default-features --features headless --target aarch64-unknown-linux-gnu
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          n=$(( {{ github.run_number }} + 16 ))
+          bin=target/aarch64-unknown-linux-gnu/release/lumilite
+          sha=$(sha256sum "$bin" | cut -d' ' -f1)
+          printf 'Headless aarch64 build from %s.\n\nsha256: %s\n' "${{ github.sha }}" "$sha" > notes.md
+          gh release create "pi-$n" "$bin" --title "Lumilite pi build $n" --notes-file notes.md --target "${{ github.sha }}"
+          # Pi updater: download lumilite from pi-$n, verify the sha256 in the notes, swap it into place, restart the service

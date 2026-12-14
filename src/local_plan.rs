@@ -168,6 +168,78 @@ pub const CATALOG: &[Model] = &[
         mtp_experts_mib: 392.0, // +538 once its experts are in memory too
     },
     Model {
+        id: "qwen4-35b-a3b-q4km",
+        name: "Qwen4 35B-A3B · Q4_K_M",
+        blurb: "The same Qwen4 35B-A3B one step up from the 3-bit default: sharper on hard reasoning and code, a few GB bigger. For Strata and llama.cpp alike.",
+        repo: "unsloth/Qwen4-35B-A3B-GGUF",
+        file: "UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+        bytes: 23_664_328_800,
+        sha256: "bb2091e0443984bb21d06ac1329fb9930e8e7120",
+        api_name: "qwen4-35b-a3b-q4km",
+        gpu_mib: 19700.0,
+        host_mib: 500.0,
+        units: 40,
+        moe: true,
+        unit_mib: 355.0,
+        active: 0.034, // 8 of 256 experts + the shared one
+        ctx_fixed_mib: 70.0,
+        kv_kib_f16: 18.0,
+        compute_mib: 520.0,
+        host_compute_mib: 16.0,
+        max_ctx: 262144,
+        default_ctx: 65536,
+        temp: 0.7,
+        top_p: 0.8,
+        top_k: 20,
+        presence: 1.5,
+        extra: Some(("UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf", 11_520_258_240, "d07a191ed24f98cdb0e28a92d46696ef5ffbcfa3")),
+        // Same reasoning as the IQ3_XXS entry: the pinned build doesn't know the "qwen4" pre-tokenizer name yet.
+        overrides: &["--override-kv", "tokenizer.ggml.pre=str:qwen35"],
+        old_sha256: None,
+        // Unsloth's BF16 projector, the same bytes Strata pins for this model (it reads it with strata-vision)
+        vision: Some(("mmproj-BF16.gguf", 902_822_144, "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e")),
+        // The MTP head: measured for the IQ3_XXS file; same head, same cost
+        mtp_mib: 930.0,       // measured: +930 MiB on the card with 2 drafts
+        mtp_experts_mib: 392.0, // +538 once its experts are in memory too
+    },
+    Model {
+        id: "qwen4-35b-a3b-q5km",
+        name: "Qwen4 35B-A3B · Q5_K_M",
+        blurb: "A third step up from the 3-bit default: close to the full model on hard reasoning and code, still small enough for a 48 GB PC with the whole context. For Strata and llama.cpp alike.",
+        repo: "unsloth/Qwen4-35B-A3B-GGUF",
+        file: "UD-Q5_K_M/Qwen4-35B-A3B-UD-Q5_K_M-00001-of-00002.gguf",
+        bytes: 27_017_822_816,
+        sha256: "c771c1adb2327a9948a272853e727b2e416a2e8f05b1f2dd4dfc73a9cb05db5d",
+        api_name: "qwen4-35b-a3b-q5km",
+        gpu_mib: 23500.0,
+        host_mib: 500.0,
+        units: 40,
+        moe: true,
+        unit_mib: 355.0,
+        active: 0.034, // 8 of 256 experts + the shared one
+        ctx_fixed_mib: 70.0,
+        kv_kib_f16: 18.0,
+        compute_mib: 520.0,
+        host_compute_mib: 16.0,
+        max_ctx: 262144,
+        default_ctx: 65536,
+        temp: 0.7,
+        top_p: 0.8,
+        top_k: 20,
+        presence: 1.5,
+        // The same PLE shard Strata's Q5_K_XL row pins (byte-identical, checked against the HF API), so the
+        // engine reads it with the same table; Strata runs this folder as that build.
+        extra: Some(("UD-Q5_K_M/Qwen4-35B-A3B-UD-Q5_K_M-00002-of-00002.gguf", 15_360_344_256, "936673997e4764f046df6db5b59875c26b2b7cd0dfeb4e369458b02bb9c2f25e")),
+        // Same reasoning as the IQ3_XXS entry: the pinned build doesn't know the "qwen4" pre-tokenizer name yet.
+        overrides: &["--override-kv", "tokenizer.ggml.pre=str:qwen35"],
+        old_sha256: None,
+        // Unsloth's BF16 projector, the same bytes Strata pins for this model (it reads it with strata-vision)
+        vision: Some(("mmproj-BF16.gguf", 902_822_144, "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e")),
+        // The MTP head: measured for the IQ3_XXS file; same head, same cost
+        mtp_mib: 930.0,       // measured: +930 MiB on the card with 2 drafts
+        mtp_experts_mib: 392.0, // +538 once its experts are in memory too
+    },
+    Model {
         id: "qwen35-9b",
         name: "Qwen3.5 9B",
         blurb: "A smaller all-rounder for 6 GB cards, or for leaving room on bigger ones. Fine for chat and small edits; weaker at long coding tasks.",

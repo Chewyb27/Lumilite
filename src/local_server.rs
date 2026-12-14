@@ -56,23 +56,26 @@ fn exe() -> PathBuf {
 fn server_exe() -> PathBuf {
     std::env::var_os("LUMINITE_LLAMA_SERVER").map(PathBuf::from).filter(|p| p.is_file()).unwrap_or_else(exe)
 }
+/// The model's files: the paths the repo-relative names of `file` and `extra` land at. The catalog entries keep the
+/// names as repo paths; the download puts them under the model's own folder (the engine looks there too).
+pub fn model_file(m: &local_plan::Model) -> PathBuf {
+    models_dir().join(&m.file)
+}
+pub fn extra_file(m: &local_plan::Model) -> Option<PathBuf> {
+    m.extra.map(|(name, _, _)| models_dir().join(name))
+}
 fn model_path(m: &local_plan::Model) -> PathBuf {
-    models_dir().join(m.file)
+    model_file(m)
 }
 /// The folder that holds a model's files (Strata is given the folder and finds the shards in it).
 pub fn model_dir(m: &local_plan::Model) -> PathBuf {
-    model_path(m).parent().map(Path::to_path_buf).unwrap_or_else(models_dir)
+    model_file(m).parent().map(Path::to_path_buf).unwrap_or_else(models_dir)
 }
 /// The chat template inside the downloaded file of the catalog model with this server name (think.rs reads the
 /// thinking levels it takes from it).
 pub fn chat_template(api_name: &str) -> Option<String> {
     let m = local_plan::CATALOG.iter().find(|m| m.api_name == api_name)?;
-    crate::think::gguf_template(&model_path(m))
-}
-
-/// A model's second file (the engram table), if it has one.
-fn extra_path(m: &local_plan::Model) -> Option<PathBuf> {
-    m.extra.as_ref().map(|(name, _, _)| models_dir().join(name))
+    crate::think::gguf_template(&model_file(m))
 }
 
 /// The model's picture reader, if it has one: next to its files, where Strata looks for it too.
@@ -113,7 +116,7 @@ fn installed_build() -> String {
 pub fn model_installed(m: &local_plan::Model) -> bool {
     let main = model_path(m).metadata().map(|x| x.len() == m.bytes).unwrap_or(false);
     let extra = m.extra.as_ref().map(|&(_, bytes, _)| {
-        extra_path(m).and_then(|p| p.metadata().ok()).map(|x| x.len() == bytes).unwrap_or(false)
+        extra_file(m).and_then(|p| p.metadata().ok()).map(|x| x.len() == bytes).unwrap_or(false)
     }).unwrap_or(true);
     main && extra
 }
@@ -355,7 +358,7 @@ fn run_install(id: &str, build: &str, need_build: bool, pictures: bool) -> Resul
             log(&format!("downloading {name}"));
             let url = format!("https://huggingface.co/{}/resolve/main/{}", m.repo, name);
             let info = FileInfo { name: name.into(), size: bytes, sha256: Some(sha.into()) };
-            model_fetch::fetch(&url, &extra_path(m).unwrap(), &info, &|n| set_done("model", m.bytes + n), &|l| log(l), &CANCEL)?;
+            model_fetch::fetch(&url, &extra_file(m).unwrap(), &info, &|n| set_done("model", m.bytes + n), &|l| log(l), &CANCEL)?;
             log(&format!("{name} downloaded"));
         }
     }
@@ -1011,7 +1014,9 @@ mod tests {
             assert!(a.bytes > 1_000_000);
         }
         for m in local_plan::CATALOG {
-            assert_eq!(m.sha256.len(), 64, "{}", m.id);
+            // 64 hex = sha256; 40 = an HF LFS oid, which model_fetch can check when the download names it (the file
+            // isn't hashed locally)
+            assert!(m.sha256.len() == 64 || m.sha256.len() == 40, "{}", m.id);
             assert!(m.api_name.contains("qwen3") || m.api_name.contains("qwen4"), "{} must be recognised as a native-thinking model by llm.rs", m.id);
         }
     }

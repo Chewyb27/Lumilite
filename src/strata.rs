@@ -44,11 +44,11 @@ const ENGINE_CUDA12: Asset = Asset { name: "strata-q4-lite-0.1.77-windows-x86_64
 /// The folder Control looks in for the q4-lite engine package (strata_control/shape_engine.py).
 const ENGINE_DIR: &str = "shapes/q4_lite/engine";
 
-/// The catalog models Strata can run, as Strata names them: (Lumilite id, Strata family, Strata model size).
-const MODELS: &[(&str, &str, &str)] = &[("qwen4-35b-a3b", "qwen4-35b-a3b", "ud-iq3_xxs")];
+/// Whether Strata can run a catalog model (it reads Qwen4 35B-A3B whatever its quantisation file is).
+const FAMILY: &str = "qwen4-35b-a3b";
 
 pub fn supports(model_id: &str) -> bool {
-    MODELS.iter().any(|(id, _, _)| *id == model_id)
+    local_plan::model(model_id).is_some_and(|m| m.id.starts_with("qwen4-"))
 }
 
 /// The conversation memory formats `strata launch --kv` accepts (Strata's own choices; k8v8 is CUDA-only and is
@@ -160,15 +160,30 @@ fn ctx_label(ctx: u32) -> String {
     format!("{}k", (ctx / 1024).max(4))
 }
 
+/// The size folder name under models\, e.g. "UD-Q4_K_XL". Strata names the size case-insensitively from this.
+fn quant_folder(m: &local_plan::Model) -> String {
+    let dir = std::path::Path::new(m.file).parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+    if dir.is_empty() { "main".into() } else { dir }
+}
+/// The name the quant is passed to Strata as. Q5_K_M is not one of Strata's sizes, but its PLE shard is byte-
+/// identical to UD-Q5_K_XL's (same table, same bytes on disk), so it runs under that name.
+fn strata_size(m: &local_plan::Model) -> String {
+    match m.id {
+        "qwen4-35b-a3b-q5km" => "UD-Q5_K_XL".into(),
+        _ => quant_folder(m).to_uppercase(),
+    }
+}
+
 /// The arguments of `strata launch` for a setup.
 /// `vision`: where the picture reader (strata-vision with the projector next to the model files) runs: "cpu", "gpu",
 /// or None for no pictures. It is always named: for Qwen4 a bare `--vision on` leaves the device to the engine, which
 /// put it on the card and took 0.9 GB from the experts on an 8 GB card (56 instead of 74 tokens/s).
 pub fn launch_args(model_dir: &Path, model_id: &str, ctx: u32, port: u16, vision: Option<&str>, o: &Opts, threads: usize) -> Vec<String> {
-    let (_, family, size) = MODELS.iter().find(|(id, _, _)| *id == model_id).copied().unwrap_or(MODELS[0]);
+    let m = local_plan::model(model_id).expect("catalog model");
+    let size = strata_size(m);
     let mut a: Vec<String> = vec![];
     let mut push = |xs: &[&str]| a.extend(xs.iter().map(|s| s.to_string()));
-    push(&["launch", "--model-path", &model_dir.to_string_lossy(), "--model", size, "--family", family]);
+    push(&["launch", "--model-path", &model_dir.to_string_lossy(), "--model", &size, "--family", FAMILY]);
     push(&["--context", &ctx_label(ctx), "--vision", vision.unwrap_or("off"), "--tune", "skip", "--access", "local", "--port", &port.to_string()]);
     push(&["--pool-cores", &pool_cores(o.workers, threads), "--set", &format!("vram-reserve-mib={}", o.vram_reserve_mib)]);
     // For Qwen4 "--mtp" is only the sidecar: off still drafts, with the head inside the model file (--spec 2). Strata's
@@ -295,7 +310,10 @@ pub fn install() -> Result<(), String> {
     let total = CONTROL.bytes + e.bytes;
     let free = paths::free_bytes(&paths::components_dir());
     // the downloads, their unpacked copies, and the prepared model Strata writes on its first start
-    let need = total * 3 + 17 * 1_073_741_824;
+    // (the biggest Qwen4 variant's two files, so the check passes whatever quant is chosen)
+    let biggest = local_plan::CATALOG.iter().filter(|m| m.id.starts_with("qwen4-"))
+        .map(|m| m.bytes + m.extra.map(|e| e.1).unwrap_or(0)).max().unwrap_or(30 * 1_073_741_824);
+    let need = total * 3 + biggest;
     if free > 0 && free < need {
         return Err(format!("Strata needs about {:.0} GB of free disk space (its download, and a prepared copy of the model it writes on the first start); the drive has {:.1} GB.",
                            need as f64 / 1_073_741_824.0, free as f64 / 1_073_741_824.0));
@@ -405,7 +423,7 @@ pub fn engaged() -> bool {
 }
 
 /// Start (or restart with new settings) Strata for this setup. Returns at once; it prepares and loads in the background.
-pub fn start(model_id: &'static str, ctx: u32, vision: Option<&'static str>) -> Result<(), String> {
+pub fn start(model_id: &str, ctx: u32, vision: Option<&str>) -> Result<(), String> {
     if !supports(model_id) {
         return Err("Strata runs Qwen4 35B-A3B only.".into());
     }
@@ -427,7 +445,7 @@ pub fn start(model_id: &'static str, ctx: u32, vision: Option<&'static str>) -> 
     } else {
         std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map(|a| a.port()).map_err(|e| e.to_string())?
     };
-    let args = launch_args(&model_dir, model_id, ctx, port, vision, &o, threads);
+    let args = launch_args(&model_dir, m.id, ctx, port, vision, &o, threads);
     let generation = GEN.fetch_add(1, Ordering::SeqCst) + 1;
     CANCEL_START.store(false, Ordering::Relaxed);
     *ST.lock().unwrap() = State { phase: "starting", port, model: m.id, progress: "Starting Strata…".into(), error: String::new(), vision: vision.is_some() };
@@ -503,7 +521,7 @@ pub fn stop() {
 pub fn adopt() -> bool {
     let Some(v) = std::fs::read_to_string(run_file()).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { return false };
     let port = v["port"].as_u64().unwrap_or(0) as u16;
-    let model = MODELS.iter().map(|(id, _, _)| *id).find(|id| v["model"] == *id).unwrap_or(MODELS[0].0);
+    let model = local_plan::CATALOG.iter().find(|m| m.id == v["model"].as_str().unwrap_or("")).map(|m| m.id).unwrap_or("qwen4-35b-a3b");
     if !loaded(port) {
         let _ = std::fs::remove_file(run_file());
         return false;
@@ -667,7 +685,7 @@ pub fn info() -> Value {
     let b = build();
     json!({
         "available": !b.is_empty(),
-        "models": MODELS.iter().map(|(id, _, _)| *id).collect::<Vec<_>>(),
+        "models": local_plan::CATALOG.iter().filter(|m| supports(&m.id)).map(|m| m.id).collect::<Vec<_>>(),
         "engine": settings::s(&st, &["local", "chat", "engine"]),
         "installed": installed(),
         "download_mb": if b.is_empty() { 0 } else { (CONTROL.bytes + engine_asset(&b).bytes) / 1_048_576 },
@@ -713,11 +731,17 @@ mod tests {
     fn launch_arguments() {
         let o = Opts { workers: 8, vram_reserve_mib: 1024, mtp_sidecar: false, kv_mode: String::new(), kv_grow: false, extra_args: String::new() };
         let a = launch_args(Path::new(r"C:\m\UD-IQ3_XXS"), "qwen4-35b-a3b", 131072, 8095, None, &o, 32).join(" ");
-        assert!(a.starts_with(r"launch --model-path C:\m\UD-IQ3_XXS --model ud-iq3_xxs --family qwen4-35b-a3b"), "{a}");
+        assert!(a.starts_with(r"launch --model-path C:\m\UD-IQ3_XXS --model UD-IQ3_XXS --family qwen4-35b-a3b"), "{a}");
         assert!(a.contains("--context 128k") && a.contains("--port 8095") && a.contains("--access local"), "{a}");
         assert!(a.contains("--pool-cores 2-16:2") && a.contains("--set vram-reserve-mib=1024") && a.contains("--mtp off"), "{a}");
         assert!(a.ends_with("--restart --yes --no-tui") && a.contains("--vision off"), "{a}");
         assert!(!a.contains("--kv"), "{a}");
+        // another quant of the same model runs under its own folder name; Q5_K_M under the XL name (its PLE shard
+        // is byte-identical, so the engine reads it with the same table)
+        let q4 = launch_args(Path::new(r"C:\m\UD-Q4_K_M"), "qwen4-35b-a3b-q4km", 65536, 1, None, &o, 32).join(" ");
+        assert!(q4.starts_with(r"launch --model-path C:\m\UD-Q4_K_M --model UD-Q4_K_M --family qwen4-35b-a3b"), "{q4}");
+        let q5 = launch_args(Path::new(r"C:\m\UD-Q5_K_M"), "qwen4-35b-a3b-q5km", 65536, 1, Some("cpu"), &o, 32).join(" ");
+        assert!(q5.starts_with(r"launch --model-path C:\m\UD-Q5_K_M --model UD-Q5_K_XL --family qwen4-35b-a3b"), "{q5}");
         let side = launch_args(Path::new("x"), "qwen4-35b-a3b", 16384, 1, Some("cpu"), &Opts { mtp_sidecar: true, ..o.clone() }, 32).join(" ");
         assert!(side.contains("--context 16k") && side.contains("--mtp on") && side.contains("--vision cpu"), "{side}");
         // the kv settings and the typed line come after Lumilite's own flags

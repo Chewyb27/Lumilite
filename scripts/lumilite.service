@@ -1,0 +1,23 @@
+# Lumilite headless agent on the Pi. Binary is managed by /usr/local/bin/lumilite-update.
+# Config/keys live in /var/lib/lumilite. Logs: journalctl -u lumilite.
+[Unit]
+Description=Lumilite headless agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=lumilite
+Group=lumilite
+WorkingDirectory=/var/lib/lumilite
+ExecStart=/usr/local/bin/lumilite --serve --data-dir /var/lib/lumilite
+Restart=on-failure
+RestartSec=5
+# hardening -- it still needs to run user code (builds, tests) for coding tasks
+NoNewPrivileges=no
+ProtectSystem=false
+ReadWritePaths=/var/lib/lumilite /tmp
+Environment=LUMILITE_HEADLESS=1
+
+[Install]
+WantedBy=multi-user.target

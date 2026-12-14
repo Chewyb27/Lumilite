@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Lumilite Pi updater: fetch the newest pi-<n> release from GitHub, verify its sha256,
+# swap the binary in, restart the service. No Rust toolchain on the Pi -- just curl+jq+sha256sum.
+#
+# Usage:  update_pi.sh            (install/update, restart lumilite.service)
+#         update_pi.sh --check    (print newest release + sha256, change nothing)
+#
+# Install once on the Pi:
+#   sudo install -m 755 update_pi.sh /usr/local/bin/lumilite-update
+#   sudo install -m 644 lumilite.service /etc/systemd/system/lumilite.service
+#   sudo systemctl daemon-reload && sudo systemctl enable --now lumilite
+set -euo pipefail
+
+REPO="Chewyb27/Lumilite"
+BIN_PATH="/usr/local/bin/lumilite"
+STATE_DIR="/var/lib/lumilite"
+SERVICE="lumilite.service"
+API="https://api.github.com/repos/$REPO/releases"
+
+need() { command -v "$1" >/dev/null 2>&1 || { echo "missing dependency: $1" >&2; exit 1; }; }
+need curl; need jq; need sha256sum
+
+# newest pi-* release (tag pi-<n>, n increases; sort by published date, not lexicographically)
+meta=$(curl -fsSL -H "Accept: application/vnd.github+json" "$API?per_page=100" \
+  | jq -s '[.[][ ] | select(.tag_name | test("^pi-"))] | sort_by(.published_at) | last')
+[ "$meta" = "null" ] && { echo "no pi-* release found in $REPO" >&2; exit 1; }
+
+tag=$(jq -r '.tag_name' <<<"$meta")
+want_sha=$(jq -r '.body' <<<"$meta" | grep -oiE 'sha256[: ]+[0-9a-f]{64}' | grep -oE '[0-9a-f]{64}' | head -1)
+url=$(jq -r '[.assets[] | select(.name == "lumilite") | .browser_download_url] | first' <<<"$meta")
+[ -z "$url" ] || [ "$url" = "null" ] && { echo "no 'lumilite' asset on $tag" >&2; exit 1; }
+
+echo "newest: $tag"
+[ -z "${want_sha:-}" ] && { echo "release notes carry no sha256 -- refusing to install" >&2; exit 1; }
+
+if [ "${1:-}" = "--check" ]; then
+  echo "sha256: $want_sha"
+  exit 0
+fi
+
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+curl -fsSL -o "$tmp/lumilite" "$url"
+chmod +x "$tmp/lumilite"
+got_sha=$(sha256sum "$tmp/lumilite" | cut -d' ' -f1)
+if [ "$got_sha" != "$want_sha" ]; then
+  echo "sha256 mismatch: want $want_sha got $got_sha -- keeping current binary" >&2
+  exit 1
+fi
+
+# only swap if it actually differs from what's installed
+if [ -x "$BIN_PATH" ] && [ "$(sha256sum "$BIN_PATH" | cut -d' ' -f1)" = "$want_sha" ]; then
+  echo "already up to date ($tag)"
+  exit 0
+fi
+
+# smoke-test before swapping: does it even start? (10s, expect it to print/listen then be killed)
+mkdir -p "$STATE_DIR"
+if ! timeout 10s "$tmp/lumilite" --serve --data-dir "$STATE_DIR/test-data" >/dev/null 2>"$tmp/err"; then
+  echo "new binary failed to start -- keeping current:" >&2
+  tail -5 "$tmp/err" >&2 || true
+  exit 1
+fi
+
+install -m 755 "$tmp/lumilite" "$BIN_PATH"
+echo "installed $tag -> $BIN_PATH"
+systemctl restart "$SERVICE"
+echo "service restarted: $(systemctl is-active "$SERVICE")"

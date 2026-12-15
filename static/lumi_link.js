@@ -145,7 +145,8 @@ export function lumiLinkForm(el, st) {
       <label class="check"><input type="checkbox" class="l-host" ${share.host ? "checked" : ""}> Let Lumi use this PC's model (Host)</label>
       <p class="hint">While she does, your own messages here wait until you take the model back. Needs the model on This PC running.</p>
       <p class="hint l-now" role="status"></p>
-    </div>`;
+    </div>
+    <div class="m-share"></div>`;
   const q = (s) => el.querySelector(s);
   const now = (l) => {
     const mode = { side_by_side: "Side by side", delegate: "Delegate", host: "Host" }[l.mode] || l.mode;
@@ -165,6 +166,7 @@ export function lumiLinkForm(el, st) {
     el.querySelectorAll(".l-level button").forEach((x) => { x.classList.toggle("on", x === b); x.setAttribute("aria-checked", x === b); });
     saveShare();
   }));
+  modelShare(q(".m-share"), st).catch(() => {});
   q(".l-save").addEventListener("click", async () => {
     q(".l-save").disabled = true;
     q(".l-status").textContent = "Checking…";
@@ -213,4 +215,42 @@ function showHostBanner(l) {
       catch (e) { toast(e.message); }
     });
   }
+}
+
+// This PC's model for Lumilite on the Pi (src/model_share.rs). On the Pi (keys as files) the other half: where the
+// PC's model is, and whether it's in use.
+async function modelShare(el, st) {
+  if (st.key_store === "files") {
+    const s = await get("/api/pc-model");
+    const url = st.settings.pc_model?.url || "";
+    el.innerHTML = `
+      <h4>The PC's model</h4>
+      <p class="hint">While the PC shares its model and it's running, characters set to NIM use it instead; otherwise NIM, as set.</p>
+      <label class="field"><span>Its address (tailscale serve on the PC)</span><input type="text" class="p-url" value="${esc(url)}" placeholder="https://your-pc.tailnet.ts.net:7443"></label>
+      <div class="row"><button class="primary p-save">Save</button><span class="hint p-now" role="status"></span></div>`;
+    const show = (v) => { el.querySelector(".p-now").textContent = !v.set ? "Not set: NIM only." : !v.token ? "No token yet: put the PC's in /etc/lumilite/secrets/pc_model." : v.using ? `Using the PC's ${v.using} now.` : "The PC's model isn't answering: using NIM."; };
+    show(s);
+    el.querySelector(".p-save").addEventListener("click", async () => {
+      try { show(await post("/api/pc-model", { url: el.querySelector(".p-url").value.trim() })); } catch (e) { toast(e.message); }
+    });
+    return;
+  }
+  const draw = (s) => {
+    el.innerHTML = `
+      <h4>Share this PC's model with the Pi</h4>
+      <label class="check"><input type="checkbox" class="s-on" ${s.enabled ? "checked" : ""}> Let Lumilite on the Pi use this PC's model while it's running</label>
+      <p class="hint">Only on this PC (127.0.0.1:${s.port}), behind its own token; <code>tailscale serve --bg --https=7443 http://127.0.0.1:${s.port}</code>
+        puts it on your tailnet. It never starts the model: while it isn't running, the Pi uses NIM. Your own messages here and the Pi's take turns.</p>
+      <div class="row" ${s.enabled ? "" : "hidden"}><button class="s-show">${s.token ? "Hide the token" : "Show the token"}</button>
+        <span class="hint">${s.listening ? (s.model ? `Sharing ${esc(s.model)}.` : "Sharing, but the model isn't running now.") : "Not listening: restart Lumilite."}</span></div>
+      ${s.token ? `<label class="field"><span>Token (put it on the Pi as /etc/lumilite/secrets/pc_model)</span><input type="text" class="s-token" readonly value="${esc(s.token)}"></label>` : ""}`;
+    el.querySelector(".s-on").addEventListener("change", async (e) => {
+      try { draw(await post("/api/model-share", { enabled: e.target.checked })); } catch (err) { toast(err.message); }
+    });
+    el.querySelector(".s-show")?.addEventListener("click", async () => {
+      try { draw(s.token ? await get("/api/model-share") : await post("/api/model-share", { reveal: true })); } catch (err) { toast(err.message); }
+    });
+    el.querySelector(".s-token")?.addEventListener("focus", (e) => e.target.select());
+  };
+  draw(await get("/api/model-share"));
 }

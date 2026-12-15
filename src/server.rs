@@ -336,6 +336,30 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
         // ------------------------------------------------ Lumi (lumi_link.rs; dormant without its switch)
         (_, ["lumi-link", ..]) if !crate::lumi_link::enabled() => return Err(err(404, "not found")),
         (Get, ["lumi-link"]) => ok(crate::lumi_link::status(&settings::load())),
+        // this PC's model for the Pi (model_share.rs): on/off, and the token to copy (only when asked for)
+        (Get, ["model-share"]) => ok(crate::model_share::status(false)),
+        (Post, ["model-share"]) => {
+            let b = read_json(req)?;
+            if let Some(on) = b["enabled"].as_bool() {
+                if on {
+                    crate::model_share::ensure_token().map_err(bad)?;
+                }
+                settings::update(&json!({"model_share": {"enabled": on}})).map_err(bad)?;
+                crate::model_share::apply();
+            }
+            ok(crate::model_share::status(b["reveal"].as_bool().unwrap_or(false)))
+        }
+        // the Pi: where the PC's model is, and whether it's in use now
+        (Get, ["pc-model"]) => ok(crate::model_share::pc_status(&settings::load())),
+        (Post, ["pc-model"]) => {
+            let b = read_json(req)?;
+            let url = b["url"].as_str().unwrap_or("").trim().trim_end_matches('/').to_string();
+            if !url.is_empty() && !url.starts_with("https://") && !url.starts_with("http://") {
+                return Err(bad("The address must start with https://"));
+            }
+            settings::update(&json!({"pc_model": {"url": url}})).map_err(bad)?;
+            ok(crate::model_share::pc_status(&settings::load()))
+        }
         (Post, ["lumi-link"]) => {
             let b = read_json(req)?;
             let id = crate::lumi_link::setup(b["url"].as_str().unwrap_or(""), b["passcode"].as_str().unwrap_or("")).map_err(bad)?;

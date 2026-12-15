@@ -1065,6 +1065,17 @@ pub fn think_choices(st: &Value) -> Value {
 
 pub fn from_settings(st: &Value) -> Client {
     let kind = s(st, &["provider", "kind"]);
+    // the Pi: the PC's model while it's there (model_share.rs), NIM as set otherwise
+    if kind == "nim" {
+        if let Some((base, model, token)) = crate::model_share::pc_model(st) {
+            let mut c = Client::new("openai", &base, &model, &token);
+            let r = s(st, &["provider", "reasoning"]);
+            if matches!(r, "off" | "on" | "low" | "medium" | "high" | "xhigh") {
+                c.reasoning = r.into();
+            }
+            return c;
+        }
+    }
     let mut c = if kind == "local" {
         // the model Lumilite runs itself: its address is chosen at start, its name comes from the catalog
         let (base, model) = crate::local_server::endpoint().unwrap_or_else(|| ("http://127.0.0.1:9/v1".into(), String::new()));

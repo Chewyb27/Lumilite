@@ -36,6 +36,7 @@ mod mind_store;
 mod mind_layout;
 mod mindviz;
 mod model_fetch;
+mod model_share;
 mod net;
 mod paths;
 mod persona;
@@ -92,6 +93,7 @@ fn main() {
         }
     };
     let _ = port;
+    model_share::apply();   // this PC's model for the Pi, if sharing is on
     let url = format!("http://{}/#t={}", server::host(), *server::TOKEN);
     let st = settings::load();
     if settings::b(&st, &["discord", "autostart"], false) {

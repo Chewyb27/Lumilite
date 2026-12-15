@@ -351,6 +351,18 @@ indentation included (the line numbers and the two spaces after them are not par
 pub const NOTES_MAX: usize = 6_000;
 
 /// Where her notes on a workspace live: the data folder (never the user's repository), one file per folder.
+/// On the Pi, root goes through one helper with its own limits (scripts/pi_admin.py): say so where the shell is offered.
+fn pi_admin_note() -> &'static str {
+    if cfg!(unix) && Path::new("/usr/local/sbin/pi-admin").exists() {
+        " On this Pi you are not root and have no docker group: for anything needing root (logs, the journal, containers, \
+services, packages, reading system files) run `sudo pi-admin <command>`; `sudo pi-admin help` lists them. Dredge and Portainer, \
+the network, SSH, Tailscale, Docker itself, the firewall and power (reboot, shutdown) are off limits: it refuses them, so \
+don't look for another way round. If a fix needs one of those, stop and say what the user should do."
+    } else {
+        ""
+    }
+}
+
 pub fn notes_path(ws: &str) -> PathBuf {
     let key = canonical_lexical(Path::new(ws)).to_string_lossy().into_owned();
     let key = if cfg!(windows) { key.to_lowercase() } else { key };
@@ -1128,9 +1140,9 @@ match (0-5).", json!({"pattern": s, "path": s, "glob": s, "case_sensitive": b, "
         "write_file" => f(name, "Create or overwrite a file with the full content given.", json!({"path": s, "content": s}), &["path", "content"]),
         "edit_file" => f(name, "Replace exact text in a file. old_text must match exactly (read the file first).", json!({"path": s, "old_text": s, "new_text": s, "replace_all": b}), &["path", "old_text", "new_text"]),
         "delete_file" => f(name, "Delete one file in the workspace.", json!({"path": s}), &["path"]),
-        "run_command" => f(name, "Run a shell command in the workspace (PowerShell on Windows). Use for tests, builds and project scripts. timeout in seconds (default 120, max 600). \
+        "run_command" => f(name, &format!("Run a shell command in the workspace (PowerShell on Windows). Use for tests, builds and project scripts. timeout in seconds (default 120, max 600). \
 For anything meant to keep running (a dev server, a watcher, an app), set background: true: it starts, returns its first few seconds of output \
-and its process id, and keeps running; the result says how to read more output and how to stop it. Don't use Start-Process or & for that.", json!({"command": s, "timeout": i, "background": b}), &["command"]),
+and its process id, and keeps running; the result says how to read more output and how to stop it. Don't use Start-Process or & for that.{}", pi_admin_note()), json!({"command": s, "timeout": i, "background": b}), &["command"]),
         "git_status" => f(name, "Show git status.", json!({}), &[]),
         "git_diff" => f(name, "Show the git diff (staged=true for the staged diff).", json!({"staged": b, "path": s}), &[]),
         "git_log" => f(name, "Show recent commits.", json!({"count": i}), &[]),

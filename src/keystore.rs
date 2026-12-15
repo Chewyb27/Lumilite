@@ -28,7 +28,9 @@ fn fake() -> bool {
 }
 
 fn check(name: &str) -> Result<(), String> {
-    if NAMES.contains(&name) || (name.starts_with(MEMORY_PREFIX) && name.len() < 64) || (name == crate::lumi_link::SECRET && crate::lumi_link::enabled()) {
+    // the link's own: its passcode, and the PC's model shared with the Pi (model_share.rs)
+    let link = [crate::lumi_link::SECRET, crate::model_share::SECRET, crate::model_share::PI_SECRET];
+    if NAMES.contains(&name) || (name.starts_with(MEMORY_PREFIX) && name.len() < 64) || (link.contains(&name) && crate::lumi_link::enabled()) {
         Ok(())
     } else {
         Err(format!("unknown secret name: {name}"))
@@ -208,4 +210,18 @@ mod win {
     }
 
     pub fn delete(_: &str) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_shared_model_keys_are_judged_like_the_link_passcode() {
+        // an unknown name reads as empty forever (the share once failed that way): these go with the link passcode
+        let link = check(crate::lumi_link::SECRET).is_ok();
+        assert_eq!(check(crate::model_share::SECRET).is_ok(), link);
+        assert_eq!(check(crate::model_share::PI_SECRET).is_ok(), link);
+        assert!(check("not_a_key").is_err());
+    }
 }

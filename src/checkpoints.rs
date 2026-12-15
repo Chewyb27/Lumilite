@@ -248,7 +248,12 @@ mod tests {
     use super::*;
     #[test]
     fn keys_and_ids() {
-        assert_eq!(key(".\\Source\\A.cpp"), key("source/a.cpp"));
+        if cfg!(windows) {
+            assert_eq!(key(".\\Source\\A.cpp"), key("source/a.cpp"));
+        } else {
+            assert_eq!(key("./src/a.cpp"), key("src/a.cpp"));
+            assert_ne!(key("Source/A.cpp"), key("source/a.cpp"));
+        }
         assert!(valid_id("abc_12-3"));
         assert!(!valid_id("../x"));
         let (p, m, d) = diff_text("a.txt", b"one\ntwo\n", b"one\n2\nthree\n");

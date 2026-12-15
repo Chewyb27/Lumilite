@@ -892,6 +892,7 @@ mod tests {
     /// A fake llama-server (a batch file) in a fresh folder. `with_lm`: what it does when given "-lm none":
     /// "exit" stops at once, "hang" never gets ready, "ok" works. `help` is what --help prints. Once it's "ready" it
     /// writes a file named ready next to itself, which the tests use as /health.
+    #[cfg(windows)]
     fn fake_server(name: &str, with_lm: &str, help: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("lumilite-fake-llama-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -932,6 +933,7 @@ mod tests {
                  server_log: dir.join("server.log"), setup_log: dir.join("setup.log"), vision: None, vision_gpu: false }
     }
 
+    #[cfg(windows)]
     #[test]
     fn load_mode_support_from_help() {
         let new = fake_server("help-new", "ok", "-lm, --load-mode MODE   how to load the model");
@@ -945,6 +947,7 @@ mod tests {
     }
 
     /// The whole fallback path with fake servers. One test, because it uses the one RUN slot.
+    #[cfg(windows)]
     #[test]
     fn low_ram_falls_back_once() {
         let started = |l: &Launch| std::fs::read_to_string(&l.setup_log).unwrap_or_default().lines().filter(|x| x.contains("started ")).map(String::from).collect::<Vec<_>>();

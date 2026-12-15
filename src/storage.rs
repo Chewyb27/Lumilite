@@ -43,20 +43,26 @@ fn check_folder(p: &str, what: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// A path as compared: case-folded on Windows, whose file system ignores case; as it is elsewhere.
+fn fold(p: &Path) -> PathBuf {
+    if cfg!(windows) { PathBuf::from(p.to_string_lossy().to_lowercase()) } else { p.to_path_buf() }
+}
+
 fn nested(a: &Path, b: &Path) -> bool {
-    let (a, b) = (a.to_string_lossy().to_lowercase(), b.to_string_lossy().to_lowercase());
-    let (a, b) = (PathBuf::from(a), PathBuf::from(b));
+    let (a, b) = (fold(a), fold(b));
     a != b && (a.starts_with(&b) || b.starts_with(&a))
 }
 
-/// Is `child` strictly inside `parent` (case-insensitive, whole path parts)?
+/// Is `child` strictly inside `parent` (whole path parts; case-insensitive on Windows)?
 fn inside(child: &Path, parent: &Path) -> bool {
-    let (c, p) = (PathBuf::from(child.to_string_lossy().to_lowercase()), PathBuf::from(parent.to_string_lossy().to_lowercase()));
+    let (c, p) = (fold(child), fold(parent));
     c != p && c.starts_with(&p)
 }
 
 fn same(a: &Path, b: &Path) -> bool {
-    a.to_string_lossy().trim_end_matches(['\\', '/']).eq_ignore_ascii_case(b.to_string_lossy().trim_end_matches(['\\', '/']))
+    let (a, b) = (a.to_string_lossy(), b.to_string_lossy());
+    let (a, b) = (a.trim_end_matches(['\\', '/']), b.trim_end_matches(['\\', '/']));
+    if cfg!(windows) { a.eq_ignore_ascii_case(b) } else { a == b }
 }
 
 /// Copy a folder's contents into another (existing files of the same size are kept), counting bytes as it goes.
@@ -198,6 +204,17 @@ pub fn confirm(data: &str, components: &str) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(windows))]
+    #[test]
+    fn nesting_case_sensitive() {
+        assert!(nested(Path::new("/a"), Path::new("/a/b")));
+        assert!(!nested(Path::new("/a"), Path::new("/ab")));
+        assert!(!nested(Path::new("/A"), Path::new("/a/b")));
+        assert!(same(Path::new("/a/"), Path::new("/a")) && !same(Path::new("/A"), Path::new("/a")));
+        assert!(inside(Path::new("/a/b"), Path::new("/a")) && !inside(Path::new("/a/b"), Path::new("/A")));
+    }
+
+    #[cfg(windows)]
     #[test]
     fn nesting() {
         assert!(nested(Path::new(r"C:\a"), Path::new(r"C:\a\b")));

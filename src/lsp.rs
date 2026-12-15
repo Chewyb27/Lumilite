@@ -867,6 +867,9 @@ mod tests {
         assert_eq!(def_for("Source/Game/Player.cpp").unwrap().id, "clangd");
         assert_eq!(def_for("src/main.rs").unwrap().id, "rust-analyzer");
         assert!(def_for("README.md").is_none());
+        #[cfg(windows)]
         assert_eq!(key_of_uri(&uri_of(Path::new(r"C:\A b\x.cpp"))), Some(key(Path::new(r"c:\a B\X.cpp"))));
+        #[cfg(not(windows))]
+        assert_eq!(key_of_uri(&uri_of(Path::new("/A b/x.cpp"))), Some(key(Path::new("/A b/x.cpp"))));
     }
 }

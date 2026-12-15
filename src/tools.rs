@@ -352,7 +352,8 @@ pub const NOTES_MAX: usize = 6_000;
 
 /// Where her notes on a workspace live: the data folder (never the user's repository), one file per folder.
 pub fn notes_path(ws: &str) -> PathBuf {
-    let key = canonical_lexical(Path::new(ws)).to_string_lossy().to_lowercase();
+    let key = canonical_lexical(Path::new(ws)).to_string_lossy().into_owned();
+    let key = if cfg!(windows) { key.to_lowercase() } else { key };
     let mut h: u64 = 0xcbf29ce484222325;
     for b in key.bytes() {
         h = (h ^ b as u64).wrapping_mul(0x100000001b3);
@@ -1290,8 +1291,14 @@ mod tests {
 
     #[test]
     fn project_notes_belong_to_their_folder() {
-        assert_eq!(notes_path("C:\\Work\\Game"), notes_path("c:\\work\\game\\"));
-        assert_ne!(notes_path("C:\\Work\\Game"), notes_path("C:\\Work\\Game2"));
+        if cfg!(windows) {
+            assert_eq!(notes_path("C:\\Work\\Game"), notes_path("c:\\work\\game\\"));
+            assert_ne!(notes_path("C:\\Work\\Game"), notes_path("C:\\Work\\Game2"));
+        } else {
+            assert_eq!(notes_path("/work/game"), notes_path("/work/./game/"));
+            assert_ne!(notes_path("/work/Game"), notes_path("/work/game"));
+            assert_ne!(notes_path("/work/game"), notes_path("/work/game2"));
+        }
     }
 
     #[test]

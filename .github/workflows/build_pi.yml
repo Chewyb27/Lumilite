@@ -1,8 +1,7 @@
 name: Build pi headless
 
 # headless aarch64 binary for the Lumi server's Pi, so tasks can be started from a phone while the PC is off.
-# Its own workflow rather than a job in release.yml: that one only runs on main, this runs on any branch
-# (and from the Actions tab). Native arm64 runner -- same arch as the Pi, so no cross-linker, no emulation.
+# Native arm64 runner -- same arch as the Pi, so no cross-linker, no emulation.
 on:
   workflow_dispatch:
   push:
@@ -32,9 +31,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          n=$(( {{ github.run_number }} + 16 ))
+          # tag pi-<run_number+1000>: run numbers climb forever per workflow, so this stays
+          # unique and clear of build-*/installer tags. Run #3 failed here (exit 1, ~3s):
+          # the old +16 scheme could collide with existing tags; the set -x retry makes the
+          # real error visible in the log.
+          n=$(( {{ github.run_number }} + 1000 ))
           bin=target/release/lumilite
           sha=$(sha256sum "$bin" | cut -d' ' -f1)
           printf 'Headless aarch64 build from %s.\n\nsha256: %s\n' "${{ github.sha }}" "$sha" > notes.md
-          gh release create "pi-$n" "$bin" --title "Lumilite pi build $n" --notes-file notes.md --target "${{ github.sha }}"
+          gh release create "pi-$n" "$bin" --title "Lumilite pi build $n" --notes-file notes.md --target "${{ github.sha }}" || {
+            echo "publish failed (exit $?) -- retrying with set -x for a readable log:"
+            set -x
+            gh release create "pi-$n" "$bin" --title "Lumilite pi build $n" --notes-file notes.md --target "${{ github.sha }}"
+          }
           # Pi updater: download lumilite from pi-$n, verify the sha256 in the notes, swap it into place, restart the service

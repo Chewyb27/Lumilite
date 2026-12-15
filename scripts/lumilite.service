@@ -13,6 +13,15 @@ WorkingDirectory=/var/lib/lumilite
 ExecStart=/usr/local/bin/lumilite --serve --data-dir /var/lib/lumilite
 Restart=on-failure
 RestartSec=5
+# Its builds, tests and headless Chromium run inside this unit's cgroup. Keep them from starving everything else
+# (dredge above all): a ceiling on memory, the first thing the OOM killer takes, and a back seat for CPU and disk.
+MemoryHigh=2500M
+MemoryMax=3G
+MemorySwapMax=1G
+OOMScoreAdjust=900
+CPUWeight=50
+IOWeight=50
+Nice=5
 # hardening -- it still needs to run user code (builds, tests) for coding tasks
 NoNewPrivileges=no
 ProtectSystem=false

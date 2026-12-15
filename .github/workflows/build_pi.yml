@@ -18,13 +18,15 @@ concurrency:
 
 jobs:
   build-pi:
-    runs-on: ubuntu-24.04-arm
+    # 22.04, not 24.04: the binary links against the runner's glibc, and the Pi is Debian 12
+    # (glibc 2.36). A 24.04 build needs GLIBC_2.39 and won't start there; 22.04 is 2.35.
+    runs-on: ubuntu-22.04-arm
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: pi-headless
+          key: pi-headless-2204
       - name: Build
         run: cargo build --release --no-default-features --features headless
       - name: Publish

@@ -55,8 +55,12 @@ fi
 
 # smoke-test before swapping: does it even start? (10s, expect it to print/listen then be killed)
 mkdir -p "$STATE_DIR"
-if ! timeout 10s "$tmp/lumilite" --serve --data-dir "$STATE_DIR/test-data" >/dev/null 2>"$tmp/err"; then
-  echo "new binary failed to start -- keeping current:" >&2
+# timeout's 124 means it was still running after 10s -- the healthy case. Anything else is a crash.
+# LUMINITE_HOME is what the binary reads for its data folder (--data-dir is not parsed).
+rc=0
+LUMINITE_HOME="$tmp/test-data" HOME="$tmp/test-data" timeout 10s "$tmp/lumilite" --serve >/dev/null 2>"$tmp/err" || rc=$?
+if [ "$rc" -ne 124 ]; then
+  echo "new binary exited early (code $rc) -- keeping current:" >&2
   tail -5 "$tmp/err" >&2 || true
   exit 1
 fi

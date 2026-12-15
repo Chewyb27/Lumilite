@@ -18,6 +18,9 @@ NoNewPrivileges=no
 ProtectSystem=false
 ReadWritePaths=/var/lib/lumilite /tmp
 Environment=LUMILITE_HEADLESS=1
+# the binary keeps settings/conversations under LUMINITE_HOME (--data-dir is not parsed)
+Environment=LUMINITE_HOME=/var/lib/lumilite
+Environment=HOME=/var/lib/lumilite
 
 [Install]
 WantedBy=multi-user.target

@@ -137,6 +137,12 @@ enum Cmd {
         tab: String,
         reply: mpsc::Sender<Result<(), String>>,
     },
+    /// A CDP target closed on its own (the user closed the tab from the webview's chrome): drop it from
+    /// the registry so it doesn't stay selectable.
+    TargetGone {
+        conversation: String,
+        tab: String,
+    },
     Navigate {
         conversation: String,
         url: String,
@@ -272,13 +278,27 @@ fn with_webview<R>(key: &str, f: impl FnOnce(&wry::WebView) -> R) -> Result<R, S
     })
 }
 
-/// Show exactly one tab (by key), hide every other built tab.
+/// Show exactly one tab (by key), hide every other built tab. A webview that fails to hide (its process
+/// died) is dropped from the registry: a dead child window left in the map gets retried on every tab
+/// switch, and the frontend keeps a tab whose page can never show.
 #[cfg(feature = "ui")]
 fn show_only(key: &str) {
     let all: Vec<String> = PANES.with(|p| p.borrow().keys().cloned().collect());
+    let mut dead: Vec<String> = vec![];
     for k in all {
         let vis = k == key;
-        let _ = with_webview(&k, |wv| wv.set_visible(vis));
+        if let Err(e) = with_webview(&k, |wv| wv.set_visible(vis)) {
+            crate::sys::log(&format!("browser: show_only {k} failed ({e}) -- dropping it"));
+            dead.push(k);
+        }
+    }
+    if !dead.is_empty() {
+        PANES.with(|p| {
+            let mut p = p.borrow_mut();
+            for k in &dead {
+                p.remove(k);
+            }
+        });
     }
 }
 
@@ -363,34 +383,62 @@ fn pump_one(cmd: Cmd) {
         }
         Cmd::CloseTab { conversation, tab, reply } => {
             let key = tab_key(&conversation, &tab);
-            let r = match PANES.with(|p| p.borrow_mut().remove(&key)) {
-                Some(_) => {
-                    let mut inner = browser.inner.lock().unwrap();
-                    if let Some(e) = inner.panes.get_mut(&conversation) {
-                        if let Some(i) = e.tabs.iter().position(|t| t.id == tab) {
-                            e.tabs.remove(i);
-                            if e.tabs.is_empty() {
-                                // last tab: the whole pane goes
-                                drop(inner);
-                                CTXS.with(|c| c.borrow_mut().remove(&conversation));
-                                let mut inner = browser.inner.lock().unwrap();
-                                inner.panes.remove(&conversation);
-                                if inner.shown == conversation {
-                                    inner.shown = String::new();
-                                }
-                            } else {
-                                e.active = e.active.min(e.tabs.len() - 1);
-                                let next = e.tabs[e.active].id.clone();
-                                drop(inner);
-                                show_only(&tab_key(&conversation, &next));
+            let existed = PANES.with(|p| p.borrow_mut().remove(&key)).is_some();
+            // the whole pane is gone: its context goes with it
+            if !existed {
+                CTXS.with(|c| c.borrow_mut().remove(&conversation));
+            }
+            let r = {
+                let mut inner = browser.inner.lock().unwrap();
+                if let Some(e) = inner.panes.get_mut(&conversation) {
+                    if let Some(i) = e.tabs.iter().position(|t| t.id == tab) {
+                        e.tabs.remove(i);
+                        if e.tabs.is_empty() {
+                            // last tab: the whole pane goes
+                            drop(inner);
+                            let mut inner = browser.inner.lock().unwrap();
+                            inner.panes.remove(&conversation);
+                            if inner.shown == conversation {
+                                inner.shown = String::new();
                             }
+                        } else {
+                            e.active = e.active.min(e.tabs.len() - 1);
+                            let next = e.tabs[e.active].id.clone();
+                            drop(inner);
+                            show_only(&tab_key(&conversation, &next));
                         }
+                        Ok(())
+                    } else if existed {
+                        // the webview existed but the registry lost track of it (e.g. after TargetGone)
+                        Ok(())
+                    } else {
+                        Err("that tab is not open".into())
                     }
-                    Ok(())
+                } else {
+                    Err("that conversation has no browser open".into())
                 }
-                None => Err("that tab is not open".into()),
             };
             let _ = reply.send(r);
+        }
+        Cmd::TargetGone { conversation, tab } => {
+            // the user closed the tab in the webview itself (its chrome X / target destroyed): drop it from
+            // the registry so it isn't selectable any more. The webview itself goes with CloseTab.
+            let mut inner = browser.inner.lock().unwrap();
+            if let Some(e) = inner.panes.get_mut(&conversation) {
+                if let Some(i) = e.tabs.iter().position(|t| t.id == tab) {
+                    e.tabs.remove(i);
+                    if e.tabs.is_empty() {
+                        drop(inner);
+                        let mut inner = browser.inner.lock().unwrap();
+                        inner.panes.remove(&conversation);
+                        if inner.shown == conversation {
+                            inner.shown = String::new();
+                        }
+                        return;
+                    }
+                    e.active = e.active.min(e.tabs.len() - 1);
+                }
+            }
         }
         Cmd::Navigate { conversation, url, reply } => {
             let r = match active_tab(&browser, &conversation) {
@@ -673,6 +721,26 @@ mod hl {
                     }
                 };
                 let _ = reply.send(r);
+            }
+            Cmd::TargetGone { conversation, tab } => {
+                // a CDP target closed on its own: drop it from the registry
+                let mut inner = browser.inner.lock().unwrap();
+                if let Some(e) = inner.panes.get_mut(&conversation) {
+                    if let Some(i) = e.tabs.iter().position(|t| t.id == tab) {
+                        e.tabs.remove(i);
+                        if e.tabs.is_empty() {
+                            drop(inner);
+                            stop_chrome(&conversation);
+                            let mut inner = browser.inner.lock().unwrap();
+                            inner.panes.remove(&conversation);
+                            if inner.shown == conversation {
+                                inner.shown = String::new();
+                            }
+                        } else {
+                            e.active = e.active.min(e.tabs.len() - 1);
+                        }
+                    }
+                }
             }
             Cmd::Bounds { .. } => { /* no window: nothing to place */ }
             Cmd::Url { conversation, reply } => {

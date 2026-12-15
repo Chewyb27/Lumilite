@@ -208,16 +208,21 @@ impl PaneDriver {
         self.cdp.step(a)
     }
 
-    /// The one-driver rule: while your user is clicking and typing in the pane (last 1.5s), don't reach for the mouse.
+    /// The one-driver rule: while your user is clicking and typing in the pane, don't reach for the mouse
+    /// (the frontend posts a touch within 1.5s of their last input). Bounded: after 10s we drive the page
+    /// anyway -- a missing touch post must not wedge every browser_page call forever.
     pub fn wait_for_user(&mut self) -> Result<(), String> {
         let conv = crate::conversations::active_id();
-        let mut quiet = false;
-        while !quiet {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(10) {
             let last = crate::browser::last_user_input(&conv);
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-            quiet = last == 0 || now.saturating_sub(last) > 1;
+            if last == 0 || now.saturating_sub(last) > 1 {
+                return Ok(());
+            }
             std::thread::sleep(Duration::from_millis(250));
         }
+        crate::sys::log("shots: wait_for_user gave up after 10s of reported user input -- driving anyway");
         Ok(())
     }
 }
@@ -297,11 +302,15 @@ impl Cdp {
     fn send(&mut self, method: &str, params: Value) -> Result<Value, String> {
         self.n += 1;
         let id = self.n;
+        // bound the socket write too: a stalled page must not wedge the sending thread
+        if let MaybeTlsStream::Plain(s) = self.ws.get_ref() {
+            let _ = s.set_write_timeout(Some(Duration::from_secs(5)));
+        }
         self.ws.send(Message::Text(json!({"id": id, "method": method, "params": params}).to_string().into())).map_err(|e| format!("The browser couldn't be driven ({e})."))?;
         loop {
             let left = self.deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                return Err("The page took too long to load, so there is no screenshot.".into());
+                return Err("The page took too long to answer, so the step was abandoned.".into());
             }
             if let Some(msg) = self.recv(left.min(Duration::from_secs(1)))? {
                 if msg["id"].as_u64() == Some(id) {
@@ -448,7 +457,8 @@ impl Cdp {
             "type" => {
                 if !sel.is_empty() {
                     let (x, y) = self.middle(sel)?;
-                    self.mouse("mousePressed", x, y)?;
+                    self.mouse("mouseMoved", x, y)?;
+                      self.mouse("mousePressed", x, y)?;
                     self.mouse("mouseReleased", x, y)?;
                 }
                 self.send("Input.insertText", json!({"text": a["text"].as_str().unwrap_or("")}))?;

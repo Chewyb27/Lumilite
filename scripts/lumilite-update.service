@@ -1,0 +1,13 @@
+# Runs lumilite-update (scripts/update_pi.sh) as root, for Settings -> About's update button on the Pi.
+# Lumilite (user lumilite) may only start this unit, through one sudo rule:
+#   /etc/sudoers.d/lumilite-update:
+#   lumilite ALL=(root) NOPASSWD: /usr/bin/systemctl start --no-block lumilite-update.service
+# It runs outside lumilite.service, so restarting that service doesn't cut the updater off.
+[Unit]
+Description=Install the newest Lumilite Pi build
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/lumilite-update

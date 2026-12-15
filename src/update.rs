@@ -9,6 +9,11 @@
 //!                               reopens Lumilite when it's done (installer /RELAUNCH)
 //!   GET  /api/update/progress   {state, done, total, error}
 //!
+//! On the Pi (any non-Windows build) the same buttons follow the `pi-<n>` releases (.github/workflows/build_pi.yml),
+//! and installing asks root's `lumilite-update.service` to run (scripts/update_pi.sh: it checks the SHA-256s, tries the
+//! new binary, swaps it in and restarts this service). This service may only start that unit (a sudo rule); the page
+//! reloads when the new build answers.
+//!
 //! GitHub is asked without signing in first, which is all a public repository needs. Only when that answers 404 (what
 //! GitHub says for a private repository to someone who can't see it) is it asked again with the sign-in git already
 //! keeps on this PC (Git Credential Manager, `git credential fill`, never prompting), and the download that follows
@@ -87,6 +92,9 @@ fn sha_from(notes: &str) -> Option<String> {
 }
 
 pub fn check(force: bool) -> Value {
+    if cfg!(unix) {
+        return pi_check(force);
+    }
     if !force {
         if let Some((t, v)) = CACHE.lock().unwrap().as_ref() {
             if t.elapsed() < Duration::from_secs(600) {
@@ -150,6 +158,9 @@ fn set_progress(v: Value) {
 
 /// Download the latest installer in the background, check it, run it and close the app.
 pub fn install() -> Result<Value, String> {
+    if cfg!(unix) {
+        return pi_install();
+    }
     if progress()["state"] == "downloading" {
         return Ok(progress());
     }
@@ -220,4 +231,70 @@ fn download_and_run(info: &Value) -> Result<(), String> {
     std::thread::sleep(Duration::from_millis(600));
     crate::voice::shutdown();
     std::process::exit(0);
+}
+
+// ---------------------------------------------------------------- the Pi
+
+/// The newest pi-<n> release. A build made before builds knew their number (0) is judged by its own SHA-256.
+fn pi_check(force: bool) -> Value {
+    if !force {
+        if let Some((t, v)) = CACHE.lock().unwrap().as_ref() {
+            if t.elapsed() < Duration::from_secs(600) {
+                return v.clone();
+            }
+        }
+    }
+    let current = json!({"version": env!("CARGO_PKG_VERSION"), "build": build_number(), "commit": COMMIT.chars().take(7).collect::<String>()});
+    let v = match gh_get(&format!("/repos/{}/releases?per_page=30", repo()), &None, "application/vnd.github+json") {
+        Err(e) => json!({"current": current, "available": false, "error": e}),
+        Ok(r) if net::status(&r) >= 400 => json!({"current": current, "available": false, "error": format!("GitHub answered HTTP {}.", net::status(&r))}),
+        Ok(mut r) => {
+            let list: Value = net::json(&mut r).unwrap_or(Value::Null);
+            let newest = list.as_array().into_iter().flatten()
+                .filter_map(|x| Some((x["tag_name"].as_str()?.strip_prefix("pi-")?.parse::<u64>().ok()?, x)))
+                .max_by_key(|(n, _)| *n);
+            match newest {
+                None => json!({"current": current, "available": false, "error": "No Pi build has been published yet."}),
+                Some((n, body)) => {
+                    let notes = body["body"].as_str().unwrap_or("").to_string();
+                    let asset = body["assets"].as_array().into_iter().flatten().find(|a| a["name"] == "lumilite");
+                    let newer = if build_number() > 0 {
+                        n > build_number()
+                    } else {
+                        let mine = std::env::current_exe().ok().and_then(|p| std::fs::read(p).ok()).map(|b| {
+                            use sha2::Digest;
+                            sha2::Sha256::digest(&b).iter().map(|x| format!("{x:02x}")).collect::<String>()
+                        });
+                        sha_from(&notes).is_some_and(|want| Some(want) != mine)
+                    };
+                    json!({"current": current, "available": newer && asset.is_some(),
+                           "latest": {"build": n, "tag": body["tag_name"], "name": body["name"], "published": body["published_at"], "url": body["html_url"],
+                                      "size": asset.map(|a| a["size"].clone())},
+                           "notes": notes.lines().filter(|l| !l.trim_start().starts_with("sha256")).collect::<Vec<_>>().join("\n"),
+                           "local_build": false})
+                }
+            }
+        }
+    };
+    *CACHE.lock().unwrap() = Some((Instant::now(), v.clone()));
+    v
+}
+
+/// Ask root's updater to run (outside this service, which it restarts). Nothing to download here: it does that.
+fn pi_install() -> Result<Value, String> {
+    let info = pi_check(true);
+    if info["available"] != true {
+        return Err(info["error"].as_str().unwrap_or("There's no newer version to install.").to_string());
+    }
+    let out = std::process::Command::new("sudo")
+        .args(["-n", "/usr/bin/systemctl", "start", "--no-block", "lumilite-update.service"])
+        .output()
+        .map_err(|e| format!("Couldn't ask for the update: {e}"))?;
+    if !out.status.success() {
+        let why = String::from_utf8_lossy(&out.stderr).trim().chars().take(200).collect::<String>();
+        return Err(format!("This machine's updater isn't set up for the app (lumilite-update.service and its sudo rule): {why}"));
+    }
+    sys::log("update: asked lumilite-update.service to install the newest Pi build");
+    set_progress(json!({"state": "installing"}));
+    Ok(progress())
 }

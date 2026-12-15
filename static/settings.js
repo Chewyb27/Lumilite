@@ -81,7 +81,14 @@ const TABS = [
       meter.hidden = false;
       const tick = setInterval(async () => {
         let p;
-        try { p = await get("/api/update/progress"); } catch { clearInterval(tick); q(".u-status").textContent = "Installing… Lumilite will open again in a moment."; return; }
+        try { p = await get("/api/update/progress"); } catch {
+          clearInterval(tick);
+          q(".u-status").textContent = "Installing… Lumilite will open again in a moment.";
+          // a server that restarts in place (the Pi): open the new build here once it answers
+          const back = setInterval(async () => { try { await get("/api/state"); clearInterval(back); location.reload(); } catch { /* still restarting */ } }, 2000);
+          setTimeout(() => clearInterval(back), 180000);
+          return;
+        }
         if (p.state === "downloading") { meter.querySelector("i").style.width = `${p.total ? Math.round(p.done / p.total * 100) : 30}%`; q(".u-status").textContent = `Downloading… ${(p.done / 1048576).toFixed(1)} MB`; }
         else if (p.state === "installing") { meter.querySelector("i").style.width = "100%"; q(".u-status").textContent = "Installing… Lumilite will open again in a moment."; }
         else if (p.state === "failed") { clearInterval(tick); meter.hidden = true; q(".u-status").textContent = p.error; q(".u-install").disabled = false; }

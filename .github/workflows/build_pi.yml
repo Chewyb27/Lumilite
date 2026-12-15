@@ -21,8 +21,15 @@ jobs:
     # 22.04, not 24.04: the binary links against the runner's glibc, and the Pi is Debian 12
     # (glibc 2.36). A 24.04 build needs GLIBC_2.39 and won't start there; 22.04 is 2.35.
     runs-on: ubuntu-22.04-arm
+    env:
+      LUMINITE_COMMIT: ${{ github.sha }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the release notes list the commits since the last pi-* tag
+      - name: Number
+        # pi-<run_number+1000>, baked in as LUMINITE_BUILD so Settings -> About can tell a newer one apart
+        run: echo "LUMINITE_BUILD=$(( ${{ github.run_number }} + 1000 ))" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -36,13 +43,18 @@ jobs:
           # tag pi-<run_number+1000>: run numbers climb forever per workflow, so this stays
           # unique and clear of build-*/installer tags. Runs #1-#5 failed here (exit 1): the
           # expression lacked its leading $, so bash saw literal "{{ ... }}" in $(( )).
-          n=$(( ${{ github.run_number }} + 1000 ))
+          n=$LUMINITE_BUILD
           bin=target/release/lumilite
           sha=$(sha256sum "$bin" | cut -d' ' -f1)
           # folders that ship alongside, under LUMINITE_ROOT: the UI (Lumi embeds it in Agent mode) and the preset
           # avatars and voices. Reproducible archives (sorted, no times or owners), so the Pi refetches one only when
           # its files changed (the avatars are ~130 MB).
-          printf 'Headless aarch64 build from %s.\n\nsha256: %s\n' "${{ github.sha }}" "$sha" > notes.md
+          prev=$(git tag --list 'pi-*' --sort=-v:refname | head -1)
+          {
+            printf 'Pi build %s from %s.\n\nWhat'"'"'s new:\n' "$n" "${GITHUB_SHA:0:7}"
+            git log "${prev:-HEAD~20}..HEAD" --no-merges --format='- %s (%h)' | head -40
+            printf '\nsha256: %s\n' "$sha"
+          } > notes.md
           files=("$bin")
           for d in static assets; do
             tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - "$d" | gzip -n > "lumilite-$d.tar.gz"

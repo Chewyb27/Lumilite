@@ -9,6 +9,7 @@
 #   sudo install -m 755 update_pi.sh /usr/local/bin/lumilite-update
 #   sudo install -m 644 lumilite.service /etc/systemd/system/lumilite.service
 #   sudo systemctl daemon-reload && sudo systemctl enable --now lumilite
+# For the app's own update button (Settings -> About): lumilite-update.service, and the sudo rule in its header.
 set -euo pipefail
 
 REPO="Chewyb27/Lumilite"

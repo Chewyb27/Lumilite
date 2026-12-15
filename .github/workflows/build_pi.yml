@@ -5,6 +5,8 @@ name: Build pi headless
 # (and from Actions tab), so a Pi binary exists before anything is merged. rustls, so only libssl-dev is needed.
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
   pull_request:
     branches: [main]
 

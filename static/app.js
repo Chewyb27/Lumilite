@@ -3,7 +3,7 @@
 // yet. The UI never needs a pronoun for the companion: it says their name (any gender works).
 
 import { marked } from "marked";
-import { api, get, post, stream, esc, toast, hasToken } from "./api.js";
+import { api, get, post, stream, esc, toast, canTalk } from "./api.js";
 import { createMindMap } from "./mind_map.js";
 import { mindHost } from "./mind_host.js";
 import { createRoom } from "./room.js";
@@ -1359,7 +1359,7 @@ export async function afterSettingsChange() {
 }
 
 async function start() {
-  if (!hasToken()) {
+  if (!(await canTalk())) {
     document.body.innerHTML = `<p class="empty" style="margin-top:20vh">Open Lumilite from its own window -- this page only works there.</p>`;
     return;
   }

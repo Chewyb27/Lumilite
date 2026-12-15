@@ -59,6 +59,13 @@ export async function stream(path, body, onEvent, signal) {
 
 export function hasToken() { return !!token; }
 
+/** Can this page talk to the server? With a token, yes. Without one it may still be framed behind something that adds
+ *  the token itself (Lumi's Agent mode, through its login-checked proxy): the server's answer decides. */
+export async function canTalk() {
+  if (token) return true;
+  try { return (await fetch("/api/state", { cache: "no-store" })).ok; } catch { return false; }
+}
+
 export function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }

@@ -41,8 +41,12 @@ fn her_id() -> Option<String> {
 }
 
 /// Started once at launch. Without the switch this returns at once and nothing runs.
+///
+/// LUMINITE_LINK_SOCKET=0 keeps her (prompt, memories, what's said) but never dials the socket: her server holds one
+/// Lumilite link and a new connection replaces the old one, so the Pi's build stays off it and leaves it to the PC's
+/// (Host, the PC's Delegate). Lumi reaches the Pi's build through its HTTP API instead, proxied into her Agent mode.
 pub fn start() {
-    if !super::enabled() {
+    if !super::enabled() || std::env::var("LUMINITE_LINK_SOCKET").as_deref() == Ok("0") {
         return;
     }
     std::thread::Builder::new()

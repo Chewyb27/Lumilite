@@ -29,6 +29,10 @@ tao = { version = "0.37.3", optional = true }
 wry = { version = "0.57.3", optional = true }
 rfd = { version = "0.18.0", optional = true }
 
+# free disk space on Linux (statvfs); already in the build through other crates
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [features]
 # the app as usual: window, native Browser-tab panes, file dialogs. What the installer builds
 default = ["ui"]

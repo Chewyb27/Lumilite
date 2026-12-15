@@ -91,7 +91,8 @@ fn main() {
             return;
         }
     };
-    let url = format!("http://127.0.0.1:{port}/#t={}", *server::TOKEN);
+    let _ = port;
+    let url = format!("http://{}/#t={}", server::host(), *server::TOKEN);
     let st = settings::load();
     if settings::b(&st, &["discord", "autostart"], false) {
         let _ = discord::start();

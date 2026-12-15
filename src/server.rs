@@ -22,8 +22,52 @@ use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{LazyLock, Mutex};
 use tiny_http::{Header, Method, Request, Response, StatusCode};
 
-pub static TOKEN: LazyLock<String> = LazyLock::new(|| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sys::random_bytes(32)));
+/// The window's token: random per launch, unless LUMINITE_TOKEN_FILE names a file holding a fixed one (the Pi, where
+/// Lumi's server proxies this UI into her Agent mode and adds the token itself, so a restart doesn't break it).
+pub static TOKEN: LazyLock<String> = LazyLock::new(|| {
+    if let Some(f) = std::env::var_os("LUMINITE_TOKEN_FILE") {
+        match std::fs::read_to_string(&f).map(|t| t.trim().to_string()) {
+            Ok(t) if t.len() >= 32 => return t,
+            _ => sys::log(&format!("LUMINITE_TOKEN_FILE {} is missing or shorter than 32 characters -- using a random token", std::path::Path::new(&f).display())),
+        }
+    }
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sys::random_bytes(32))
+});
 static PORT: AtomicU16 = AtomicU16::new(0);
+
+/// Where to listen. Default: a random loopback port. LUMINITE_BIND=ip:port pins it (the Pi: its Docker bridge address,
+/// reachable by Lumi's container and nothing outside the machine).
+fn bind_addr() -> String {
+    std::env::var("LUMINITE_BIND").ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| "127.0.0.1:0".into())
+}
+
+/// Host headers accepted: this port on loopback, the bound address, and LUMINITE_ALLOWED_HOSTS (comma-separated
+/// host[:port], e.g. the name Lumi's proxy is reached by). Anything else is refused, which stops DNS rebinding.
+static ALLOWED_HOSTS: LazyLock<Vec<String>> = LazyLock::new(|| {
+    let p = port();
+    let mut v = vec![format!("127.0.0.1:{p}"), format!("localhost:{p}")];
+    if let Some(ip) = bind_addr().rsplit_once(':').map(|(ip, _)| ip.to_string()).filter(|ip| ip != "127.0.0.1") {
+        v.push(format!("{ip}:{p}"));
+    }
+    if let Ok(extra) = std::env::var("LUMINITE_ALLOWED_HOSTS") {
+        v.extend(extra.split(',').map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()));
+    }
+    v
+});
+
+/// Who may show this UI in a frame (CSP frame-ancestors). Default nobody; LUMINITE_FRAME_ANCESTORS lists origins,
+/// e.g. Lumi's own address for her Agent mode.
+static FRAME_ANCESTORS: LazyLock<String> = LazyLock::new(|| {
+    let v: Vec<String> = std::env::var("LUMINITE_FRAME_ANCESTORS")
+        .unwrap_or_default()
+        .split([',', ' '])
+        .map(str::trim)
+        .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
+        .filter(|s| s.chars().all(|c| c.is_ascii_alphanumeric() || ":/.-_".contains(c)))
+        .map(String::from)
+        .collect();
+    if v.is_empty() { "'none'".into() } else { v.join(" ") }
+});
 pub static WINDOWED: AtomicBool = AtomicBool::new(false);
 const MAX_AVATAR: usize = 100 * 1024 * 1024;
 const SAMPLE_TEXT: &str = "Hi, it's {name}. I'm really looking forward to working on your code with you. Let's see what we can build together today.";
@@ -32,9 +76,16 @@ pub fn port() -> u16 {
     PORT.load(Ordering::Relaxed)
 }
 
-/// Start serving on a random loopback port, in the background. Returns the port.
+/// The address this server answers on, for the launch line (loopback unless LUMINITE_BIND moved it).
+pub fn host() -> String {
+    let ip = bind_addr().rsplit_once(':').map(|(ip, _)| ip.to_string()).unwrap_or_else(|| "127.0.0.1".into());
+    let ip = if ip == "0.0.0.0" { "127.0.0.1".to_string() } else { ip };
+    format!("{ip}:{}", port())
+}
+
+/// Start serving (a random loopback port unless LUMINITE_BIND says otherwise), in the background. Returns the port.
 pub fn start() -> std::io::Result<u16> {
-    let server = tiny_http::Server::http("127.0.0.1:0").map_err(|e| std::io::Error::other(e.to_string()))?;
+    let server = tiny_http::Server::http(bind_addr()).map_err(|e| std::io::Error::other(e.to_string()))?;
     let port = server.server_addr().to_ip().map(|a| a.port()).unwrap_or(0);
     PORT.store(port, Ordering::Relaxed);
     std::thread::Builder::new()
@@ -86,8 +137,8 @@ fn security_headers(path: &str) -> Vec<(String, String)> {
         (
             "Content-Security-Policy".into(),
             format!(
-                "default-src 'self'; script-src 'self' {}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' blob:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",
-                *IMPORTMAP_HASH
+                "default-src 'self'; script-src 'self' {}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' blob:; frame-ancestors {}; object-src 'none'; base-uri 'none'; form-action 'none'",
+                *IMPORTMAP_HASH, *FRAME_ANCESTORS
             ),
         ),
     ]
@@ -209,8 +260,7 @@ fn handle(mut req: Request) {
     let url = req.url().to_string();
     let path = url.split('?').next().unwrap_or("/").to_string();
     let host = req.headers().iter().find(|h| h.field.equiv("Host")).map(|h| h.value.as_str().to_string()).unwrap_or_default();
-    let p = port();
-    if host != format!("127.0.0.1:{p}") && host != format!("localhost:{p}") {
+    if !ALLOWED_HOSTS.contains(&host.to_lowercase()) {
         return respond(req, &path, err(403, "wrong host"));
     }
     if path.starts_with("/api/") {
@@ -1108,6 +1158,8 @@ pub fn state() -> Value {
         "storage": {"chosen": paths::locations_chosen(), "data": paths::data_dir(), "components": paths::components_dir()},
         "windowed": WINDOWED.load(Ordering::Relaxed),
         "native": true,
+        // where keys live: "windows" (Credential Manager) or "files" (the Pi: root-placed, read-only to the app)
+        "key_store": if cfg!(windows) { "windows" } else { "files" },
         "lumi_link": crate::lumi_link::status(&st),
         "think": llm::think_choices(&st),
         // the model Lumilite runs itself (Settings -> This PC): provider.model stays empty for it, so the top bar

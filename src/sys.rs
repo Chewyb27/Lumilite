@@ -346,6 +346,16 @@ pub fn disk_free(p: &Path) -> u64 {
             return free;
         }
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        if let Ok(c) = std::ffi::CString::new(p.as_os_str().as_bytes()) {
+            let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+            if unsafe { libc::statvfs(c.as_ptr(), &mut s) } == 0 {
+                return (s.f_bavail as u64).saturating_mul(s.f_frsize as u64);
+            }
+        }
+    }
     let _ = p;
     0
 }

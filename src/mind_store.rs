@@ -54,12 +54,15 @@ fn cut(s: &str, n: usize) -> String {
 }
 
 // ---------------------------------------------------------------- secrets
-fn hide(mut entry: Value, field: &str) -> Value {
+/// Move a secret entry's text into the key store. Err (and nothing replaced) if the store won't take it, so a secret
+/// is never swapped for the placeholder with its text gone (the Pi's store is read-only, for one).
+fn hide(mut entry: Value, field: &str) -> Result<Value, String> {
     if bv(&entry, "secret") && !sv(&entry, field).is_empty() && sv(&entry, field) != SECRET_PLACEHOLDER {
-        let _ = keystore::set_secret(&format!("{}{}", keystore::MEMORY_PREFIX, sv(&entry, "id")), sv(&entry, field));
+        keystore::set_secret(&format!("{}{}", keystore::MEMORY_PREFIX, sv(&entry, "id")), sv(&entry, field))
+            .map_err(|e| format!("This can't be kept secret here: {e}"))?;
         entry[field] = json!(SECRET_PLACEHOLDER);
     }
-    entry
+    Ok(entry)
 }
 
 fn reveal(entry: &Value, field: &str) -> Value {
@@ -90,7 +93,7 @@ pub fn add_memory(text: &str, pinned: bool, secret: bool, source: &str) -> Resul
         let e = hide(
             json!({"id": new_id(), "text": cut(&text, 600), "pinned": pinned, "secret": secret, "t": sys::now(), "source": source}),
             "text",
-        );
+        )?;
         items.push(e.clone());
         write("memories.json", &items);
         e
@@ -123,10 +126,12 @@ fn update_entry(store: &str, id: &str, fields: &Value, allowed: &[&str], field: 
             e[*k] = v.clone();
         }
     }
+    // made secret where secrets can't be kept: leave the entry as it was
+    let e = hide(e, field).ok()?;
     if was_secret && !bv(&e, "secret") {
         let _ = keystore::set_secret(&key, "");
     }
-    items[i] = hide(e, field);
+    items[i] = e;
     write(store, &items);
     Some(items[i].clone())
 }
@@ -161,7 +166,7 @@ pub fn add_knowledge(title: &str, content: &str, category: &str, secret: bool, s
             json!({"id": new_id(), "title": cut(title, 120), "content": cut(content, 6000), "category": cut(category, 40),
                    "secret": secret, "t": sys::now(), "source": source}),
             "content",
-        );
+        )?;
         items.push(e.clone());
         write("knowledge.json", &items);
         e

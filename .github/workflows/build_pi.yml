@@ -39,10 +39,13 @@ jobs:
           n=$(( ${{ github.run_number }} + 1000 ))
           bin=target/release/lumilite
           sha=$(sha256sum "$bin" | cut -d' ' -f1)
-          printf 'Headless aarch64 build from %s.\n\nsha256: %s\n' "${{ github.sha }}" "$sha" > notes.md
-          gh release create "pi-$n" "$bin" --title "Lumilite pi build $n" --notes-file notes.md --target "${{ github.sha }}" || {
+          # the UI ships alongside: the installed build serves it (LUMINITE_ROOT), so Lumi can embed it in Agent mode
+          tar -czf lumilite-static.tar.gz static
+          sha_static=$(sha256sum lumilite-static.tar.gz | cut -d' ' -f1)
+          printf 'Headless aarch64 build from %s.\n\nsha256: %s\nsha256-static: %s\n' "${{ github.sha }}" "$sha" "$sha_static" > notes.md
+          gh release create "pi-$n" "$bin" lumilite-static.tar.gz --title "Lumilite pi build $n" --notes-file notes.md --target "${{ github.sha }}" || {
             echo "publish failed (exit $?) -- retrying with set -x for a readable log:"
             set -x
-            gh release create "pi-$n" "$bin" --title "Lumilite pi build $n" --notes-file notes.md --target "${{ github.sha }}"
+            gh release create "pi-$n" "$bin" lumilite-static.tar.gz --title "Lumilite pi build $n" --notes-file notes.md --target "${{ github.sha }}"
           }
           # Pi updater: download lumilite from pi-$n, verify the sha256 in the notes, swap it into place, restart the service

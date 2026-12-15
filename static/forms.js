@@ -707,8 +707,9 @@ export function keysForm(el, st) {
   el.innerHTML = `
     <h3>${nm()}'s brain</h3>
     <p class="lead">Pick where ${nm()}'s thinking happens: a model running on this PC, or one in the cloud. You can switch
-      any time. Keys go into Windows Credential Manager -- never into files, never shown again, and each key is only
-      ever sent to its own provider.</p>
+      any time. ${st.key_store === "files"
+        ? "On this machine keys are set by its owner, as files the app can read but never change (/etc/lumilite/secrets) -- never shown here, and each key is only ever sent to its own provider."
+        : "Keys go into Windows Credential Manager -- never into files, never shown again, and each key is only ever sent to its own provider."}</p>
     <div class="group-title">On this PC -- free, private, no key</div>
     ${group("local")}
     <div class="local" hidden></div>
@@ -1154,7 +1155,7 @@ export async function memoryForm(el) {
   el.innerHTML = `
     <h3>${nm()}'s memory</h3>
     <p class="lead">Everything ${nm()} keeps, readable and editable. <span class="badge secret">secret</span> entries live in
-      Windows Credential Manager, never in files, and never reach Discord or anyone else's AI.</p>
+      the system's secret store (Windows Credential Manager on a PC), never in these files, and never reach Discord or anyone else's AI.</p>
     <h4>Standing memories</h4>
     <div class="row"><input type="text" class="m-new" placeholder="Something ${nm()} should always know…" style="flex:1">
       <label class="row"><input type="checkbox" class="m-secret"> secret</label><button class="m-add">Add</button></div>
@@ -1263,7 +1264,7 @@ export async function storageForm(el, st, { setup = false } = {}) {
     <p class="lead">${setup ? "Two folders. The defaults are fine for most people -- change them if your main drive is small or you keep big things on another drive." :
       "Change a folder and what is already in it moves there."}</p>
     <h4>Your companion's data</h4>
-    <p class="hint">Settings, memories, journal, conversation, avatar and voice sample. Small (a few MB). Keys are never stored here -- they stay in Windows Credential Manager.</p>
+    <p class="hint">Settings, memories, journal, conversation, avatar and voice sample. Small (a few MB). Keys are never stored here -- they stay in the system's secret store.</p>
     <div class="folder-pick"><input type="text" class="f-data" value="${esc(info.data.path)}" spellcheck="false">
       <button type="button" class="pick-data">Choose…</button>
       <p class="hint d-space">${spaceLine(info.data.free_gb, 1)}</p></div>

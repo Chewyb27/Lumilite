@@ -198,6 +198,9 @@ mod win {
 
     pub fn write(target: &str, _: &str, _: &str) -> Result<(), String> {
         let name = target.split('@').next().unwrap_or_default();
+        if name.starts_with(super::MEMORY_PREFIX) {
+            return Err("this machine's key store is read-only, so nothing can be kept secret on it. Save it without 'secret', or keep it on the PC.".into());
+        }
         Err(match std::env::var_os("LUMINITE_SECRETS_DIR") {
             Some(d) => format!("Keys here are set by the machine's owner, not the app: put it in {}/{name} (root-owned, chmod 640).", PathBuf::from(d).display()),
             None => "No secure credential store is available on this system, so keys can't be saved.".into(),

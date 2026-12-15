@@ -13,6 +13,7 @@ set -euo pipefail
 
 REPO="Chewyb27/Lumilite"
 BIN_PATH="/usr/local/bin/lumilite"
+ROOT="/usr/local/lib/lumilite"          # LUMINITE_ROOT in the unit: the UI files live in $ROOT/static
 STATE_DIR="/var/lib/lumilite"
 SERVICE="lumilite.service"
 API="https://api.github.com/repos/$REPO/releases"
@@ -27,7 +28,9 @@ meta=$(curl -fsSL -H "Accept: application/vnd.github+json" "$API?per_page=100" \
 
 tag=$(jq -r '.tag_name' <<<"$meta")
 want_sha=$(jq -r '.body' <<<"$meta" | grep -oiE 'sha256[: ]+[0-9a-f]{64}' | grep -oE '[0-9a-f]{64}' | head -1)
+want_static=$(jq -r '.body' <<<"$meta" | grep -oiE 'sha256-static[: ]+[0-9a-f]{64}' | grep -oE '[0-9a-f]{64}' | head -1 || true)
 url=$(jq -r '[.assets[] | select(.name == "lumilite") | .browser_download_url] | first' <<<"$meta")
+static_url=$(jq -r '[.assets[] | select(.name == "lumilite-static.tar.gz") | .browser_download_url] | first' <<<"$meta")
 [ -z "$url" ] || [ "$url" = "null" ] && { echo "no 'lumilite' asset on $tag" >&2; exit 1; }
 
 echo "newest: $tag"
@@ -47,8 +50,23 @@ if [ "$got_sha" != "$want_sha" ]; then
   exit 1
 fi
 
-# only swap if it actually differs from what's installed
-if [ -x "$BIN_PATH" ] && [ "$(sha256sum "$BIN_PATH" | cut -d' ' -f1)" = "$want_sha" ]; then
+# the UI files: fetched and checked now, swapped in with the binary below
+have_static=$(cat "$ROOT/static.sha256" 2>/dev/null || true)
+new_static=""
+if [ -n "${want_static:-}" ] && [ -n "$static_url" ] && [ "$static_url" != "null" ] && [ "$have_static" != "$want_static" ]; then
+  curl -fsSL -o "$tmp/static.tar.gz" "$static_url"
+  got=$(sha256sum "$tmp/static.tar.gz" | cut -d' ' -f1)
+  if [ "$got" != "$want_static" ]; then
+    echo "UI files sha256 mismatch: want $want_static got $got -- keeping current" >&2
+    exit 1
+  fi
+  mkdir -p "$tmp/ui" && tar -xzf "$tmp/static.tar.gz" -C "$tmp/ui"
+  [ -f "$tmp/ui/static/index.html" ] || { echo "UI archive has no static/index.html -- keeping current" >&2; exit 1; }
+  new_static=1
+fi
+
+# only swap if something actually differs from what's installed
+if [ -x "$BIN_PATH" ] && [ "$(sha256sum "$BIN_PATH" | cut -d' ' -f1)" = "$want_sha" ] && [ -z "$new_static" ]; then
   echo "already up to date ($tag)"
   exit 0
 fi
@@ -65,6 +83,15 @@ if [ "$rc" -ne 124 ]; then
   exit 1
 fi
 
+if [ -n "$new_static" ]; then
+  mkdir -p "$ROOT"
+  rm -rf "$ROOT/static.new" && mv "$tmp/ui/static" "$ROOT/static.new"
+  chmod -R a+rX "$ROOT/static.new"
+  rm -rf "$ROOT/static.old"; [ -d "$ROOT/static" ] && mv "$ROOT/static" "$ROOT/static.old"
+  mv "$ROOT/static.new" "$ROOT/static" && rm -rf "$ROOT/static.old"
+  echo "$want_static" > "$ROOT/static.sha256"
+  echo "installed UI files -> $ROOT/static"
+fi
 install -m 755 "$tmp/lumilite" "$BIN_PATH"
 echo "installed $tag -> $BIN_PATH"
 systemctl restart "$SERVICE"

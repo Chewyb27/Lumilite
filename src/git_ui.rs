@@ -244,7 +244,18 @@ pub fn known_repos() -> Vec<String> {
             out.push(p.to_string());
         }
     };
-    add(&crate::conversations::effective());
+    add(&ws);
+    // a workspace that holds repositories rather than being one (the Pi's /mnt/extra/repos): the ones right inside it
+    if !ws.is_empty() && !Path::new(&ws).join(".git").exists() {
+        let mut inside: Vec<String> = std::fs::read_dir(&ws).into_iter().flatten().flatten()
+            .filter(|e| e.path().join(".git").exists())
+            .map(|e| e.path().to_string_lossy().to_string())
+            .collect();
+        inside.sort_by_key(|p| p.to_lowercase());
+        for p in inside.iter().take(30) {
+            add(p);
+        }
+    }
     for list in [&st["recent_workspaces"], &st["git_repos"]] {
         for p in list.as_array().into_iter().flatten().filter_map(Value::as_str) {
             add(p);

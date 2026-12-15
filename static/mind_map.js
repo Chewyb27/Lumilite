@@ -871,6 +871,9 @@ export function createMindMap(host, opts = {}) {
   let T = null, renderer = null, scene, camera, starMat, haloMat, poolMat, glowTex, ringTex, halos = null;
   let failed = false, visible = false, full = overlayMode;
   let destroyed = false, busyNow = false, vrm = null, sceneReady = false;   // destroy(), setBusy(), the optional VRM, the scene exists
+  // the optional VRM's face (face.js) and the eyes' aim in the world (eye_aim.js), shared with room.js's avatar
+  let face = null, eyeAim = null, eyePitch = 0;
+  const gaze = { point: null, yawLimit: 5, pitchLimit: 3.5 };
   const live = () => full || fillMode;   // a pane's map answers the pointer without being opened
   const pending = {};
   let mood = { valence: 0.15, arousal: 0.35, energy: 0.7 };
@@ -2143,6 +2146,7 @@ export function createMindMap(host, opts = {}) {
     }
     try {
       const { GLTFLoader, VRMLoaderPlugin, VRMUtils } = await opts.avatarModules();
+      const [{ createFace }, { createEyeAim }] = await Promise.all([import("./face.js"), import("./eye_aim.js")]);
       const loader = new GLTFLoader();
       loader.register((parser) => new VRMLoaderPlugin(parser));
       const gltf = await loader.loadAsync(url);
@@ -2157,6 +2161,8 @@ export function createMindMap(host, opts = {}) {
       scene.add(loaded.scene);
       removeAvatar();
       vrm = loaded;
+      try { face = createFace({ vrm }); } catch (e) { face = null; console.warn("face:", e); }
+      try { eyeAim = createEyeAim(); } catch (e) { eyeAim = null; }
       window.dispatchEvent(new CustomEvent("lumi-avatar", { detail: "loaded" }));
       return loaded;
     } catch (err) {
@@ -2167,6 +2173,8 @@ export function createMindMap(host, opts = {}) {
 
   function removeAvatar() {
     if (!vrm) return;
+    face = null; eyeAim = null; eyePitch = 0;
+    gaze.point = null;
     scene.remove(vrm.scene);
     vrm.scene.traverse((o) => {
       if (o.geometry) o.geometry.dispose();
@@ -2575,6 +2583,14 @@ export function createMindMap(host, opts = {}) {
       const head = vrm.humanoid?.getNormalizedBoneNode("head");
       if (hips) hips.position.y = Math.sin(clock * 1.1) * 0.008;
       if (head) head.rotation.y = Math.sin(clock * 0.5) * 0.12;
+      // the face (expressions, eye life) and the eyes' aim, as the last thing before the update
+      if (face) {
+        face.update(dt, { mouth: Math.min(1, voice * 1.4), speaking: talk > 0.5, gazeMode: face.gazeMode });
+        if (eyeAim) {
+          aimEyes(vrm, eyeAim, { ...gaze, point: camera.position }, face.eyes, dt);
+          eyePitch = eyeAim.pitch;
+        }
+      }
       vrm.update(dt);
     }
 

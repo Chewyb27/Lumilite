@@ -85,9 +85,11 @@ function toClip(THREE, vrm, baked, name, vrmHipsHeight) {
   return new THREE.AnimationClip(name, baked.duration, tracks);
 }
 
-export function createAvatarAnimator({ THREE, vrm, camera, api }) {
+export function createAvatarAnimator({ THREE, vrm, camera, api, gaze = null }) {
   const hum = vrm.humanoid;
   const bone = (n) => hum.getNormalizedBoneNode(n);
+  // room.js's shared gaze state (eye_aim.js): the eyes hold the camera while the head moves
+  if (gaze && camera) gaze.point = camera.position;
   const cfg = { energy: 0.55, gestures: true, idle_life: true };
   const expr = vrm.expressionManager;
   const has = (e) => !!expr?.getExpression?.(e);
@@ -328,6 +330,9 @@ export function createAvatarAnimator({ THREE, vrm, camera, api }) {
   const tmpQ = new THREE.Quaternion(), tmpE = new THREE.Euler(), camLocal = new THREE.Vector3(), headPos = new THREE.Vector3();
   const add = (b, x, y, z) => { tmpE.set(x, y, z, "YXZ"); tmpQ.setFromEuler(tmpE); b.quaternion.multiply(tmpQ); };
   let t = 0, look = { yaw: 0, pitch: 0 }, nod = 0, nodV = 0, tilt = 0, tiltGoal = 0, smile = 0;
+  // eye movement another layer adds on top this frame, kept for eye_aim.js (motion.added(boneName, quat))
+  const eyeAdd = new Map([["leftEye", new THREE.Quaternion()], ["rightEye", new THREE.Quaternion()]]);
+  let eyeAdded = false;
   let blinkAt = 2, blinkT = -1, lastLevel = 0, beatCool = 0, idleSince = 0, habitAt = 40 + Math.random() * 40, nextIdleSwap = 25;
   const mouth = { aa: 0, ih: 0, ou: 0 };
 
@@ -456,6 +461,12 @@ export function createAvatarAnimator({ THREE, vrm, camera, api }) {
   return {
     ready: clipsReady,
     get busy() { return !!oneShot || Math.abs(nodV) > 0.01 || blinkT >= 0; },
+    // the eye-bone movement this frame's procedural layer added (none yet; eye_aim.js keeps it on top of its aim)
+    added(name, out) {
+      const q = eyeAdd.get(name);
+      if (q && eyeAdded) return out.copy(q);
+      return null;
+    },
     get hasClips() { return !!base; },
     // how far each arm is swung out to clear the body this frame (radians), for checking
     get armClearance() { return { left: armFix.left, right: armFix.right, measured: !!outline }; },

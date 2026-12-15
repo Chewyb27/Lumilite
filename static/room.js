@@ -21,6 +21,8 @@
 
 import * as THREE from "three";
 import { createAvatarAnimator } from "./avatar_anim.js";
+import { createFace } from "./face.js";
+import { createEyeAim, aimEyes, resetEyeAim } from "./eye_aim.js";
 import { createToonLook } from "./toon_look.js";
 import { api } from "./api.js";
 
@@ -200,10 +202,16 @@ export function createRoom(canvas, { colors, getAnalyser }) {
   let state = "idle", thinkingBlend = 0, rippleColor = null, rippleStart = 0;
   const clock = new THREE.Clock();
   let freq = null;
+  let freqDb = null;   // the same analyser's frequency data in dB (for face.js's vowel shaping)
   const visColor = new THREE.Color();
 
   // ---- the avatar (optional)
   let vrm = null, motion = null, bodyHeight = 1.5, motionCfg = null, disposeVRM = null;
+  // the face (face.js): moods, blinks, brows, eye life -- and the eyes' aim in the world (eye_aim.js), aimed
+  // after the animator's head work. Both stay null when the face can't drive them.
+  let face = null, eyeAim = null;
+  const gaze = { point: null, yawLimit: 5, pitchLimit: 3.5 };   // eye_aim: where the eyes hold while she looks at the camera
+  let eyePitch = 0;   // the last frame's eye pitch (bone degrees), for the lids to follow
   // something that takes over the avatar's motion (Lumi's own body, lumi_link.js): wrap(base) -> an animator
   let motionWrap = null, baseMotion = null;
   function wrapMotion() {
@@ -214,14 +222,16 @@ export function createRoom(canvas, { colors, getAnalyser }) {
     removeAvatar();
     shadeOrig.clear();
     if (!blobUrl) return;
-    const [{ GLTFLoader }, { VRMLoaderPlugin, VRMUtils }] = await Promise.all([
-      import("three/addons/loaders/GLTFLoader.js"), import("@pixiv/three-vrm")]);
+    const [{ GLTFLoader }, { VRMLoaderPlugin, VRMUtils }, { bindPartMorphs }] = await Promise.all([
+      import("three/addons/loaders/GLTFLoader.js"), import("@pixiv/three-vrm"), import("./face.js")]);
     disposeVRM = VRMUtils.deepDispose;
     const loader = new GLTFLoader();
     loader.register((parser) => new VRMLoaderPlugin(parser));
     const gltf = await loader.loadAsync(blobUrl);
     vrm = gltf.userData.vrm;
     if (!vrm) throw new Error("that file has no VRM data");
+    // the part morphs must be registered before any morph-combining step folds the meshes down
+    bindPartMorphs(vrm);
     VRMUtils.removeUnnecessaryVertices?.(gltf.scene);
     VRMUtils.combineSkeletons?.(gltf.scene);
     VRMUtils.rotateVRM0?.(vrm);
@@ -235,7 +245,9 @@ export function createRoom(canvas, { colors, getAnalyser }) {
     const headBone = vrm.humanoid.getNormalizedBoneNode("head");
     bodyHeight = headBone ? headBone.getWorldPosition(new THREE.Vector3()).y + 0.17 : 1.5;
     if (vrm.lookAt) vrm.lookAt.target = camera;
-    baseMotion = createAvatarAnimator({ THREE, vrm, camera, api });
+    try { face = createFace({ vrm }); } catch (e) { face = null; console.warn("face:", e); }
+    try { eyeAim = createEyeAim(); } catch (e) { eyeAim = null; console.warn("eye aim:", e); }
+    baseMotion = createAvatarAnimator({ THREE, vrm, camera, api, gaze });
     baseMotion.setState(state);
     if (motionCfg) baseMotion.configure(motionCfg);
     wrapMotion();
@@ -344,6 +356,8 @@ export function createRoom(canvas, { colors, getAnalyser }) {
     baseMotion = null;
     shadow.visible = false;
     if (!vrm) return;
+    face = null; eyeAim = null; eyePitch = 0;
+    gaze.point = null;
     scene.remove(vrm.scene);
     look.detach(vrm);
     if (disposeVRM) disposeVRM(vrm.scene);
@@ -563,7 +577,20 @@ export function createRoom(canvas, { colors, getAnalyser }) {
     // the avatar: avatar_motion.js poses it for what the agent is doing, then the arms come out of the body
     if (vrm) {
       level += ((an ? voiceLevel() : 0) - level) * Math.min(1, delta * 18);
-      motion?.update(delta, { level, freq: an ? freq : null, binHz });
+      const gazeMode = face?.gazeMode ?? "rest";
+      motion?.update(delta, { level, freq: an ? freq : null, binHz, speaking: !!an, gazeMode });
+      // the face rides the voice's vowel shape (the analyser's frequency data, in dB, for the front/round guess)
+      let vowel = null;
+      if (an) {
+        if (!freqDb || freqDb.length !== an.frequencyBinCount) freqDb = new Float32Array(an.frequencyBinCount);
+        try { vowel = vowelFeatures(an); } catch { /* analyser not connected yet */ }
+      }
+      face?.update(delta, { mouth: level, vowel, speaking: !!an, gazeMode, eyePitch });
+      // the eyes hold their point while the head moves (the last thing that touches them)
+      if (face && eyeAim) {
+        aimEyes(vrm, eyeAim, { ...gaze, point: gaze.point }, face.eyes, delta, motion?.added);
+        eyePitch = eyeAim.pitch;
+      } else eyePitch = face?.eyes.pitch || 0;
       vrm.update(delta);
     }
     updateOrbit(delta);
@@ -619,6 +646,11 @@ export function createRoom(canvas, { colors, getAnalyser }) {
     },
     setMotionWrap(fn) { if (fn === motionWrap) return; motionWrap = fn; if (vrm) vrm.scene.visible = true; wrapMotion(); },
     setActive, loadAvatar, removeAvatar, voiceLevel: () => level || voiceLevel(),
+    // the face for the console (and checks): mood, sentence accents, eye life; setGazePoint aims the eyes somewhere
+    get face() { return face; },
+    get eyes() { return face?.eyes ?? null; },
+    setGazePoint(p) { gaze.point = p || null; if (eyeAim) resetEyeAim(eyeAim); },
+    get gazeMode() { return face?.gazeMode ?? null; },
     destroy() { stopped = true; removeAvatar(); look.dispose(); renderer.dispose(); },
   };
 }

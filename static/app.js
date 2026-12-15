@@ -198,6 +198,7 @@ export async function playAudio(arrayBuffer, text = "") {
     playingSrc = src;
     voiceControls();
     app.room?.speak(text, buf.duration);
+    app.room?.face?.sentence?.(text);
     src.onended = () => {
       speakingNow--;
       if (playingSrc === src) playingSrc = null;
@@ -209,6 +210,9 @@ export async function playAudio(arrayBuffer, text = "") {
   });
 }
 const liveAnalyser = () => (speakingNow > 0 ? analyser : null);
+
+// the room's face controller (face.js) when an avatar is loaded: mood, sentence accents, eye life
+export const avatarFace = () => app.room?.face ?? null;
 
 // ---------------------------------------------------------------- look: palette, room, mind map
 export function applyLook(settings) {

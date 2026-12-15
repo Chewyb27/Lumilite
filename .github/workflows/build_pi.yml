@@ -32,10 +32,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # tag pi-<run_number+1000>: run numbers climb forever per workflow, so this stays
-          # unique and clear of build-*/installer tags. Run #3 failed here (exit 1, ~3s):
-          # the old +16 scheme could collide with existing tags; the set -x retry makes the
-          # real error visible in the log.
-          n=$(( {{ github.run_number }} + 1000 ))
+          # unique and clear of build-*/installer tags. Runs #1-#5 failed here (exit 1): the
+          # expression lacked its leading $, so bash saw literal "{{ ... }}" in $(( )).
+          n=$(( ${{ github.run_number }} + 1000 ))
           bin=target/release/lumilite
           sha=$(sha256sum "$bin" | cut -d' ' -f1)
           printf 'Headless aarch64 build from %s.\n\nsha256: %s\n' "${{ github.sha }}" "$sha" > notes.md

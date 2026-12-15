@@ -19,3 +19,6 @@ serve3000/
 serve_err.txt
 serve_out.txt
 serve_test.html
+
+# this PC's Claude Code settings (preview servers etc.)
+.claude/

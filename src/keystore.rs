@@ -166,13 +166,43 @@ mod win {
     }
 }
 
+/// Linux (the Pi's headless build): read-only secrets, one file per name in `$LUMINITE_SECRETS_DIR`, put there by root
+/// (e.g. /etc/lumilite/secrets/lumi_link, root:lumilite 0640). The app never writes them: it runs builds and shell
+/// commands for its tasks, so it may read its keys but can't replace them. A file anyone can read is ignored.
 #[cfg(not(windows))]
 mod win {
-    pub fn read(_: &str) -> Option<(String, String)> {
-        None
+    use std::path::PathBuf;
+
+    fn file(target: &str) -> Option<PathBuf> {
+        let name = target.strip_suffix(&format!("@{}", super::SERVICE))?;
+        if name.is_empty() || name.starts_with('.') || name.contains(['/', '\\']) {
+            return None;
+        }
+        Some(PathBuf::from(std::env::var_os("LUMINITE_SECRETS_DIR")?).join(name))
     }
-    pub fn write(_: &str, _: &str, _: &str) -> Result<(), String> {
-        Err("No secure credential store is available on this system, so keys can't be saved.".into())
+
+    pub fn read(target: &str) -> Option<(String, String)> {
+        let p = file(target)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if std::fs::metadata(&p).ok()?.permissions().mode() & 0o007 != 0 {
+                crate::sys::log(&format!("keystore: ignoring {} -- anyone can read it (chmod o-rwx)", p.display()));
+                return None;
+            }
+        }
+        let v = std::fs::read_to_string(&p).ok()?.trim().to_string();
+        let user = target.split('@').next().unwrap_or_default().to_string();
+        (!v.is_empty()).then_some((user, v))
     }
+
+    pub fn write(target: &str, _: &str, _: &str) -> Result<(), String> {
+        let name = target.split('@').next().unwrap_or_default();
+        Err(match std::env::var_os("LUMINITE_SECRETS_DIR") {
+            Some(d) => format!("Keys here are set by the machine's owner, not the app: put it in {}/{name} (root-owned, chmod 640).", PathBuf::from(d).display()),
+            None => "No secure credential store is available on this system, so keys can't be saved.".into(),
+        })
+    }
+
     pub fn delete(_: &str) {}
 }

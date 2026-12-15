@@ -21,6 +21,10 @@ Environment=LUMILITE_HEADLESS=1
 # the binary keeps settings/conversations under LUMINITE_HOME (--data-dir is not parsed)
 Environment=LUMINITE_HOME=/var/lib/lumilite
 Environment=HOME=/var/lib/lumilite
+# Lumi's link (Lumilite dials out to her server; nothing listens here). Without it the Pi build is just an agent.
+Environment=LUMINITE_LUMI_LINK=1
+# secrets: one root-owned file per name (lumi_link = the link passcode); the app can read them, never write them
+Environment=LUMINITE_SECRETS_DIR=/etc/lumilite/secrets
 
 [Install]
 WantedBy=multi-user.target

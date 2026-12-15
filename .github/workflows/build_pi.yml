@@ -29,9 +29,12 @@ jobs:
         with:
           key: pi-headless
       - name: Build
+        env:
+          # the runner has no aarch64 toolchain by default; cc/aarch64-linux-gnu-gcc is the cross linker
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq libssl-dev pkg-config
+          sudo apt-get install -y -qq libssl-dev pkg-config gcc-aarch64-linux-gnu
           cargo build --release --no-default-features --features headless --target aarch64-unknown-linux-gnu
       - name: Publish
         env:

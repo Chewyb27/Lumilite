@@ -22,3 +22,8 @@ serve_test.html
 
 # this PC's Claude Code settings (preview servers etc.)
 .claude/
+
+# scratch output from local test runs
+serve2_err.txt
+serve2_out.txt
+.scratch/

@@ -28,7 +28,7 @@ pub const ASK_TIMEOUT: Duration = Duration::from_secs(600);
 pub fn default_policy(tool: &str) -> &'static str {
     match tool {
         "read_file" | "read_upload" | "list_dir" | "glob" | "search" | "recall" | "git_status" | "git_diff" | "git_log" | "remember"
-        | "todo" | "project_notes" | "git_commit" | "git_branch" | "web_search" | "read_page" => "allow",
+        | "todo" | "project_notes" | "git_commit" | "git_branch" | "web_search" | "read_page" | "job" => "allow",
         t if crate::mcp::is_mcp(t) => crate::mcp::default_policy(t),
         _ => "ask",
     }
@@ -36,6 +36,23 @@ pub fn default_policy(tool: &str) -> &'static str {
 
 /// What a delegated task may do with a tool, by its level: read (look, never change), edit (change files; commands
 /// and git still ask) or all (everything without asking; destructive actions still always ask). None keeps the
+/// Why a call that only looks at something this agent started itself needs no question, or None. A screenshot of a
+/// file in the workspace or of a localhost page served by a program one of its background jobs started; a Unity play,
+/// check or test in the background Unity it started (not the user's own editor).
+pub fn own_view(g: &Gate) -> Option<&'static str> {
+    match g.tool {
+        "screenshot" if crate::jobs::owns_screenshot_target(&g.key) => Some(if g.key.to_lowercase().starts_with("http") {
+            "a page served by a program Lumilite started"
+        } else {
+            "a file in the workspace"
+        }),
+        "unity" if crate::unity::ours_running() && ["unity play", "unity check", "unity test"].iter().any(|p| g.key.starts_with(p)) => {
+            Some("the game in the Unity Lumilite started")
+        }
+        _ => None,
+    }
+}
+
 /// usual policy.
 pub fn delegated_policy(level: &str, tool: &str) -> Option<&'static str> {
     const CHANGES: &[&str] = &["write_file", "edit_file", "delete_file", "run_command", "git_commit", "git_branch", "git_merge", "git_push", "screenshot"];
@@ -208,6 +225,15 @@ impl Manager {
         }
         let always = st["always_allow"].as_array().is_some_and(|a| a.iter().any(|k| k.as_str() == Some(scoped.as_str())));
         if policy == "allow" || always {
+            return Ok(());
+        }
+        // looking at what this agent is itself working on (a page its own server serves, a file in the workspace, the
+        // game in the Unity it started) needs no question; "deny" above still wins
+        if let Some(why) = own_view(g) {
+            sys::log(&format!("approvals: allowed {} ({}): {why}", g.tool, g.summary.chars().take(120).collect::<String>()));
+            if let Some(t) = crate::turns::current() {
+                t.emit(json!({"type": "auto_approved", "tool": g.tool, "summary": g.summary.chars().take(300).collect::<String>(), "explain": why, "why": why}));
+            }
             return Ok(());
         }
         self.ask(g, &scoped, false)

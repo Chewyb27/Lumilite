@@ -459,3 +459,98 @@ mod tests {
         let _ = std::fs::remove_file(log);
     }
 }
+
+// ---------------------------------------------------------------- processes and ports
+
+/// The process listening on this TCP port on this computer, if any (IPv4 or IPv6).
+pub fn listening_pid(port: u16) -> Option<u32> {
+    #[cfg(windows)]
+    {
+        let o = command("netstat").args(["-ano", "-p", "TCP"]).output().ok()?;
+        let o6 = command("netstat").args(["-ano", "-p", "TCPv6"]).output().ok();
+        let text = format!("{}\n{}", String::from_utf8_lossy(&o.stdout), o6.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default());
+        listening_in_netstat(&text, port)
+    }
+    #[cfg(not(windows))]
+    {
+        // ss prints users:(("node",pid=1234,fd=20)) for sockets of processes this user can see
+        let o = command("ss").args(["-ltnpH", &format!("sport = :{port}")]).output().ok()?;
+        let t = String::from_utf8_lossy(&o.stdout);
+        let i = t.find("pid=")?;
+        t[i + 4..].chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().ok()
+    }
+}
+
+/// The LISTENING line for `port` in `netstat -ano` output (Windows; the state word may be translated, so it goes by
+/// the foreign address being a wildcard).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn listening_in_netstat(text: &str, port: u16) -> Option<u32> {
+    let want = format!(":{port}");
+    for line in text.lines() {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        if f.len() < 5 || !f[0].eq_ignore_ascii_case("TCP") {
+            continue;
+        }
+        let (local, foreign) = (f[1], f[2]);
+        if local.ends_with(&want) && (foreign.ends_with(":0") || foreign == "*:*") {
+            if let Ok(pid) = f[f.len() - 1].parse::<u32>() {
+                return Some(pid);
+            }
+        }
+    }
+    None
+}
+
+/// Every running process's parent: pid -> parent pid.
+pub fn parent_map() -> std::collections::HashMap<u32, u32> {
+    let mut m = std::collections::HashMap::new();
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return m;
+        }
+        let mut e: PROCESSENTRY32W = std::mem::zeroed();
+        e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        if Process32FirstW(snap, &mut e) != 0 {
+            loop {
+                m.insert(e.th32ProcessID, e.th32ParentProcessID);
+                if Process32NextW(snap, &mut e) == 0 {
+                    break;
+                }
+            }
+        }
+        CloseHandle(snap);
+    }
+    #[cfg(not(windows))]
+    for d in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let Ok(pid) = d.file_name().to_string_lossy().parse::<u32>() else { continue };
+        // /proc/<pid>/stat: "pid (name) state ppid ...": the name may hold spaces, so read after the last ')'
+        if let Ok(st) = std::fs::read_to_string(d.path().join("stat")) {
+            if let Some(ppid) = st.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().nth(1)).and_then(|p| p.parse().ok()) {
+                m.insert(pid, ppid);
+            }
+        }
+    }
+    m
+}
+
+#[cfg(test)]
+mod port_tests {
+    #[test]
+    fn netstat_lines() {
+        let t = "\n  Proto  Local Address          Foreign Address        State           PID\n  TCP    0.0.0.0:135            0.0.0.0:0              LISTENING       1196\n  TCP    127.0.0.1:5173         0.0.0.0:0              ABHÖREN         4242\n  TCP    127.0.0.1:51730        127.0.0.1:5173         ESTABLISHED     99\n  TCP    [::1]:8080             [::]:0                 LISTENING       777\n";
+        assert_eq!(super::listening_in_netstat(t, 5173), Some(4242));
+        assert_eq!(super::listening_in_netstat(t, 8080), Some(777));
+        assert_eq!(super::listening_in_netstat(t, 51730), None);
+        assert_eq!(super::listening_in_netstat(t, 9), None);
+    }
+
+    #[test]
+    fn this_process_has_a_parent() {
+        let m = super::parent_map();
+        assert!(m.contains_key(&std::process::id()));
+    }
+}

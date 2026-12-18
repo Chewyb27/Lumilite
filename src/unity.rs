@@ -580,6 +580,11 @@ fn stop(ws: &Path) {
     }
 }
 
+/// Whether a background Unity started here is running (its plays need no approval: approvals::own_view).
+pub fn ours_running() -> bool {
+    BACKGROUND.lock().unwrap_or_else(|e| e.into_inner()).iter_mut().any(|(_, c)| matches!(c.try_wait(), Ok(None)))
+}
+
 /// Close every background Unity started here, so the user can open their projects (called when an agent turn ends).
 pub fn release_all() {
     let all: Vec<PathBuf> = BACKGROUND.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(p, _)| p.clone()).collect();
@@ -1134,7 +1139,10 @@ in one go), test (run the project's own tests; platform: PlayMode or EditMode; f
             "play" => {
                 let keys = keys_of(a);
                 let scene = a["scene"].as_str().unwrap_or("");
-                format!("unity play {}{}", if scene.is_empty() { "the first scene".into() } else { scene.to_string() }, if keys.is_empty() { String::new() } else { format!(" holding {}", keys.join("+")) })
+                let build = a["build"].as_str().unwrap_or("").trim();
+                // a build method runs editor code first, like `run`: it isn't only a look at the game (approvals::own_view)
+                let verb = if build.is_empty() { "unity play".to_string() } else { format!("unity build with {build}, then play") };
+                format!("{verb} {}{}", if scene.is_empty() { "the first scene".into() } else { scene.to_string() }, if keys.is_empty() { String::new() } else { format!(" holding {}", keys.join("+")) })
             }
             _ => format!("unity {action}"),
         };

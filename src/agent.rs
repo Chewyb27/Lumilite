@@ -551,6 +551,8 @@ pub fn run_turn(text: &str, turn: &Arc<turns::Turn>, attachments: &[String]) -> 
     };
     // a Unity the unity tool kept open in the background closes now, so the user can open their project
     crate::unity::release_all();
+    // its background jobs: what still runs (a dev server) keeps running, but no longer reports to a turn
+    crate::jobs::end_turn(&turn.id);
     // the progress saved while the turn ran (builtin's save_progress) makes way for the finished reply
     let progress = conversations::end_partial(&conv, &turn.id);
     // what the user sent mid-turn is saved before the reply it went into; what the model never saw goes back to them
@@ -1095,6 +1097,12 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
         // after a nudge the answer may be just "DONE": hold the first characters back until it's clear
         let mut holding = after_nudge;
         let mut held = String::new();
+        // background jobs that ended since the last step: the model hears how, without having to ask
+        if round > 0 {
+            for note in crate::jobs::finished_notes() {
+                messages.push(json!({"role": "user", "content": note}));
+            }
+        }
         if trim_context(&mut messages, budget) {
             sys_log(&format!("agent: cut older tool results down (context over {budget} tokens)"));
         }
@@ -1286,6 +1294,13 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
                 messages.push(json!({"role": "assistant", "content": content}));
                 messages.push(json!({"role": "user", "content": stall.nudge()}));
                 nudged = true;
+                continue;
+            }
+            // a job it started still runs (a build it may need, or a server that's meant to): say so once before it stops
+            if let Some(note) = crate::jobs::still_running_note() {
+                let content = if out.content.trim().is_empty() { "(no reply)".to_string() } else { out.content.clone() };
+                messages.push(json!({"role": "assistant", "content": content}));
+                messages.push(json!({"role": "user", "content": note}));
                 continue;
             }
             // last look before stopping (closes the inbox, so a later message starts a turn of its own)

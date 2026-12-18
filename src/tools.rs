@@ -250,41 +250,6 @@ fn a_bool(a: &Value, k: &str) -> bool {
     a.get(k).and_then(|v| v.as_bool().or_else(|| v.as_str().map(|s| s.eq_ignore_ascii_case("true")))).unwrap_or(false)
 }
 
-/// How long run_command with background: true watches a new process before handing back its first output.
-const BACKGROUND_PEEK: Duration = Duration::from_secs(6);
-
-/// Start a command that keeps running (a dev server, a watcher) and return without waiting for it: its id, what it
-/// printed in the first few seconds, and how to read more or stop it. Its output goes to a log in the data folder.
-fn run_background(c: std::process::Command) -> Result<String, Fail> {
-    let log = crate::paths::data_dir().join("background").join(format!("{}.log", sys::hex_id(6)));
-    let mut child = sys::spawn_logged(c, &log)?;
-    let pid = child.id();
-    let start = std::time::Instant::now();
-    let exited = loop {
-        if let Some(st) = child.try_wait()? {
-            break Some(st.code().unwrap_or(-1));
-        }
-        if start.elapsed() > BACKGROUND_PEEK {
-            break None;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    };
-    let out = String::from_utf8_lossy(&std::fs::read(&log).unwrap_or_default()).trim().to_string();
-    let log_s = log.display();
-    let text = match exited {
-        Some(code) => format!("It exited within {}s (exit code {code}), so it isn't running now.\n{out}", start.elapsed().as_secs()),
-        None => format!(
-            "Started in the background (process id {pid}); it keeps running after this call.\n\
-Output so far (first {}s):\n{}\n\n\
-To see more output: Get-Content -Tail 60 '{log_s}'\n\
-To stop it and everything it started: taskkill /T /F /PID {pid}",
-            BACKGROUND_PEEK.as_secs(),
-            if out.is_empty() { "(nothing yet)" } else { &out }
-        ),
-    };
-    Ok(clip(&text, MAX_OUTPUT))
-}
-
 /// The screenshot tool's steps (models sometimes send the list as a JSON string).
 fn actions_of(a: &Value) -> Vec<Value> {
     match a.get("actions") {
@@ -748,7 +713,7 @@ fn run_tool(name: &str, a: &Value, ctx: &mut Ctx) -> Result<String, Fail> {
             };
             c.current_dir(&ws).env("GIT_TERMINAL_PROMPT", "0");
             if a_bool(a, "background") {
-                return run_background(c);
+                return crate::jobs::start(c, command).map(|t| clip(&t, MAX_OUTPUT)).map_err(Fail::Failed);
             }
             // Stop ends the command at once (it used to run on, unseen, until it finished or timed out)
             let o = match crate::turns::current() {
@@ -776,13 +741,13 @@ fn run_tool(name: &str, a: &Value, ctx: &mut Ctx) -> Result<String, Fail> {
             }
             let head = if o.timed_out {
                 format!("(stopped after {timeout}s: it was still running, so it was ended. For a server, watcher or anything \
-meant to stay open, run it with background: true.)")
+meant to stay open, or anything that takes minutes, run it with background: true.)")
             } else {
                 format!("exit code {}", o.code.unwrap_or(-1))
             };
             let tail = if o.left_running {
                 "\n(It started something that is still running in the background, so this is only the output up to the point the command itself finished. \
-To start a long-running process and see its output later, use background: true.)"
+To start a long-running process and hear how it ends, use background: true.)"
             } else {
                 ""
             };
@@ -1145,8 +1110,10 @@ match (0-5).", json!({"pattern": s, "path": s, "glob": s, "case_sensitive": b, "
         "edit_file" => f(name, "Replace exact text in a file. old_text must match exactly (read the file first).", json!({"path": s, "old_text": s, "new_text": s, "replace_all": b}), &["path", "old_text", "new_text"]),
         "delete_file" => f(name, "Delete one file in the workspace.", json!({"path": s}), &["path"]),
         "run_command" => f(name, &format!("Run a shell command in the workspace (PowerShell on Windows). Use for tests, builds and project scripts. timeout in seconds (default 120, max 600). \
-For anything meant to keep running (a dev server, a watcher, an app), set background: true: it starts, returns its first few seconds of output \
-and its process id, and keeps running; the result says how to read more output and how to stop it. Don't use Start-Process or & for that.{}", pi_admin_note()), json!({"command": s, "timeout": i, "background": b}), &["command"]),
+For a build, a test run or anything else that takes more than about 20 seconds, set background: true and keep working on \
+something else meanwhile: it returns at once with a job number, and you get a note with its exit code and last lines when it finishes \
+(the job tool waits for one, shows more output or stops it). Use background: true too for anything meant to keep running (a dev server, \
+a watcher, an app). Don't use Start-Process or & for that.{}", pi_admin_note()), json!({"command": s, "timeout": i, "background": b}), &["command"]),
         "git_status" => f(name, "Show git status.", json!({}), &[]),
         "git_diff" => f(name, "Show the git diff (staged=true for the staged diff).", json!({"staged": b, "path": s}), &[]),
         "git_log" => f(name, "Show recent commits.", json!({"count": i}), &[]),

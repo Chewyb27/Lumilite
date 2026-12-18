@@ -25,6 +25,8 @@ pub const NAME: &str = "unity";
 pub struct Project {
     pub version: String,
     pub editor: Option<PathBuf>,
+    /// The project's folder: the workspace itself, or a folder in it (a workspace holding a Unity and a Godot project).
+    pub root: PathBuf,
 }
 
 /// The Unity project at `ws`, if it is one.
@@ -32,13 +34,23 @@ pub fn project(ws: &str) -> Option<Project> {
     if ws.is_empty() {
         return None;
     }
-    let root = Path::new(ws);
+    let ws = Path::new(ws);
+    if let Some(p) = project_at(ws) {
+        return Some(p);
+    }
+    // one level down: the first folder (by name) that is a Unity project
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(ws).ok()?.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    dirs.sort();
+    dirs.iter().filter(|d| !d.file_name().map(|n| n.to_string_lossy().starts_with('.')).unwrap_or(true)).find_map(|d| project_at(d))
+}
+
+fn project_at(root: &Path) -> Option<Project> {
     let txt = std::fs::read_to_string(root.join("ProjectSettings").join("ProjectVersion.txt")).ok()?;
     if !root.join("Assets").is_dir() {
         return None;
     }
     let version = txt.lines().find_map(|l| l.trim().strip_prefix("m_EditorVersion:")).map(|v| v.trim().to_string())?;
-    Some(Project { editor: find_editor(&version), version })
+    Some(Project { editor: find_editor(&version), version, root: root.to_path_buf() })
 }
 
 /// Is `ws` a Unity project (so the tool is offered)?
@@ -127,16 +139,24 @@ pub fn guide(ws: &str) -> Option<String> {
     let p = project(ws)?;
     let editor = match &p.editor {
         Some(e) => format!("Unity {} is installed at {}.", p.version, e.display()),
+        None if cfg!(all(target_os = "linux", target_arch = "aarch64")) => "Unity has no editor for this machine (ARM64 Linux, e.g. the Pi), so the unity tool can't run here: \
+you can read and edit the project's files, but compiling and playing it happens on a PC with Unity."
+            .to_string(),
         None => format!("Unity {} isn't installed on this PC (installed: {}), so the unity tool can't run it.", p.version, list_or_none(&installed_versions())),
     };
-    let root = Path::new(ws);
+    let root = p.root.as_path();
+    let sub = root.strip_prefix(ws).ok().map(|r| r.to_string_lossy().replace('\\', "/")).filter(|r| !r.is_empty());
+    let place = match &sub {
+        Some(r) => format!("The Unity project is the folder {r}/ in this workspace; the unity tool works on it, and its scene paths (Assets/...) are relative to it, while your file tools need the {r}/ in front. "),
+        None => String::new(),
+    };
     let input = match input_handler(root) {
         1 => " It uses the Input System package only: read keys with Keyboard.current (e.g. Keyboard.current.wKey.isPressed) or InputActions; UnityEngine.Input.GetKey throws.",
         2 => " It has both input systems on.",
         _ => " It uses the old Input Manager (UnityEngine.Input).",
     };
     Some(format!(
-        "This is a Unity project. {editor}{input}\n\
+        "This is a Unity project. {place}{editor}{input}\n\
 For anything that needs Unity itself, use the unity tool, not run_command: it passes the right flags, waits for Unity and reads its \
 log for you. check: compile and list errors. run: call a static method of an editor script (e.g. one that builds or changes a scene \
 and saves it). play: play a scene for a few seconds with keys held; says what moved and where, which parts animated, any errors, and \
@@ -183,13 +203,31 @@ Ask your user to close the Unity editor, or wait for the other run to finish."
     let mut c = sys::command(editor);
     c.arg("-batchmode").arg("-projectPath").arg(ws).args(args).arg("-logFile").arg(&log_path);
     c.current_dir(ws);
-    let o = match crate::turns::current() {
-        Some(t) => sys::run_capture_until(c, Duration::from_secs(timeout), &t.cancel),
-        None => sys::run_capture(c, Duration::from_secs(timeout)),
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        let _ = std::fs::remove_file(&log_path);
+        let mut c = sys::command(editor);
+        c.arg("-batchmode").arg("-projectPath").arg(ws).args(args).arg("-logFile").arg(&log_path).current_dir(ws);
+        let o = match crate::turns::current() {
+            Some(t) => sys::run_capture_until(c, Duration::from_secs(timeout), &t.cancel),
+            None => sys::run_capture(c, Duration::from_secs(timeout)),
+        }
+        .map_err(|e| ToolError::Failed(format!("couldn't start Unity: {e}")))?;
+        let log = std::fs::read_to_string(&log_path).unwrap_or_default();
+        if lock_refused(&log) {
+            if tries < 4 {
+                std::thread::sleep(Duration::from_secs(5));
+                continue;
+            }
+            return Err(ToolError::Failed("Unity refused to open the project: it looks open in another Unity. Ask your user to close it, or wait for the other run to finish.".into()));
+        }
+        if let Some(i) = log.find("Aborting batchmode due to fatal error") {
+            let why: String = log[i..].lines().skip(1).map(str::trim).filter(|l| !l.is_empty()).take(3).collect::<Vec<_>>().join(" ");
+            return Err(ToolError::Failed(format!("Unity stopped before doing anything: {why} (its log: {})", log_path.display())));
+        }
+        return Ok(Run { log, log_path, code: o.code, timed_out: o.timed_out, cancelled: o.cancelled });
     }
-    .map_err(|e| ToolError::Failed(format!("couldn't start Unity: {e}")))?;
-    let log = std::fs::read_to_string(&log_path).unwrap_or_default();
-    Ok(Run { log, log_path, code: o.code, timed_out: o.timed_out, cancelled: o.cancelled })
 }
 
 fn rx(p: &str) -> regex::Regex {
@@ -416,7 +454,8 @@ fn install(editor: &Path, ws: &Path) -> Result<Vec<String>, ToolError> {
 /// The bridge's heartbeat, if it was written within `max_age`.
 fn beat(ws: &Path, max_age: Duration) -> Option<Value> {
     let p = lumi_dir(ws).join("bridge.json");
-    let age = std::fs::metadata(&p).ok()?.modified().ok()?.elapsed().ok()?;
+    // a share can stamp it by a clock a few seconds ahead of this one: that reads as just written
+    let age = std::fs::metadata(&p).ok()?.modified().ok()?.elapsed().unwrap_or(Duration::ZERO);
     if age > max_age {
         return None;
     }
@@ -465,6 +504,10 @@ Unity editor window once (it picks up new packages when it gets focus), and to c
                 .into(),
         ));
     }
+    let mut tries = 0;
+    let mut starting = starting;
+    'start: loop {
+    tries += 1;
     if !starting {
         let logs = ws.join("Logs");
         let _ = std::fs::create_dir_all(&logs);
@@ -486,7 +529,13 @@ Unity editor window once (it picks up new packages when it gets focus), and to c
         if ours_alive(ws) != Some(true) {
             forget(ws);
             let log = std::fs::read_to_string(ws.join("Logs").join("lumilite-bridge.log")).unwrap_or_default();
-            if log.contains("another Unity instance is running") || log.contains("Multiple Unity instances") {
+            if lock_refused(&log) {
+                // on a network share the lock of a Unity that just closed lingers for a few seconds
+                if tries < 4 && !project_open(ws) {
+                    std::thread::sleep(Duration::from_secs(5));
+                    starting = false;
+                    continue 'start;
+                }
                 return Err(ToolError::Failed("Unity already has this project open. Ask your user to close it, or wait for the other run to finish.".into()));
             }
             return Ok(Way::OneShot("the background Unity closed before its bridge started".into()));
@@ -497,7 +546,13 @@ Unity editor window once (it picks up new packages when it gets focus), and to c
         std::thread::sleep(Duration::from_millis(500));
     }
     stop(ws);
-    Ok(Way::OneShot("the background Unity didn't start its bridge within 5 minutes".into()))
+    return Ok(Way::OneShot("the background Unity didn't start its bridge within 5 minutes".into()));
+    }
+}
+
+/// Unity refused to open the project because it looked open elsewhere.
+fn lock_refused(log: &str) -> bool {
+    log.contains("another Unity instance is running") || log.contains("Multiple Unity instances")
 }
 
 fn forget(ws: &Path) {
@@ -1024,8 +1079,8 @@ fn test(editor: &Path, ws: &Path, a: &Value) -> Result<String, ToolError> {
 }
 
 fn run(a: &Value, ctx: &mut Ctx) -> Result<String, ToolError> {
-    let ws = PathBuf::from(&ctx.workspace);
     let p = project(&ctx.workspace).ok_or_else(|| ToolError::Failed("this workspace isn't a Unity project".into()))?;
+    let ws = p.root.clone();
     let editor = p.editor.ok_or_else(|| {
         ToolError::Failed(format!(
             "Unity {} isn't installed (installed through Unity Hub: {}). Ask your user to install it with Unity Hub.",
@@ -1182,7 +1237,14 @@ NullReferenceException: Object reference not set\nMech.Update () (at Assets/Scri
         assert_eq!(project(&ws).unwrap().version, "6000.3.30f1");
         assert_eq!(scenes(&dir), vec!["Assets/Scenes/Main.unity".to_string()]);
         assert!(guide(&ws).unwrap().contains("unity tool"));
-        assert!(!available(&std::env::temp_dir().to_string_lossy()));
-        let _ = std::fs::remove_dir_all(dir);
+        // a workspace holding the project in a folder
+        let outer = std::env::temp_dir().join(format!("ln-gamedev-{}", sys::hex_id(6)));
+        std::fs::create_dir_all(outer.join("godot")).unwrap();
+        std::fs::rename(&dir, outer.join("unity")).unwrap();
+        let o = outer.to_string_lossy().to_string();
+        assert_eq!(project(&o).unwrap().root, outer.join("unity"));
+        assert!(guide(&o).unwrap().contains("folder unity/"), "{}", guide(&o).unwrap());
+        assert!(!available(&outer.join("godot").to_string_lossy()));
+        let _ = std::fs::remove_dir_all(outer);
     }
 }

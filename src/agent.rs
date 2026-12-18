@@ -549,6 +549,8 @@ pub fn run_turn(text: &str, turn: &Arc<turns::Turn>, attachments: &[String]) -> 
     } else {
         builtin(&text, &st, &recalled, &emit, &images, &conv, turn)
     };
+    // a Unity the unity tool kept open in the background closes now, so the user can open their project
+    crate::unity::release_all();
     // the progress saved while the turn ran (builtin's save_progress) makes way for the finished reply
     let progress = conversations::end_partial(&conv, &turn.id);
     // what the user sent mid-turn is saved before the reply it went into; what the model never saw goes back to them
@@ -991,6 +993,9 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
     }
     if !crate::pi::available(st) {
         names.retain(|n| n != crate::pi::NAME);
+    }
+    if !crate::unity::available(&ws) {
+        names.retain(|n| n != crate::unity::NAME);
     }
     if st["_lumi"].is_object() {
         // Lumi's memory is at home: it grows from what's said (lumi_link::said), and her own tools read it

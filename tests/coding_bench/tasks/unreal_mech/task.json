@@ -1,0 +1,7 @@
+{"title": "Unreal wall-climbing mech",
+ "source": {"copy": "D:/Unreal/QuadJumperUe5_9/QuadJumper", "only": ["QuadJumper.uproject", "Source", "Config", "Content"]},
+ "prepare": [["python", "{task}/setup.py", "{ws}"]],
+ "mcp": {"id": "unreal", "name": "Unreal Engine", "url": "http://127.0.0.1:8000/mcp", "enabled": true},
+ "prompt": "The Unreal Engine 5.9 editor is open on this project with the level /Game/Maps/MechArena: a floor, a wall 15 m ahead of the PlayerStart (in the +X direction) and a light. Make a simple four-legged mech as the player character that can walk up walls.\n\n- A pawn or character (Blueprint, C++ or both) built from simple shapes: a body and four separate legs. Each leg is its own component with \"Leg\" in its name (LegFrontLeft and so on), and the legs visibly move while it walks.\n- W, A, S and D move it with Enhanced Input; W walks forward.\n- When it walks into a wall it climbs onto it and keeps walking up it: whatever surface it is standing on is its floor, and its gravity pulls it toward that surface (the Character Movement component's SetGravityDirection can help).\n- It is what the player controls when MechArena is played (a GameMode on the level), with a third-person camera that follows it.\n\nUse the Unreal editor tools. Check your work with play (for example inputs \"W for 3\") and look, and save everything when you are done.",
+ "grade": ["python", "{bench}/graders/unreal_mech.py", "{ws}", "{task}"],
+ "teardown": [["python", "{task}/teardown.py", "{ws}"]]}

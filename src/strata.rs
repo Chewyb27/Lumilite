@@ -174,6 +174,28 @@ fn strata_size(m: &local_plan::Model) -> String {
     }
 }
 
+/// A quant that runs under another size's name (Q5_K_M as UD-Q5_K_XL) needs its shards under that name too: Strata
+/// looks for `<model>-<size>-0000n-of-0000m.gguf`. Hard links in the same folder, so no space is used and the real
+/// files stay where the downloader and its checks expect them.
+fn alias_files(dir: &Path, folder: &str, size: &str) -> Result<(), String> {
+    if folder.eq_ignore_ascii_case(size) {
+        return Ok(());
+    }
+    let (from, to) = (format!("-{folder}-"), format!("-{size}-"));
+    for e in std::fs::read_dir(dir).map_err(|e| format!("couldn't read {}: {e}", dir.display()))?.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if !name.ends_with(".gguf") || !name.contains(&from) {
+            continue;
+        }
+        let alias = dir.join(name.replace(&from, &to));
+        if alias.exists() {
+            continue;
+        }
+        std::fs::hard_link(e.path(), &alias).map_err(|err| format!("couldn't link {name} as {} for Strata: {err}", alias.display()))?;
+    }
+    Ok(())
+}
+
 /// The arguments of `strata launch` for a setup.
 /// `vision`: where the picture reader (strata-vision with the projector next to the model files) runs: "cpu", "gpu",
 /// or None for no pictures. It is always named: for Qwen4 a bare `--vision on` leaves the device to the engine, which
@@ -445,6 +467,7 @@ pub fn start(model_id: &str, ctx: u32, vision: Option<&str>) -> Result<(), Strin
     } else {
         std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map(|a| a.port()).map_err(|e| e.to_string())?
     };
+    alias_files(&model_dir, &quant_folder(m), &strata_size(m))?;
     let args = launch_args(&model_dir, m.id, ctx, port, vision, &o, threads);
     let generation = GEN.fetch_add(1, Ordering::SeqCst) + 1;
     CANCEL_START.store(false, Ordering::Relaxed);
@@ -741,6 +764,16 @@ mod tests {
         let q4 = launch_args(Path::new(r"C:\m\UD-Q4_K_M"), "qwen4-35b-a3b-q4km", 65536, 1, None, &o, 32).join(" ");
         assert!(q4.starts_with(r"launch --model-path C:\m\UD-Q4_K_M --model UD-Q4_K_M --family qwen4-35b-a3b"), "{q4}");
         let q5 = launch_args(Path::new(r"C:\m\UD-Q5_K_M"), "qwen4-35b-a3b-q5km", 65536, 1, Some("cpu"), &o, 32).join(" ");
+        let d = std::env::temp_dir().join(format!("ln-alias-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("Qwen4-35B-A3B-UD-Q5_K_M-00001-of-00002.gguf"), b"x").unwrap();
+        std::fs::write(d.join("mmproj-BF16.gguf"), b"y").unwrap();
+        alias_files(&d, "UD-Q5_K_M", "UD-Q5_K_XL").unwrap();
+        alias_files(&d, "UD-Q5_K_M", "UD-Q5_K_XL").unwrap(); // a second start finds them there
+        assert_eq!(std::fs::read(d.join("Qwen4-35B-A3B-UD-Q5_K_XL-00001-of-00002.gguf")).unwrap(), b"x");
+        assert!(!d.join("mmproj-BF16.gguf").with_file_name("mmproj-BF16.gguf.gguf").exists());
+        let _ = std::fs::remove_dir_all(&d);
         assert!(q5.starts_with(r"launch --model-path C:\m\UD-Q5_K_M --model UD-Q5_K_XL --family qwen4-35b-a3b"), "{q5}");
         let side = launch_args(Path::new("x"), "qwen4-35b-a3b", 16384, 1, Some("cpu"), &Opts { mtp_sidecar: true, ..o.clone() }, 32).join(" ");
         assert!(side.contains("--context 16k") && side.contains("--mtp on") && side.contains("--vision cpu"), "{side}");

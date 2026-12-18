@@ -61,6 +61,7 @@ mod voice_history;
 mod websearch;
 mod zip;
 mod tool_trait;
+mod unity;
 
 use std::sync::atomic::Ordering;
 

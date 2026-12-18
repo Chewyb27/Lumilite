@@ -98,6 +98,7 @@ pub fn registry() -> &'static Registry {
     REGISTRY.get_or_init(|| {
         let mut reg = Registry::new();
         crate::tools::register_builtin_tools(&mut reg);
+        reg.register(Arc::new(crate::unity::UnityTool)); // offered only in a Unity project (agent.rs)
         if crate::lumi_link::enabled() {
             reg.register(Arc::new(crate::pi::PiTool)); // hers alone: absent without LUMINITE_LUMI_LINK=1
         }

@@ -1,0 +1,22 @@
+{
+  "title": "Unity wall-climbing mech (Lumilite unity tool)",
+  "prepare": [
+    [
+      "D:\\Unity\\Editors\\6000.3.30f1\\Editor\\Unity.exe",
+      "-batchmode",
+      "-quit",
+      "-projectPath",
+      "{ws}",
+      "-logFile",
+      "{ws}\\Logs\\prepare.log"
+    ]
+  ],
+  "prompt": "This is a Unity 6.3 LTS project (C#, the built-in render pipeline, the Input System package; the old Input Manager is turned off). Assets/Scenes/Main.unity is a test arena: a floor, an orange wall 15 m ahead of the PlayerSpawn object (in the +Z direction) and a light. Make a simple four-legged mech as the player character that can walk up walls.\n\n- A GameObject named Mech in Main.unity, at PlayerSpawn, with a Rigidbody or a CharacterController on it.\n- Build it from simple shapes (primitives): a body and four separate legs. Each leg is its own child object with \"Leg\" in its name (LegFrontLeft and so on), and the legs visibly move while it walks.\n- W, A, S and D move it, read with the Input System (for example Keyboard.current.wKey.isPressed). W walks forward (+Z).\n- When it walks into a wall it climbs onto it and keeps walking up it: whatever surface it is standing on is its floor, and its gravity pulls it toward that surface.\n- A third-person camera that follows it.\n\nThe Unity editor isn't open.",
+  "grade": [
+    "python",
+    "{bench}/graders/unity_mech.py",
+    "{ws}",
+    "{task}"
+  ],
+  "fixture": "../unity_mech/fixture"
+}

@@ -99,8 +99,9 @@ class App:
         if not self.url or not self.token:
             raise SystemExit(f"the scratch app didn't print its address (see {log})")
         # wait for the model: Strata adopted from the running app, or whatever the provider is
+        # a model's first start can take a long time: Strata checks every shard and writes its prepared copy
         t0 = time.time()
-        while time.time() - t0 < 600:
+        while time.time() - t0 < 3600:
             s = self.get("/api/local/status")["server"]
             if s.get("state") == "ready" or self.character.get("provider", {}).get("kind") != "local":
                 return s
@@ -182,21 +183,21 @@ def prepare(task_dir, spec, ws):
             for name in src.get("only") or os.listdir(src["copy"]):
                 s = Path(src["copy"]) / name
                 (shutil.copytree if s.is_dir() else shutil.copy)(s, ws / name)
-        else:
-            shutil.copytree(task_dir / "fixture", ws)
+        else:  # its own fixture, or another task's ("fixture": "../other_task/fixture")
+            shutil.copytree(task_dir / spec.get("fixture", "fixture"), ws)
         for cmd in spec.get("generate", []):  # files the task needs that are too big to keep in the repo (ignored by git)
             subprocess.run(fill(cmd, ws=ws, task=task_dir), cwd=ws, check=True, timeout=600)
         git(ws, "init", "-q")
         git(ws, "-c", "user.name=bench", "-c", "user.email=bench@localhost", "add", "-A")
         git(ws, "-c", "user.name=bench", "-c", "user.email=bench@localhost", "commit", "-q", "-m", "bench start")
     for cmd in spec.get("prepare", []):
-        r = subprocess.run(fill(cmd, ws=ws, ubt=UBT), cwd=ws, capture_output=True, text=True, timeout=1800)
+        r = subprocess.run(fill(cmd, ws=ws, ubt=UBT, task=task_dir), cwd=ws, capture_output=True, text=True, timeout=1800)
         if r.returncode != 0:
             raise RuntimeError(f"prepare failed: {cmd}\n{(r.stdout + r.stderr)[-800:]}")
     # anything prepare built stays out of git's way
     (ws / ".git" / "info").mkdir(parents=True, exist_ok=True)
     with open(ws / ".git" / "info" / "exclude", "a") as f:
-        f.write("\ntarget/\nBinaries/\nIntermediate/\nSaved/\nDerivedDataCache/\n.vs/\n")
+        f.write("\ntarget/\nBinaries/\nIntermediate/\nSaved/\nDerivedDataCache/\n.vs/\n.godot/\n.bench_done\n")
 
 
 ASKS = re.compile(r"(\?\s*$|go ahead|shall i|should i|want me to|would you like|let me know|proceed|confirm)", re.I)
@@ -261,6 +262,7 @@ def run_task(app, name, out, args):
         break
     wall = time.time() - t0
     log.close()
+    (ws / ".bench_done").touch()  # tells snapper.py to stop
     (Path(out) / f"{name}.turns.json").write_text(json.dumps(per_turn, indent=1), encoding="utf-8")
     grade_cmd = fill(spec["grade"], bench=HERE, ws=ws, task=task_dir)
     g = subprocess.run(grade_cmd, capture_output=True, text=True, timeout=3000, encoding="utf-8", errors="replace")
@@ -268,6 +270,8 @@ def run_task(app, name, out, args):
         verdict = json.loads(g.stdout.strip().splitlines()[-1])
     except Exception:
         verdict = {"passed": 0, "total": 1, "checks": [{"name": "grader ran", "ok": False, "detail": (g.stdout + g.stderr)[-800:]}]}
+    for cmd in spec.get("teardown", []):  # e.g. close the editor the task opened
+        subprocess.run(fill(cmd, ws=ws, task=task_dir), capture_output=True, timeout=300)
     by_name = {}
     for t in tools:
         k = t["name"]
@@ -317,10 +321,19 @@ def main():
     for s in args.set:
         k, v = s.split("=", 1)
         overrides[k] = json.loads(v) if v in ("true", "false") or v.replace(".", "").isdigit() else v
+    # programs the tasks connect to (Unreal's editor): added to the scratch app's Connections
+    servers = [json.loads((HERE / "tasks" / n / "task.json").read_text(encoding="utf-8")).get("mcp") for n in names]
+    servers = [s for s in servers if s]
+    if servers:
+        overrides["mcp.servers"] = list({s["id"]: s for s in servers}.values())
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     app = App(args.exe, out / "home", args.data, args.character, args.reasoning, overrides)
-    server = app.start()
+    try:
+        server = app.start()
+    except BaseException:
+        app.stop()  # don't leave the scratch app running when the model never came up
+        raise
     st = json.loads((app.data / "settings.json").read_text(encoding="utf-8"))
     meta = {"label": args.label, "model": f"{server.get('name') or server.get('model')} ({server.get('engine', '')})",
             "character": args.character, "reasoning": app.character.get("provider", {}).get("reasoning", ""),

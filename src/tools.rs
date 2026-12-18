@@ -381,6 +381,10 @@ pub fn project_context(ws: &str) -> Option<String> {
         return None;
     }
     let mut parts = vec![];
+    // what kind of project this is, when its engine needs handling of its own
+    if let Some(g) = crate::unity::guide(ws) {
+        parts.push(g);
+    }
     for name in ["AGENTS.md", "CLAUDE.md"] {
         if let Ok(t) = std::fs::read_to_string(Path::new(ws).join(name)) {
             if !t.trim().is_empty() {

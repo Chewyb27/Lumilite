@@ -97,7 +97,7 @@ fn handle(mut req: tiny_http::Request) {
         return reply(req, 503, json!({"error": local_server::not_running()}));
     };
     match (req.method().as_str(), path.as_str()) {
-        ("GET", "/health") => reply(req, 200, json!({"ok": true, "model": model})),
+        ("GET", "/health") => reply(req, 200, json!({"ok": true, "model": model, "vision": local_server::sees()})),
         ("GET", "/v1/models") => reply(req, 200, json!({"object": "list", "data": [{"id": model, "object": "model"}]})),
         ("POST", "/v1/chat/completions") => {
             let mut raw = String::new();
@@ -151,6 +151,13 @@ fn pass_on(req: tiny_http::Request, r: net::Response) {
 
 /// The PC's model (address with /v1, its name, the token) while it answers; asked at most every 30 seconds.
 static SEEN: LazyLock<Mutex<Option<(Instant, Option<(String, String)>)>>> = LazyLock::new(|| Mutex::new(None));
+/// Whether the PC's model, as last asked, can see images (its /health says so; older PCs don't, so false).
+static PC_SEES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// True while the PC's model is the one answering and it has its picture reader loaded.
+pub fn pc_sees(st: &Value) -> bool {
+    pc_model(st).is_some() && PC_SEES.load(Ordering::Relaxed)
+}
 
 pub fn pc_model(st: &Value) -> Option<(String, String, String)> {
     let base = st["pc_model"]["url"].as_str().unwrap_or("").trim().trim_end_matches('/').to_string();
@@ -168,9 +175,11 @@ pub fn pc_model(st: &Value) -> Option<(String, String, String)> {
         }
     }
     let auth = format!("Bearer {token}");
-    let found = net::get(net::Profile::Probe, &format!("{base}/health"), &[("Authorization", &auth)]).ok().and_then(|mut r| {
+    let health = net::get(net::Profile::Probe, &format!("{base}/health"), &[("Authorization", &auth)]).ok().and_then(|mut r| {
         (net::status(&r) == 200).then(|| serde_json::from_str::<Value>(&net::text(&mut r)).ok()).flatten()
-    }).and_then(|v| v["model"].as_str().map(|m| (format!("{base}/v1"), m.to_string())));
+    });
+    PC_SEES.store(health.as_ref().is_some_and(|v| v["vision"].as_bool() == Some(true)), Ordering::Relaxed);
+    let found = health.and_then(|v| v["model"].as_str().map(|m| (format!("{base}/v1"), m.to_string())));
     let was = seen.as_ref().map(|(_, v)| v.is_some());
     if was != Some(found.is_some()) {
         sys::log(&match &found {

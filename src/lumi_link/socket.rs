@@ -201,7 +201,7 @@ pub fn presence() -> Value {
         "turn": turn,
         "recent": recent,
         "workspace": settings::s(&st, &["workspace"]),
-        "model": {"running": m["state"] == "ready", "name": m["name"], "state": m["state"]},
+        "model": {"running": m["state"] == "ready", "name": m["name"], "state": m["state"], "vision": local_server::sees()},
         "allow": {"delegate": delegate_ok, "host": host_ok},
         "task_level": level,
         "hosting": host::state(),

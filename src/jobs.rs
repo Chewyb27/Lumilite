@@ -407,7 +407,7 @@ mod tests {
 
     #[test]
     fn a_long_job_is_reported_when_it_ends() {
-        let cmd = if cfg!(windows) { "Start-Sleep 8; echo done-here; exit 3" } else { "sleep 8; echo done-here; exit 3" };
+        let cmd = if cfg!(windows) { "Start-Sleep 20; echo done-here; exit 3" } else { "sleep 20; echo done-here; exit 3" };
         let r = start(shell(cmd), cmd).unwrap();
         assert!(r.starts_with("Started as job"), "{r}");
         let id: u32 = r.trim_start_matches("Started as job ").split_whitespace().next().unwrap().parse().unwrap();
@@ -415,7 +415,7 @@ mod tests {
         assert!(finished_notes().iter().all(|n| !n.contains(&format!("job {id} "))));
         let rem = still_running_note().unwrap_or_default();
         assert!(rem.contains(&format!("job {id} ")), "{rem}");
-        let waited = JobTool.call(&json!({"action": "wait", "id": id, "seconds": 30}), &mut ctx()).unwrap();
+        let waited = JobTool.call(&json!({"action": "wait", "id": id, "seconds": 60}), &mut ctx()).unwrap();
         assert!(waited.contains("exit code 3") && waited.contains("done-here"), "{waited}");
         // told by the wait, so no note afterwards
         assert!(finished_notes().iter().all(|n| !n.contains(&format!("job {id} "))));

@@ -167,7 +167,7 @@ fn request(v: &Value) -> Result<Value, String> {
         "task.start" => delegate::start(&s("task_id"), &s("task"), &s("title"), &s("workspace")),
         "task.tell" => delegate::tell(&s("task_id"), &s("message")),
         "task.stop" => delegate::stop(&s("task_id")),
-        "approval" => delegate::approval(&s("task_id"), &s("approval"), v["allow"].as_bool().unwrap_or(false)),
+        "approval" => delegate::approval(&s("task_id"), &s("approval"), v["allow"].as_bool().unwrap_or(false), &s("by"), &s("why")),
         op => Err(format!("this Lumilite doesn't know \"{op}\" (is it up to date?)")),
     }
 }

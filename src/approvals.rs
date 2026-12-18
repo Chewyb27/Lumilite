@@ -266,6 +266,21 @@ impl Manager {
                 reviewed = true;
             }
         }
+        // A task Lumi handed over (lumi_link/delegate.rs): she decides low-risk ones herself and passes the rest to the
+        // user, so the question goes to her already rated, with what it would do in plain words
+        let delegated = turn.as_ref().is_some_and(|t| t.delegated.lock().unwrap().is_some());
+        if let (true, false, Some(t)) = (delegated, reviewed, &turn) {
+            if let Some(r) = review(g, &st, &t.conversation) {
+                req["explain"] = json!(r.explain);
+                req["risk"] = json!(r.risk);
+                req["auto_why"] = json!(r.why);
+            }
+            reviewed = true; // no second review after the card shows
+        }
+        if delegated && (dangerous || req["risk"].as_str().is_none()) {
+            // destructive is always high; one the review couldn't rate isn't low
+            req["risk"] = json!(if dangerous { "high" } else { "medium" });
+        }
         // otherwise the card shows now, and the plain-words explanation follows when the model has written it
         let later = !reviewed && explain && turn.is_some();
         if later {

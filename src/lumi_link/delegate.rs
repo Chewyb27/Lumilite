@@ -97,7 +97,8 @@ fn follow(t: &turns::Turn, id: &str) {
             match kind {
                 "approval" => send(json!({"type": "progress", "task": id, "kind": "approval",
                     "text": format!("waiting for approval: {}", ev["summary"].as_str().unwrap_or("")),
-                    "approval": {"id": ev["id"], "tool": ev["tool"], "summary": ev["summary"], "detail": ev["detail"], "dangerous": ev["dangerous"]}})),
+                    "approval": {"id": ev["id"], "tool": ev["tool"], "summary": ev["summary"], "detail": ev["detail"], "dangerous": ev["dangerous"],
+                                 "risk": ev["risk"], "explain": ev["explain"]}})),
                 "approval_answered" => send(json!({"type": "progress", "task": id, "kind": "step",
                     "text": if ev["allowed"] == true { "approved, carrying on" } else { "not approved" }})),
                 "error" => send(json!({"type": "progress", "task": id, "kind": "error", "text": ev["message"]})),
@@ -134,9 +135,18 @@ pub fn stop(id: &str) -> Result<Value, String> {
     Ok(json!({"stopping": true}))
 }
 
-pub fn approval(id: &str, approval_id: &str, allow: bool) -> Result<Value, String> {
-    get(id)?;
+/// Lumi's answer to an approval the task is waiting on: hers for a low-risk one, or the user's passed on. `by` and
+/// `why` go into the task's log; a refusal's reason also reaches the model, so it can do the work another way.
+pub fn approval(id: &str, approval_id: &str, allow: bool, by: &str, why: &str) -> Result<Value, String> {
+    let t = get(id)?;
     let answered = approvals::MANAGER.answer(approval_id, if allow { "once" } else { "deny" })?;
+    let who = match by { "lumi" => "you at home", "chewy" => "Chewy (through you at home)", _ => "" };
+    if !who.is_empty() {
+        crate::sys::log(&format!("lumi_link: task {id}: {} {approval_id} ({who}){}", if allow { "approved" } else { "refused" }, if why.is_empty() { String::new() } else { format!(": {why}") }));
+    }
+    if !allow && !why.trim().is_empty() {
+        t.add_note(&format!("(Not approved by {}: {}) Find another way, or leave it and say so in your report.", if who.is_empty() { "your user" } else { who }, why.trim()));
+    }
     Ok(json!({"answered": answered}))
 }
 

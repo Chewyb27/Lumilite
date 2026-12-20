@@ -815,7 +815,13 @@ pub fn autostart() {
 
 pub fn shutdown() {
     cancel_install();
-    strata::shutdown();
+    // Strata is its own background server and can outlive the app (the next launch adopts it); llama-server
+    // is tied to the app by a job object and always ends with it
+    if settings::b(&settings::load(), &["local", "stop_on_exit"], true) {
+        strata::shutdown();
+    } else {
+        sys::log("local model: leaving Strata running (Settings -> This PC)");
+    }
     stop_llama();
 }
 

@@ -568,6 +568,10 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
             crate::sys::log(&format!("browser: navigate conv={conv} url={url}"));
             ok(crate::browser::navigate(conv, url).map_err(|e| { crate::sys::log(&format!("browser: navigate FAILED: {e}")); bad(e) })?)
         }
+        (Post, ["browser", "history"]) => {
+            let b = read_json(req)?;
+            ok(crate::browser::history(b["conversation"].as_str().unwrap_or(""), b["delta"].as_i64().unwrap_or(0).clamp(-1, 1) as i32).map_err(bad)?)
+        }
         (Post, ["browser", "newtab"]) => {
             let b = read_json(req)?;
             let conv = b["conversation"].as_str().unwrap_or("");
@@ -590,7 +594,7 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
             ok(crate::browser::bounds(b["conversation"].as_str().unwrap_or(""),
                 b["x"].as_u64().unwrap_or(0) as u32, b["y"].as_u64().unwrap_or(0) as u32,
                 b["w"].as_u64().unwrap_or(0) as u32, b["h"].as_u64().unwrap_or(0) as u32,
-                b["visible"].as_bool().unwrap_or(false)).map_err(bad)?)
+                b["visible"].as_bool().unwrap_or(false), b["seq"].as_u64().unwrap_or(0)).map_err(bad)?)
         }
         (Post, ["browser", "close"]) => {
             let b = read_json(req)?;

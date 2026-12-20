@@ -105,6 +105,10 @@ struct Inner {
     panes: HashMap<String, PaneState>,
     /// The conversation whose pane is on screen right now ("" for none).
     shown: String,
+    /// Sequence number of the newest bounds report applied. Each HTTP request runs on its own thread, so
+    /// reports can reach us out of order; a stale "visible" landing after a "hide" would float the native
+    /// pane over whatever panel the user moved to.
+    bounds_seq: u64,
 }
 
 enum Cmd {
@@ -155,6 +159,13 @@ enum Cmd {
         w: u32,
         h: u32,
         visible: bool,
+        seq: u64,
+    },
+    /// Back (-1), forward (1) or reload (0) in the active tab.
+    History {
+        conversation: String,
+        delta: i32,
+        reply: mpsc::Sender<Result<(), String>>,
     },
     /// The active tab's current url, read on the window thread (WebView::url is thread-bound).
     Url {
@@ -176,7 +187,7 @@ pub fn instance() -> &'static Browser {
 /// so commands are applied by the registry pump itself (see registry_pump's headless arm).
 pub fn init_registry() -> Result<(), String> {
     let browser = Browser {
-        inner: Mutex::new(Inner { panes: HashMap::new(), shown: String::new() }),
+        inner: Mutex::new(Inner { panes: HashMap::new(), shown: String::new(), bounds_seq: 0 }),
         queue: Mutex::new(None),
         ready: AtomicBool::new(false),
     };
@@ -220,21 +231,34 @@ fn registry_pump(rx: mpsc::Receiver<Cmd>) {
         // registry-only commands are applied here; webview commands are re-sent by the caller's reply path
         #[cfg(feature = "ui")]
         match cmd {
-            Cmd::Bounds { conversation, x, y, w, h, visible } => {
-            crate::sys::log(&format!("browser: bounds cmd conv={conversation} {x},{y} {w}x{h} vis={visible}"));
+            Cmd::Bounds { conversation, x, y, w, h, visible, seq } => {
                 {
                     let mut inner = instance().inner.lock().unwrap();
-                    if let Some(e) = inner.panes.get_mut(&conversation) {
-                        e.x = x;
-                        e.y = y;
-                        e.w = w;
-                        e.h = h;
-                        e.visible = visible && w > 0 && h > 0;
+                    if seq < inner.bounds_seq {
+                        continue; // an older report that lost the race: the newer one already decided
+                    }
+                    inner.bounds_seq = seq;
+                    if visible && w > 0 && h > 0 {
+                        inner.shown = conversation.clone();
+                        if let Some(e) = inner.panes.get_mut(&conversation) {
+                            e.x = x;
+                            e.y = y;
+                            e.w = w;
+                            e.h = h;
+                            e.visible = true;
+                        }
+                    } else {
+                        // hiding is never conversation-specific: whatever is on screen goes, so a hide
+                        // sent after a conversation switch still takes the old pane down
+                        inner.shown = String::new();
+                        for e in inner.panes.values_mut() {
+                            e.visible = false;
+                        }
                     }
                 }
-                // forward to the event loop too: it owns the native webview and must call set_bounds
+                // forward to the event loop too: it owns the native webview
                 if let Some(tx) = WEBVIEW_SENDER.get().and_then(|s| s.lock().unwrap().clone()) {
-                    let _ = tx.send(Cmd::Bounds { conversation, x, y, w, h, visible });
+                    let _ = tx.send(Cmd::Bounds { conversation, x, y, w, h, visible, seq });
                 }
             }
             other => {
@@ -278,17 +302,54 @@ fn with_webview<R>(key: &str, f: impl FnOnce(&wry::WebView) -> R) -> Result<R, S
     })
 }
 
-/// Show exactly one tab (by key), hide every other built tab. A webview that fails to hide (its process
-/// died) is dropped from the registry: a dead child window left in the map gets retried on every tab
-/// switch, and the frontend keeps a tab whose page can never show.
+thread_local! {
+    /// What the last reconcile left on screen: the tab key and its rect (physical px).
+    #[cfg(feature = "ui")]
+    static ON_SCREEN: std::cell::RefCell<Option<(String, (u32, u32, u32, u32))>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Make the native webviews match the registry: exactly the shown conversation's active tab is visible, at
+/// the registry's rect, and every other built tab is hidden. This is the ONE place visibility and bounds are
+/// applied, so a stale pane (another conversation, a closed panel, a tab that was switched away from) can
+/// never be left floating over the app, where it would swallow clicks and keystrokes. `force` re-applies
+/// even when nothing changed (after a tab was built or switched).
+///
+/// A webview that fails is dropped: a dead child window left in the map is retried on every pass.
 #[cfg(feature = "ui")]
-fn show_only(key: &str) {
+fn reconcile(force: bool) {
+    let want: Option<(String, (u32, u32, u32, u32))> = {
+        let inner = instance().inner.lock().unwrap();
+        inner.panes.get(&inner.shown).filter(|e| e.visible && e.w > 0 && e.h > 0).and_then(|e| {
+            e.tabs.get(e.active).map(|t| (tab_key(&inner.shown, &t.id), (e.x, e.y, e.w, e.h)))
+        })
+    };
+    let prev = ON_SCREEN.with(|o| o.borrow().clone());
+    if !force && prev == want {
+        return;
+    }
     let all: Vec<String> = PANES.with(|p| p.borrow().keys().cloned().collect());
+    // keyboard focus may be inside the pane that is about to go: hand it back to the app window first, or
+    // typing in the composer does nothing (the app looks frozen) until something else takes the focus
+    let leaving = prev.as_ref().map(|(k, _)| k.clone()).filter(|k| want.as_ref().map(|(w, _)| w != k).unwrap_or(true));
+    if let Some(k) = leaving {
+        let _ = with_webview(&k, |wv| wv.focus_parent());
+    }
     let mut dead: Vec<String> = vec![];
     for k in all {
-        let vis = k == key;
-        if let Err(e) = with_webview(&k, |wv| wv.set_visible(vis)) {
-            crate::sys::log(&format!("browser: show_only {k} failed ({e}) -- dropping it"));
+        let on = want.as_ref().map(|(w, _)| w == &k).unwrap_or(false);
+        let r = with_webview(&k, |wv| -> Result<(), String> {
+            if on {
+                let (x, y, w, h) = want.as_ref().unwrap().1;
+                // bounds first, then visibility
+                wv.set_bounds(rect(x, y, w, h)).map_err(|e| e.to_string())?;
+                wv.set_visible(true).map_err(|e| e.to_string())
+            } else {
+                wv.set_visible(false).map_err(|e| e.to_string())
+            }
+        });
+        let failed = matches!(r, Err(_) | Ok(Err(_)));
+        if failed {
+            crate::sys::log(&format!("browser: reconcile {k} failed -- dropping it"));
             dead.push(k);
         }
     }
@@ -300,18 +361,31 @@ fn show_only(key: &str) {
             }
         });
     }
+    ON_SCREEN.with(|o| *o.borrow_mut() = want.filter(|(k, _)| !dead.contains(k)));
 }
 
 /// The event loop calls this every iteration: webview commands meant for this thread are applied here.
 #[cfg(feature = "ui")]
 pub fn pump_webview() {
-    // drain the queue under its own lock: the receiver is !Clone, so it cannot leave the Mutex
+    // try_lock, never lock: building a webview (WebView2's environment start) pumps messages, which can
+    // re-enter the event loop on this very thread -- a blocking lock there would deadlock the whole window
     let q = WEBVIEW_QUEUE.get();
-    let Some(guard) = q.and_then(|q| q.lock().ok()) else { return };
+    let Some(guard) = q.and_then(|q| q.try_lock().ok()) else { return };
     let Some(rx) = guard.as_ref() else { return };
+    let mut cmds: Vec<Cmd> = vec![];
     while let Ok(cmd) = rx.try_recv() {
+        cmds.push(cmd);
+    }
+    drop(guard);
+    // a burst of bounds reports (a window drag) collapses to the newest one
+    let last_bounds = cmds.iter().rposition(|c| matches!(c, Cmd::Bounds { .. }));
+    for (i, cmd) in cmds.into_iter().enumerate() {
+        if matches!(cmd, Cmd::Bounds { .. }) && Some(i) != last_bounds {
+            continue;
+        }
         pump_one(cmd);
     }
+    reconcile(false);
 }
 
 #[cfg(feature = "ui")]
@@ -339,6 +413,7 @@ fn pump_one(cmd: Cmd) {
                     inner.shown = e.conversation.clone();
                 }
             }
+            reconcile(true);
             let _ = reply.send(r);
         }
         Cmd::NewTab { conversation, url, reply } => {
@@ -355,12 +430,14 @@ fn pump_one(cmd: Cmd) {
             };
             let r = build_tab(&conversation, &url, port, (fx, fy, fw, fh));
             if let Ok(tab) = &r {
-                show_only(&tab_key(&conversation, tab));
-                let mut inner = browser.inner.lock().unwrap();
-                if let Some(e) = inner.panes.get_mut(&conversation) {
-                    e.tabs.push(TabState { id: tab.clone(), url, title: String::new() });
-                    e.active = e.tabs.len() - 1;
+                {
+                    let mut inner = browser.inner.lock().unwrap();
+                    if let Some(e) = inner.panes.get_mut(&conversation) {
+                        e.tabs.push(TabState { id: tab.clone(), url, title: String::new() });
+                        e.active = e.tabs.len() - 1;
+                    }
                 }
+                reconcile(true);
             }
             let _ = reply.send(r);
         }
@@ -368,13 +445,15 @@ fn pump_one(cmd: Cmd) {
             let key = tab_key(&conversation, &tab);
             let r = match PANES.with(|p| p.borrow().contains_key(&key)) {
                 true => {
-                    show_only(&key);
-                    let mut inner = browser.inner.lock().unwrap();
-                    if let Some(e) = inner.panes.get_mut(&conversation) {
-                        if let Some(i) = e.tabs.iter().position(|t| t.id == tab) {
-                            e.active = i;
+                    {
+                        let mut inner = browser.inner.lock().unwrap();
+                        if let Some(e) = inner.panes.get_mut(&conversation) {
+                            if let Some(i) = e.tabs.iter().position(|t| t.id == tab) {
+                                e.active = i;
+                            }
                         }
                     }
+                    reconcile(true);
                     Ok(())
                 }
                 false => Err("that tab is not open".into()),
@@ -384,10 +463,6 @@ fn pump_one(cmd: Cmd) {
         Cmd::CloseTab { conversation, tab, reply } => {
             let key = tab_key(&conversation, &tab);
             let existed = PANES.with(|p| p.borrow_mut().remove(&key)).is_some();
-            // the whole pane is gone: its context goes with it
-            if !existed {
-                CTXS.with(|c| c.borrow_mut().remove(&conversation));
-            }
             let r = {
                 let mut inner = browser.inner.lock().unwrap();
                 if let Some(e) = inner.panes.get_mut(&conversation) {
@@ -403,9 +478,6 @@ fn pump_one(cmd: Cmd) {
                             }
                         } else {
                             e.active = e.active.min(e.tabs.len() - 1);
-                            let next = e.tabs[e.active].id.clone();
-                            drop(inner);
-                            show_only(&tab_key(&conversation, &next));
                         }
                         Ok(())
                     } else if existed {
@@ -418,6 +490,11 @@ fn pump_one(cmd: Cmd) {
                     Err("that conversation has no browser open".into())
                 }
             };
+            // the last tab took the pane with it: its context (and browser process) goes too
+            if !browser.inner.lock().unwrap().panes.contains_key(&conversation) {
+                CTXS.with(|c| c.borrow_mut().remove(&conversation));
+            }
+            reconcile(true);
             let _ = reply.send(r);
         }
         Cmd::TargetGone { conversation, tab } => {
@@ -434,11 +511,15 @@ fn pump_one(cmd: Cmd) {
                         if inner.shown == conversation {
                             inner.shown = String::new();
                         }
+                        drop(inner);
+                        reconcile(true);
                         return;
                     }
                     e.active = e.active.min(e.tabs.len() - 1);
                 }
             }
+            drop(inner);
+            reconcile(true);
         }
         Cmd::Navigate { conversation, url, reply } => {
             let r = match active_tab(&browser, &conversation) {
@@ -455,24 +536,16 @@ fn pump_one(cmd: Cmd) {
             }
             let _ = reply.send(r);
         }
-        Cmd::Bounds { conversation, x, y, w, h, visible } => {
-            crate::sys::log(&format!("browser: bounds cmd conv={conversation} {x},{y} {w}x{h} vis={visible}"));
-            let key = active_tab(&browser, &conversation);
-            let pane_keys: Vec<String> = browser.inner.lock().unwrap().panes.keys().cloned().collect();
-            let pane_tabs = browser.inner.lock().unwrap().panes.get(&conversation).map(|e| (e.tabs.len(), e.active));
-            crate::sys::log(&format!("browser: bounds apply key={key:?} panes={pane_keys:?} conv_tabs={pane_tabs:?}"));
-            if let Some(key) = key {
-                let r = with_webview(&key, |wv| -> Result<(), String> {
-                    // set bounds first, then visibility: set_visible calls SetWindowPos before
-                    // controller.SetIsVisible, so the order matters (wry webview2 set_visible)
-                    wv.set_bounds(rect(x, y, w, h)).map_err(|e| e.to_string())?;
-                    if visible && w > 0 && h > 0 {
-                        wv.set_visible(true).map_err(|e| e.to_string())?;
-                    }
-                    Ok(())
-                });
-                crate::sys::log(&format!("browser: bounds apply result ok={}", r.is_ok()));
-            }
+        // the registry pump already recorded the rect and who is shown; reconcile() (end of the pump pass)
+        // applies it to the native webviews
+        Cmd::Bounds { .. } => {}
+        Cmd::History { conversation, delta, reply } => {
+            let js = match delta { d if d < 0 => "history.back()", d if d > 0 => "history.forward()", _ => "location.reload()" };
+            let r = match active_tab(&browser, &conversation) {
+                Some(key) => with_webview(&key, |wv| wv.evaluate_script(js).map_err(|e| e.to_string())),
+                None => Err("that conversation has no browser tab open".into()),
+            }.and_then(|x| x);
+            let _ = reply.send(r);
         }
         Cmd::Url { conversation, reply } => {
             let r = match active_tab(&browser, &conversation) {
@@ -487,11 +560,14 @@ fn pump_one(cmd: Cmd) {
                 PANES.with(|p| p.borrow_mut().remove(&k));
             }
             CTXS.with(|c| c.borrow_mut().remove(&conversation));
-            let mut inner = browser.inner.lock().unwrap();
-            inner.panes.remove(&conversation);
-            if inner.shown == conversation {
-                inner.shown = String::new();
+            {
+                let mut inner = browser.inner.lock().unwrap();
+                inner.panes.remove(&conversation);
+                if inner.shown == conversation {
+                    inner.shown = String::new();
+                }
             }
+            reconcile(true);
         }
     }
 }
@@ -532,7 +608,7 @@ fn build_pane(conversation: &str, url: &str, x: u32, y: u32, w: u32, h: u32, deb
         e.tabs = vec![TabState { id: tab.clone(), url: url.to_string(), title: String::new() }];
         e.active = 0;
     }
-    show_only(&tab_key(conversation, &tab));
+    reconcile(true);
     crate::sys::log(&format!("browser: build_pane completed in {:?}", start.elapsed()));
     Ok(())
 }
@@ -743,6 +819,16 @@ mod hl {
                 }
             }
             Cmd::Bounds { .. } => { /* no window: nothing to place */ }
+            Cmd::History { conversation, delta, reply } => {
+                let port = browser.inner.lock().unwrap().panes.get(&conversation).map(|e| e.debug_port).unwrap_or(0);
+                let active = browser.inner.lock().unwrap().panes.get(&conversation).and_then(|e| e.tabs.get(e.active).cloned());
+                let js = match delta { d if d < 0 => "history.back()", d if d > 0 => "history.forward()", _ => "location.reload()" };
+                let r = match (port, active) {
+                    (0, _) | (_, None) => Err("that conversation has no browser tab open".into()),
+                    (_, Some(t)) => cdp_send(port, &t.id, "Runtime.evaluate", json!({"expression": js})).map(|_| ()),
+                };
+                let _ = reply.send(r);
+            }
             Cmd::Url { conversation, reply } => {
                 let port = browser.inner.lock().unwrap().panes.get(&conversation).map(|e| e.debug_port).unwrap_or(0);
                 let active = browser.inner.lock().unwrap().panes.get(&conversation).and_then(|e| e.tabs.get(e.active).cloned());
@@ -942,40 +1028,15 @@ impl Browser {
         nudge();
     }
 }
-/// Build a wry::Rect from physical pixels, converted to the logical units wry expects.
+/// Build a wry::Rect from physical pixels. Physical on purpose: the frontend already measured in physical
+/// pixels, and converting through a DPI factor read from another window (the app's, not the pane's) put the
+/// pane off its panel whenever the two disagreed -- a monitor change, a zoomed page.
 #[cfg(feature = "ui")]
 fn rect(x: u32, y: u32, w: u32, h: u32) -> wry::Rect {
-    // TEMP DIAGNOSTIC: log what we send and what the window thread thinks the scale is
-    crate::sys::log(&format!("browser: rect({x},{y},{w},{h}) scale={}", parent_scale()));
-    let scale = parent_scale();
     wry::Rect {
-        position: wry::dpi::Position::Logical(wry::dpi::LogicalPosition {
-            x: x as f64 / scale,
-            y: y as f64 / scale,
-        }),
-        size: wry::dpi::Size::Logical(wry::dpi::LogicalSize {
-            width: w as f64 / scale,
-            height: h as f64 / scale,
-        }),
+        position: wry::dpi::Position::Physical(wry::dpi::PhysicalPosition { x: x as i32, y: y as i32 }),
+        size: wry::dpi::Size::Physical(wry::dpi::PhysicalSize { width: w, height: h }),
     }
-}
-
-
-/// The parent window's DPI scale factor (physical / logical), for converting the physical pixels
-/// the frontend sends into the logical units wry's set_bounds expects.
-#[cfg(feature = "ui")]
-fn parent_scale() -> f64 {
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
-        let hwnd = WINDOW_HWND.load(std::sync::atomic::Ordering::Relaxed) as *mut std::ffi::c_void;
-        if hwnd.is_null() { return 1.0; }
-        let dpi = unsafe { GetDpiForWindow(hwnd) };
-        if dpi == 0 { return 1.0; }
-        dpi as f64 / 96.0
-    }
-    #[cfg(not(windows))]
-    { 1.0 }
 }
 
 // The window handle is shared across threads: nudge() (called from the HTTP server thread) needs it to
@@ -1071,6 +1132,18 @@ pub fn navigate(conversation: &str, url: &str) -> Result<Value, String> {
     Ok(state_of(conversation))
 }
 
+/// Back, forward or reload (delta -1, 1, 0) in the active tab.
+pub fn history(conversation: &str, delta: i32) -> Result<Value, String> {
+    if !valid_conversation(conversation) {
+        return Err("that is not a conversation id.".into());
+    }
+    let (tx, rx) = mpsc::channel();
+    instance().send(Cmd::History { conversation: conversation.to_string(), delta, reply: tx });
+    rx.recv_timeout(std::time::Duration::from_secs(5))
+        .map_err(|_| "the page took too long to answer.".to_string())??;
+    Ok(state_of(conversation))
+}
+
 /// Open a new tab in this conversation's pane (same browser process, same cookies).
 pub fn new_tab(conversation: &str, url: &str) -> Result<Value, String> {
     if !valid_conversation(conversation) {
@@ -1112,11 +1185,12 @@ pub fn close_tab(conversation: &str, tab: &str) -> Result<Value, String> {
 }
 
 /// The frontend reports the pane's rect (physical px, window client coordinates) on layout, resize and tab switch.
-pub fn bounds(conversation: &str, x: u32, y: u32, w: u32, h: u32, visible: bool) -> Result<Value, String> {
-    if !valid_conversation(conversation) {
+pub fn bounds(conversation: &str, x: u32, y: u32, w: u32, h: u32, visible: bool, seq: u64) -> Result<Value, String> {
+    // a hide needs no conversation (nothing is shown for "none"); a show does
+    if visible && !valid_conversation(conversation) {
         return Err("that is not a conversation id.".into());
     }
-    instance().send(Cmd::Bounds { conversation: conversation.to_string(), x, y, w, h, visible });
+    instance().send(Cmd::Bounds { conversation: conversation.to_string(), x, y, w, h, visible, seq });
     Ok(json!({"ok": true}))
 }
 

@@ -1127,8 +1127,6 @@ function setPanel(p, save = true) {
 // hidden with it, so it never steals clicks.
 let browserState = { open: false, tabs: [], active: 0 };
 let browserBusy = false;
-// bounds POSTs are fire-and-forget: a hung server must never stack them up behind a stalled fetch
-let browserSyncInFlight = false;
 
 function browserConvId() {
   // the server owns the answer; fall back to the last one we opened so a failed refresh can't strand the pane
@@ -1136,17 +1134,34 @@ function browserConvId() {
 }
 let browserLastConv = "";
 
-/** Physical pixels of an element, relative to the window's client area (what the native pane wants). */
+/** Physical pixels of an element, relative to the window's client area (what the native pane wants).
+ *  The native pane is a separate OS window: it ignores CSS overflow, so the rect is clipped here to every
+ *  scrolling/hidden ancestor and to the window itself -- otherwise a squeezed or scrolled panel leaves the
+ *  page spilling over the chat and the controls around it. */
 function physicalRect(el) {
   const dpr = window.devicePixelRatio || 1;
   const r = el.getBoundingClientRect();
-  return { x: Math.round(r.left * dpr), y: Math.round(r.top * dpr), w: Math.round(r.width * dpr), h: Math.round(r.height * dpr) };
+  let l = r.left, t = r.top, rt = r.right, b = r.bottom;
+  for (let p = el.parentElement; p && p !== document.documentElement; p = p.parentElement) {
+    const o = getComputedStyle(p);
+    if (o.overflowX !== "visible" || o.overflowY !== "visible") {
+      const c = p.getBoundingClientRect();
+      l = Math.max(l, c.left); t = Math.max(t, c.top); rt = Math.min(rt, c.right); b = Math.min(b, c.bottom);
+    }
+  }
+  l = Math.max(l, 0); t = Math.max(t, 0);
+  rt = Math.min(rt, window.innerWidth); b = Math.min(b, window.innerHeight);
+  const w = Math.max(0, rt - l), h = Math.max(0, b - t);
+  return { x: Math.round(l * dpr), y: Math.round(t * dpr), w: Math.round(w * dpr), h: Math.round(h * dpr) };
 }
 
 /** Render the tab strip: one chip per tab, the active one highlighted, click to switch, x to close. */
 function browserRenderTabs() {
   const strip = $(".browser-tabs");
   if (!strip) return;
+  const sig = JSON.stringify([browserState.tabs, browserState.active, browserState.open]);
+  if (sig === strip.dataset.sig) return;        // unchanged: keep the strip's scroll and hover state
+  strip.dataset.sig = sig;
   strip.innerHTML = "";
   const tabs = browserState.tabs || [];
   for (const [i, t] of tabs.entries()) {
@@ -1174,30 +1189,50 @@ async function browserRefreshState() {
   if (!conv) return;
   try {
     const st = await get("/api/browser/state?conversation=" + encodeURIComponent(conv));
-    if (st && st.open !== undefined) { browserState = st; browserRenderTabs(); }
+    if (st && st.open !== undefined) {
+      browserState = st;
+      browserRenderTabs();
+      // the url bar follows the page (links, redirects) unless the user is typing in it
+      const urlEl = $(".browser-url");
+      if (urlEl && document.activeElement !== urlEl && st.open) urlEl.value = st.url || "";
+    }
   } catch { /* the server may be mid-restart; the next sync fixes it */ }
 }
 
-/** Tell the native pane where to sit. Called on tab switch, window resize, and layout changes. */
-async function browserSync() {
-  const conv = browserConvId();
-  if (!conv || browserSyncInFlight) return;
-  browserSyncInFlight = true;
-  const hole = $(".browser-hole");
-  if (!hole || $(".browser-view").hidden) { browserSyncInFlight = false; await browserHidePane(); return; }
-  const r = physicalRect(hole);
+// Bounds reports carry an increasing number: each request runs on its own server thread, so they can
+// arrive out of order, and the native side ignores any older than the newest it has seen.
+let browserSeq = Date.now() * 1000;
+let browserLastSent = "";
+let browserLastSentAt = 0;
+let browserSyncRunning = false;
+let browserSyncAgain = false;
+
+/** Tell the native pane where to sit (or to hide). Latest wins: a request made while one is in flight is
+ *  remembered and sent right after, so the final resize is never dropped. */
+async function browserSync(force) {
+  if (browserSyncRunning) { browserSyncAgain = true; return; }
+  browserSyncRunning = true;
   try {
-    await post("/api/browser/bounds", { conversation: conv, x: r.x, y: r.y, w: r.w, h: r.h, visible: true });
-  } catch { /* the server may be mid-restart; the next sync fixes it */ }
-  browserSyncInFlight = false;
-  await browserRefreshState();
-  return browserState;
+    do {
+      browserSyncAgain = false;
+      const conv = browserConvId();
+      const hole = $(".browser-hole");
+      const show = !!conv && panel === "browser" && hole && !$(".browser-view").hidden;
+      const r = show ? physicalRect(hole) : { x: 0, y: 0, w: 0, h: 0 };
+      const visible = show && r.w > 0 && r.h > 0;
+      const key = `${conv}|${visible}|${r.x},${r.y},${r.w},${r.h}`;
+      // unchanged: stay quiet, except a heartbeat every few seconds in case the native side lost it
+      if (!force && key === browserLastSent && Date.now() - browserLastSentAt < 3000) continue;
+      browserLastSent = key; browserLastSentAt = Date.now();
+      try { await post("/api/browser/bounds", { conversation: conv, ...r, visible, seq: ++browserSeq }); }
+      catch { browserLastSent = ""; browserLastSentAt = Date.now() - 2500; /* server mid-restart: retry in ~0.5s, not every tick */ }
+    } while (browserSyncAgain);
+  } finally { browserSyncRunning = false; }
 }
 
 async function browserHidePane() {
-  const conv = browserConvId();
-  if (!conv) return;
-  try { await post("/api/browser/bounds", { conversation: conv, x: 0, y: 0, w: 0, h: 0, visible: false }); } catch {}
+  browserLastSent = "";
+  await browserSync(true);
 }
 // the pane's own clicks land on it directly, but the window regains focus through this page -- a click
 // anywhere in the hole region counts as user input (the one-driver rule for browser_page)
@@ -1237,7 +1272,7 @@ async function browserOpen(url, inNewTab) {
 /** The url bar's → button: navigate the active tab (or open the pane on this url the first time). */
 async function browserGo() {
   const conv = browserConvId();
-  const url = $(".browser-url").value.trim();
+  const url = browserNormalise($(".browser-url").value);
   if (!conv || !url) return;
   browserBusy = true;
   try {
@@ -1250,13 +1285,24 @@ async function browserGo() {
   finally { browserBusy = false; }
 }
 
-async function browserReload() {
+/** Back (-1), forward (1) or reload (0) in the active tab. */
+async function browserHistory(delta) {
   const conv = browserConvId();
   if (!conv || !browserState.open) return;
   try {
-    browserState = await post("/api/browser/navigate", { conversation: conv, url: browserState.url || "" });
+    browserState = await post("/api/browser/history", { conversation: conv, delta });
     browserRenderTabs();
   } catch (e) { toast(e.message); }
+}
+const browserReload = () => browserHistory(0);
+
+/** What was typed in the url bar, made into an address: "localhost:3000" and "example.com" need a scheme. */
+function browserNormalise(text) {
+  const t = text.trim();
+  if (!t || /^[a-z][a-z0-9+.-]*:\/\//i.test(t) || /^(about|file|data):/i.test(t) || /^[a-z]:[\\/]/i.test(t)) return t;
+  if (/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i.test(t)) return "http://" + t;
+  if (/^[^\s/]+\.[a-z]{2,}(:\d+)?(\/|$)/i.test(t)) return "https://" + t;
+  return t;
 }
 
 async function browserNewTab() {
@@ -1308,6 +1354,8 @@ function initBrowserTab() {
   $(".browser-go").addEventListener("click", browserGo);
   $(".browser-url").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); browserGo(); } });
   $(".browser-reload").addEventListener("click", browserReload);
+  $(".browser-back").addEventListener("click", () => browserHistory(-1));
+  $(".browser-fwd").addEventListener("click", () => browserHistory(1));
   $(".browser-newtab").addEventListener("click", browserNewTab);
   $(".browser-close").addEventListener("click", browserClose);
   // your clicks and typing in the pane are seen too: the native pane gets them directly, but the window
@@ -1325,21 +1373,30 @@ function initBrowserTab() {
   window.addEventListener("resize", syncSoon);
   const hole = $(".browser-hole");
   if (hole && "ResizeObserver" in window) new ResizeObserver(syncSoon).observe(hole);
-  // the work panel's own drags change the hole's size too. 400ms so the pane feels live;
-  // and always while the tab is open -- the hole can move without resizing (scroll, layout reflow)
-  setInterval(() => { if (panel === "browser") browserSync(); }, 400);
+  // panel drags and layout reflow move the hole without resizing it: poll the (cheap, local) geometry; the
+  // POST only goes out when it changed. The page's url/title are read less often.
+  setInterval(() => { if (panel === "browser") browserSync(); }, 120);
+  setInterval(() => { if (panel === "browser" && !browserBusy) browserRefreshState(); }, 1500);
+  // leaving the window (minimised, another app in front) takes the pane down with it; coming back restores it
+  document.addEventListener("visibilitychange", () => browserSync(true));
+  window.addEventListener("focus", () => { if (panel === "browser") browserSync(true); });
   // switching conversations shows that conversation's own pane (or hides it if it has none)
   const origRefresh = refresh;
   refresh = async function () {
+    const before = browserConvId();
     const st = await origRefresh();
-    if (panel === "browser") browserSync();
+    if (panel === "browser") {
+      if (browserConvId() !== before) { browserState = { open: false, tabs: [], active: 0 }; browserRenderTabs(); browserEnsure(); }
+      else browserSync();
+    }
     return st;
   };
 }
 // opening the tab opens the pane on its last url (or about:blank the first time); at module level because
 // setPanel (called on every startup) refers to it before initBrowserTab() has run
 async function browserEnsure() {
-  await browserSync();
+  await browserRefreshState();
+  await browserSync(true);
   if (browserState.open || !browserConvId()) return;
   await browserOpen("");
 }

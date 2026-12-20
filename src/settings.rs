@@ -64,7 +64,9 @@ pub fn defaults() -> Value {
         // chat.engine: llama (llama-server) or strata (strata.rs, Qwen4 only); local.strata holds Strata's own options;
         // chat.vision: also load the model's picture reader, if it has one (Qwen4), so images go to it directly
         "local": {"chat": {"model": "", "device": "gpu", "ctx": 16384, "cache": "q4_0", "offload": 0, "load": "auto", "engine": "llama", "vision": false},
-                  "speech": {"device": "auto"}, "margin_mb": 400}
+                  "speech": {"device": "auto"}, "margin_mb": 400,
+                  // stop_on_exit: closing Lumilite also stops Strata (false leaves it serving; the next launch adopts it)
+                  "stop_on_exit": true}
     })
 }
 

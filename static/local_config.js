@@ -33,7 +33,7 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
   const cfg = {
     model: saved.chat?.model || "", device: saved.chat?.device || "gpu", ctx: saved.chat?.ctx || 16384,
     cache: saved.chat?.cache || "q4_0", offload: saved.chat?.offload ?? 0, speech: saved.speech?.device || "auto",
-    load: saved.chat?.load || "auto", engine: saved.chat?.engine || "llama", vision: saved.chat?.vision ?? false,
+    load: saved.chat?.load || "auto", engine: saved.chat?.engine || "llama", vision: saved.chat?.vision ?? false, stopOnExit: saved.stop_on_exit ?? true,
     strata: { workers: saved.strata?.workers ?? null, vram_reserve_mib: saved.strata?.vram_reserve_mib ?? 1024, mtp_sidecar: saved.strata?.mtp_sidecar ?? false,
       kv_mode: saved.strata?.kv_mode || "", kv_grow: saved.strata?.kv_grow ?? false, extra_args: saved.strata?.extra_args || "" },
   };
@@ -197,8 +197,13 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
           pictures and screenshots go to the model itself instead of being described by another model first
           (${o.vision_installed ? "its picture reader is downloaded" : `downloads its ${o.vision_gb} GB picture reader`}; on cards under 24 GB the
           reader runs on the processor, so it takes about 1.2 GB of RAM and no graphics memory)</label>` : "";
+    // Strata is a separate background server, so it can be left running when Lumilite closes (llama.cpp's can't)
+    const exitBox = plan?.strata?.available ? `
+        <label class="row hint"><input type="checkbox" class="lc-exit" ${cfg.stopOnExit ? "checked" : ""}> Stop Strata when Lumilite closes
+          (turn off to leave it running, so the model is already loaded next time; it keeps using its memory until you stop it
+          here or restart the PC. llama.cpp always ends with Lumilite)</label>` : "";
     box.innerHTML = `
-      <div class="lc-tunebox">${engineBox}${strataBox}${visionBox}
+      <div class="lc-tunebox">${engineBox}${strataBox}${visionBox}${exitBox}
         <label class="field"><span>Context: how much of the conversation and files it can keep in mind at once
           <b class="lc-val">${ctxLabel(cfg.ctx)} tokens</b></span>
           <input type="range" class="lc-ctx" min="0" max="${steps.length - 1}" step="1" value="${idx}">
@@ -236,6 +241,7 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
     q(box, ".lc-kv")?.addEventListener("change", (e) => { cfg.strata.kv_mode = e.target.value; dirty = true; });
     q(box, ".lc-kvgrow")?.addEventListener("change", (e) => { cfg.strata.kv_grow = e.target.checked; dirty = true; });
     q(box, ".lc-args")?.addEventListener("input", (e) => { cfg.strata.extra_args = e.target.value; dirty = true; });
+    q(box, ".lc-exit")?.addEventListener("change", (e) => { cfg.stopOnExit = e.target.checked; changed(false); });
     q(box, ".lc-vision")?.addEventListener("change", (e) => { cfg.vision = e.target.checked; changed(true); });
     const off = q(box, ".lc-off");
     off?.addEventListener("input", () => {
@@ -447,7 +453,7 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
     if (!dirty) return;
     const strata = Object.fromEntries(Object.entries(cfg.strata).filter(([, v]) => v != null));
     await post("/api/local/config", { chat: { model: cfg.model, device: cfg.device, ctx: cfg.ctx, cache: cfg.cache, offload: cfg.offload, load: cfg.load, engine: cfg.engine, vision: cfg.vision },
-      speech: { device: cfg.speech }, strata });
+      speech: { device: cfg.speech }, strata, stop_on_exit: cfg.stopOnExit });
     dirty = false;
   }
 

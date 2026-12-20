@@ -608,6 +608,7 @@ body.sessions-closed .sessions { margin-left: -236px; opacity: 0; pointer-events
 .browser-bar { flex: none; display: flex; gap: 6px; align-items: center; padding: 6px 8px; border-bottom: 1px solid var(--line); }
 .browser-url { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 7px; background: var(--panel-2); color: inherit; padding: 4px 9px; font: inherit; font-size: 12.5px; }
 .browser-bar button { flex: none; font-size: 12px; padding: 3px 10px; border-radius: 6px; }
+.browser-bar .browser-back, .browser-bar .browser-fwd { font-size: 14px; padding: 3px 8px; }
 .browser-bar .browser-go { font-size: 15px; font-weight: 600; padding: 5px 16px; }
 .browser-tabs { flex: none; display: flex; gap: 4px; align-items: center; max-width: 45%; overflow-x: auto; scrollbar-width: thin; }
 .browser-tab { flex: none; display: flex; align-items: center; gap: 6px; max-width: 140px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel-2); color: inherit; font-size: 12px; cursor: pointer; }

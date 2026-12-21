@@ -273,7 +273,10 @@ export function createRoom(canvas, { colors, getAnalyser }) {
     vrm.scene.updateMatrixWorld(true);
     const headBone = vrm.humanoid.getNormalizedBoneNode("head");
     bodyHeight = headBone ? headBone.getWorldPosition(new THREE.Vector3()).y + 0.17 : 1.5;
-    if (vrm.lookAt) vrm.lookAt.target = camera;
+    // The eyes are aimed by eye_aim.js at the end of the frame (aimEyes), not by three-vrm's lookAt:
+    // its range map shrinks the gaze, and written inside vrm.update() after the aim it would override the
+    // counter-rotation that keeps her gaze put while her head moves (the eyes riding the head instead).
+    if (vrm.lookAt) { vrm.lookAt.autoUpdate = false; vrm.lookAt.target = null; }
     try { face = createFace({ vrm }); } catch (e) { face = null; console.warn("face:", e); }
     try { eyeAim = createEyeAim(); } catch (e) { eyeAim = null; console.warn("eye aim:", e); }
     baseMotion = createAvatarAnimator({ THREE, vrm, camera, api, gaze });

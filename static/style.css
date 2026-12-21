@@ -78,6 +78,7 @@ code, pre { font-family: var(--mono); }
 .seg button.on { background: var(--accent-soft); color: var(--accent-ink); }
 .settings-btn, .room-toggle { flex: none; }
 .room-toggle[aria-pressed="true"] { color: var(--accent-ink); border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.room-toggle[aria-pressed="true"], .depth-toggle[aria-pressed="true"] { color: var(--accent-ink); border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
 @media (max-width: 1180px) { .topbar .pill-label { display: none; } }
 @media (max-width: 980px) { .ws-branch, .settings-btn .pill-value, .room-toggle .pill-value, .state-text { display: none !important; } .topbar { gap: 8px; } }
 @media (max-width: 760px) { .git-pill .pill-value, .brain-pill .pill-value { display: none; } }

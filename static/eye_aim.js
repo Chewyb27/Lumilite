@@ -45,7 +45,12 @@ export function resetEyeAim(st) { st.dir = null; st.rest = null; }
 // stops the mapping saturating near the edges (the old world-bearing geometry pinned the eyes at the
 // clamp for any motion once the cursor went past ~60% of the screen, which read as a snap -- user
 // feedback, 17 Dec). Smoothed here so even a fast pointer move eases rather than jumps.
-const CURSOR_SMOOTH_TAU = 0.12;   // seconds
+// 0.05 s: quick, the way eyes jump to something that moves, while a fast pointer still eases rather than jumps (it was
+// 0.12 s, and another 0.12 s in app.js on top: her eyes visibly lagged the cursor -- user, 2026-12-17)
+const CURSOR_SMOOTH_TAU = 0.05;   // seconds
+// The eyes reach their limit this far toward the screen's edge (0..1 from the centre), not only at the very edge
+// pixel: the canvas edge sits under the top bar and the dock, so the full turn was never reached (user, 2026-12-17).
+const CURSOR_FULL_AT = 0.85;
 const _cursor = { x: 0.5, y: 0.5, ready: false };
 // Reset for a fresh avatar (createEyeAim's caller can resetEyeAim() this too).
 export function resetCursorSmoothing() { _cursor.ready = false; }
@@ -56,7 +61,7 @@ function aimCursorNdc(c, want, dt) {
   _cursor.y += (c.y - _cursor.y) * k;
   _cursor.ready = true;
   const roll = (u, limit) => {
-    const t = u * 2 - 1;                       // -1..1
+    const t = Math.max(-1, Math.min(1, (u * 2 - 1) / CURSOR_FULL_AT));   // -1..1, full turn near the edge
     const s = Math.sign(t) * Math.sqrt(Math.abs(t));   // soft at centre, gentle at edges
     return s * limit;
   };

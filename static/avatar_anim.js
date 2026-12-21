@@ -334,9 +334,8 @@ export function createAvatarAnimator({ THREE, vrm, camera, api, gaze = null }) {
   const eyeAdd = new Map([["leftEye", new THREE.Quaternion()], ["rightEye", new THREE.Quaternion()]]);
   let eyeAdded = false;
   let blinkAt = 2, blinkT = -1, lastLevel = 0, beatCool = 0, idleSince = 0, habitAt = 40 + Math.random() * 40, nextIdleSwap = 25;
-  const mouth = { aa: 0, ih: 0, ou: 0 };
 
-  function update(dt, { level = 0, freq = null, binHz = 187 } = {}) {
+  function update(dt, { level = 0, eyes = null, speaking = false } = {}) {
     t += dt;
     for (const [n, b] of touched) b.quaternion.copy(saved.get(n));
     if (base || oneShot) mixer.update(dt);
@@ -394,8 +393,13 @@ export function createAvatarAnimator({ THREE, vrm, camera, api, gaze = null }) {
     tilt += (tiltGoal - tilt) * (1 - Math.exp(-dt * 4));
     const neck = bone("neck");
     const w = oneShot ? 0.4 : 1;    // a clip that moves the head itself gets less on top
-    if (neck) add(neck, look.pitch * 0.4 * w + nod * 0.03, look.yaw * 0.4 * w, tilt * 0.5);
-    if (head) add(head, look.pitch * 0.6 * w + nod * 0.05, look.yaw * 0.6 * w, tilt * 0.5);
+    // The head follows the eye life's look-away a little way (Lumi's lookAwayHeadQuat): a person's eyes leave
+    // first and the head comes along. Eyes on the person she talks to hold the head straighter; the thinking
+    // aversion carries more of the head.
+    const k = eyes ? (eyes.mode === "think" ? 0.8 : eyes.mode === "contact" ? 0.5 : 0) : 0;
+    const macroYaw = eyes?.macroYaw ?? 0, macroPitch = eyes?.macroPitch ?? 0;
+    if (neck) add(neck, look.pitch * 0.4 * w + nod * 0.03 - macroPitch * 0.5 * k, look.yaw * 0.4 * w + macroYaw * 0.5 * k, tilt * 0.5);
+    if (head) add(head, look.pitch * 0.6 * w + nod * 0.05 - macroPitch * k, look.yaw * 0.6 * w + macroYaw * k, tilt * 0.5);
     // last of the bones: arms out of the hips and the outfit
     clearArms(dt);
 
@@ -407,30 +411,8 @@ export function createAvatarAnimator({ THREE, vrm, camera, api, gaze = null }) {
       if (blinkT >= 0) { blinkT += dt; bv = Math.sin(Math.min(1, blinkT / 0.16) * Math.PI); if (blinkT > 0.16) blinkT = -1; }
       expr.setValue("blink", bv);
     }
-    // the mouth follows the voice: open with the level, rounder for low sounds, wider for high ones
-    let low = 0, high = 0;
-    if (freq && level > 0.02) {
-      const band = (a, b) => { let s = 0, n = 0; for (let i = Math.floor(a / binHz); i <= Math.min(freq.length - 1, Math.floor(b / binHz)); i++) { s += freq[i]; n++; } return n ? s / n / 255 : 0; };
-      low = band(150, 600); high = band(1800, 4000);
-    }
-    // the mouth follows the voice envelope: open fast, close even faster, and drop to zero the moment the level
-    // goes quiet (a held mid-level would keep it sagging open between words)
-    const kk = 1 - Math.exp(-dt * 45);
-    const kc = 1 - Math.exp(-dt * 110);
-    const step = (cur, goal) => cur + (goal - cur) * (goal > cur ? kk : kc);
-    const gate = level > 0.05 ? 1 : 0;
-    // aa / ou / ih compete for the same mouth, so take the dominant shape only; running all three together is
-    // what stretched the mouth wide open
-    let aa = gate * Math.min(1, level * 1.6);
-    const ouW = low > high * 1.6 ? 0.6 : 0;
-    const ihW = high > low * 0.8 ? 0.5 : 0;
-    let ou = gate * level * ouW, ih = gate * level * ihW;
-    const total = aa + ou + ih;
-    if (total > 1) { const k = 1 / total; aa *= k; ou *= k; ih *= k; }
-    mouth.aa = step(mouth.aa, aa);
-    mouth.ou = step(mouth.ou, ou);
-    mouth.ih = step(mouth.ih, ih);
-    for (const [k, v] of Object.entries(mouth)) if (has(k)) expr.setValue(k, v);
+    // The mouth is face.js's (vowel-shaped visemes from the voice's spectrum); this layer used to drive aa/ou/ih
+    // from a crude band guess on top, which fought it and stretched the mouth wide. It only keeps the smile now.
     smile = Math.max(0, smile - dt * 0.35);
     if (has("happy")) expr.setValue("happy", Math.min(1, smile) * 0.7);
 

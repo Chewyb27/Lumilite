@@ -21,9 +21,10 @@
 
 import * as THREE from "three";
 import { createAvatarAnimator } from "./avatar_anim.js";
-import { createFace } from "./face.js";
+import { createFace, vowelFeatures } from "./face.js";
 import { createEyeAim, aimEyes, resetEyeAim } from "./eye_aim.js";
 import { createToonLook } from "./toon_look.js";
+import { startHeadTracking, createParallaxView } from "./headtrack.js";
 import { api } from "./api.js";
 
 const GRID_RADIUS = 2.6;
@@ -202,6 +203,7 @@ export function createRoom(canvas, { colors, getAnalyser }) {
   let state = "idle", thinkingBlend = 0, rippleColor = null, rippleStart = 0;
   const clock = new THREE.Clock();
   let freq = null;
+  let td = null;   // the analyser's time-domain data (voiceLevel's RMS)
   let freqDb = null;   // the same analyser's frequency data in dB (for face.js's vowel shaping)
   const visColor = new THREE.Color();
 
@@ -210,8 +212,35 @@ export function createRoom(canvas, { colors, getAnalyser }) {
   // the face (face.js): moods, blinks, brows, eye life -- and the eyes' aim in the world (eye_aim.js), aimed
   // after the animator's head work. Both stay null when the face can't drive them.
   let face = null, eyeAim = null;
-  const gaze = { point: null, yawLimit: 5, pitchLimit: 3.5 };   // eye_aim: where the eyes hold while she looks at the camera
+  const gaze = { point: null, yawLimit: 5, pitchLimit: 3.5, lag: 0.001 };   // eye_aim: where the eyes hold while she looks at the camera
   let eyePitch = 0;   // the last frame's eye pitch (bone degrees), for the lids to follow
+  // Cursor tracking (Lumi's): her eyes follow the pointer anywhere on the page, in the room canvas's own
+  // normalized coords (0..1, y down). The rect is cached, not read per move (getBoundingClientRect forces a
+  // synchronous layout reflow, and mousemove fires far above 60/s). Touch and a pointer that leaves the page
+  // switch it off -- she looks straight ahead again rather than staring at where it exited.
+  const cursor = { x: 0.5, y: 0.5, active: false, at: 0 };
+  let canvasRect = null;
+  const cursorClamp01 = (v) => Math.min(1, Math.max(0, v));
+  window.addEventListener("pointermove", (e) => {
+    if (e.pointerType === "touch") return;
+    if (!canvasRect || !canvasRect.width || !canvasRect.height) canvasRect = canvas.getBoundingClientRect();
+    const rect = canvasRect;
+    if (!rect || !rect.width || !rect.height) return;
+    cursor.x = cursorClamp01((e.clientX - rect.left) / rect.width);
+    cursor.y = cursorClamp01((e.clientY - rect.top) / rect.height);
+    cursor.active = true;
+    cursor.at = performance.now();
+  }, { passive: true });
+  document.addEventListener("mouseout", (e) => { if (!e.relatedTarget && !e.toElement) cursor.active = false; });
+  window.addEventListener("blur", () => { cursor.active = false; });
+  // The view swings around her head as the viewer moves their own head (headtrack.js): she holds still on
+  // screen and the room turns behind her. Off every load; the camera only runs while it is on.
+  const parallaxFocus = new THREE.Vector3();
+  const parallaxView = createParallaxView(camera, () => {
+    const head = vrm?.scene.visible && vrm.humanoid?.getNormalizedBoneNode("head");
+    return head ? head.getWorldPosition(parallaxFocus) : goal.target;
+  });
+  let headTracking = null;
   // something that takes over the avatar's motion (Lumi's own body, lumi_link.js): wrap(base) -> an animator
   let motionWrap = null, baseMotion = null;
   function wrapMotion() {
@@ -511,14 +540,13 @@ export function createRoom(canvas, { colors, getAnalyser }) {
     // the analyser's default smoothing (0.8) keeps energy alive well past the end of a word, which is why the
     // mouth never shut between words; the mouth needs the true envelope, the visualizer bars don't mind
     if (an.smoothingTimeConstant > 0.5) an.smoothingTimeConstant = 0.45;
-    if (!freq || freq.length !== an.frequencyBinCount) freq = new Uint8Array(an.frequencyBinCount);
-    an.getByteFrequencyData(freq);
-    binHz = an.context.sampleRate / an.fftSize;
-    // only the speech band (roughly 150 Hz - 3 kHz): the whole-spectrum average kept low rumble alive between words
-    let s = 0, n = 0;
-    const lo = Math.max(1, Math.floor(150 / binHz)), hi = Math.min(freq.length - 1, Math.floor(3000 / binHz));
-    for (let i = lo; i <= hi; i++) { s += freq[i]; n++; }
-    return Math.min(1, (s / Math.max(1, n)) / 90);
+    // Lumi's level: time-domain RMS * 6 (app.js _rmsOf). face.js's vowel medians and emphasis thresholds were
+    // calibrated on it; a spectral-band average reads different and the shapes drift off.
+    if (!td || td.length !== an.fftSize) td = new Uint8Array(an.fftSize);
+    an.getByteTimeDomainData(td);
+    let sum = 0;
+    for (let i = 0; i < td.length; i++) { const v = (td[i] - 128) / 128; sum += v * v; }
+    return Math.min(1, Math.sqrt(sum / td.length) * 6);
   }
 
   function resize() {
@@ -577,25 +605,49 @@ export function createRoom(canvas, { colors, getAnalyser }) {
     // the avatar: avatar_motion.js poses it for what the agent is doing, then the arms come out of the body
     if (vrm) {
       level += ((an ? voiceLevel() : 0) - level) * Math.min(1, delta * 18);
-      const gazeMode = face?.gazeMode ?? "rest";
-      motion?.update(delta, { level, freq: an ? freq : null, binHz, speaking: !!an, gazeMode });
+      // Where she looks (Lumi's updateIdleLook, simplified to the states this window has). Talking: head and
+      // eyes on the camera. Thinking, not speaking: the eyes drop away (eye_life's think mode) and the head
+      // follows a little. Otherwise: the cursor when it is fresh and moving, the camera between times. The
+      // head itself stays the animator's business; the eyes are aimed at the end of the frame (eye_aim).
+      const cursorFresh = cursor.active && performance.now() - cursor.at < 4000;
+      let gazeMode = "rest";
+      if (an) {
+        gaze.point = null;                       // eyes on the camera, held while her head moves
+        gaze.yawLimit = 5; gaze.pitchLimit = 3.5; gaze.lag = 0.001;
+        gazeMode = "contact";
+      } else if (state === "thinking" || state === "working" || state === "waiting") {
+        gaze.point = null;                       // nowhere in particular: the look-away is the face's eye life
+        gaze.yawLimit = 5; gaze.pitchLimit = 3.5; gaze.lag = 0.001;
+        gazeMode = "think";
+      } else if (cursorFresh) {
+        gaze.point = null;
+        gaze.cursorNdc = cursor;                 // eye_aim: soft on-screen mapping, smoothed once
+        gaze.yawLimit = 7; gaze.pitchLimit = 5;
+        gazeMode = "busy";
+      } else {
+        gaze.point = null;
+        gaze.yawLimit = 5; gaze.pitchLimit = 3.5; gaze.lag = 0.001;
+        gazeMode = "rest";
+      }
       // the face rides the voice's vowel shape (the analyser's frequency data, in dB, for the front/round guess)
       let vowel = null;
       if (an) {
         if (!freqDb || freqDb.length !== an.frequencyBinCount) freqDb = new Float32Array(an.frequencyBinCount);
-        try { vowel = vowelFeatures(an); } catch { /* analyser not connected yet */ }
+        vowel = vowelFeatures(an);   // null without an analyser; the smoothing is its own
       }
+      // the face first: its eye life produces this frame's look-away, which the head follows a little
       face?.update(delta, { mouth: level, vowel, speaking: !!an, gazeMode, eyePitch });
+      motion?.update(delta, { level, speaking: !!an, gazeMode, eyes: face?.eyes ?? null });
       // the eyes hold their point while the head moves (the last thing that touches them)
       if (face && eyeAim) {
-        aimEyes(vrm, eyeAim, { ...gaze, point: gaze.point }, face.eyes, delta, motion?.added);
+        aimEyes(vrm, eyeAim, gaze, face.eyes, delta, motion?.added);
         eyePitch = eyeAim.pitch;
       } else eyePitch = face?.eyes.pitch || 0;
       vrm.update(delta);
     }
     updateOrbit(delta);
     if (vrm && (shadowFlip = !shadowFlip)) renderer.shadowMap.needsUpdate = true;
-    look.draw(camera, () => renderer.render(scene, camera));
+    parallaxView.render(() => look.draw(camera, () => renderer.render(scene, camera)));
   }
   resize();
   raf = requestAnimationFrame(frame);
@@ -650,6 +702,20 @@ export function createRoom(canvas, { colors, getAnalyser }) {
     get face() { return face; },
     get eyes() { return face?.eyes ?? null; },
     setGazePoint(p) { gaze.point = p || null; if (eyeAim) resetEyeAim(eyeAim); },
+    // Depth (head tracking): the camera swings the view around her as the viewer moves their own head.
+    // The video never leaves this device. Returns false when the camera can't run, with the reason.
+    async toggleDepth() {
+      if (headTracking) { headTracking.stop(); headTracking = null; parallaxView.setHead(); return true; }
+      if (!navigator.mediaDevices?.getUserMedia) return "needs an HTTPS address -- this page was opened over plain HTTP";
+      try {
+        headTracking = await startHeadTracking({
+          onHead: (h) => parallaxView.setHead(h),
+          onLost: () => parallaxView.setHead(),
+          onError: (e) => { headTracking = null; parallaxView.setHead(); throw new Error(e); },
+        });
+        return true;
+      } catch (e) { headTracking = null; return e?.name === "NotAllowedError" ? "camera blocked -- allow it for this site" : `camera error: ${e?.message || e}`; }
+    },
     get gazeMode() { return face?.gazeMode ?? null; },
     destroy() { stopped = true; removeAvatar(); look.dispose(); renderer.dispose(); },
   };

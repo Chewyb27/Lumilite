@@ -198,7 +198,7 @@ export async function playAudio(arrayBuffer, text = "") {
     playingSrc = src;
     voiceControls();
     app.room?.speak(text, buf.duration);
-    app.room?.face?.sentence?.(text);
+    app.room?.face?.sentence?.(text);   // the line colours her face while it plays: question, laugh, ponder...
     src.onended = () => {
       speakingNow--;
       if (playingSrc === src) playingSrc = null;
@@ -213,6 +213,19 @@ const liveAnalyser = () => (speakingNow > 0 ? analyser : null);
 
 // the room's face controller (face.js) when an avatar is loaded: mood, sentence accents, eye life
 export const avatarFace = () => app.room?.face ?? null;
+
+// Depth (head tracking, headtrack.js): the view swings around her as the viewer moves their own head. Off
+// every load; the camera only runs while it is on and the video never leaves this device.
+const depthBtn = document.querySelector(".depth-toggle");
+if (depthBtn) {
+  depthBtn.addEventListener("click", async () => {
+    depthBtn.disabled = true;
+    const r = await app.room?.toggleDepth?.();
+    depthBtn.setAttribute("aria-pressed", r ? "true" : "false");
+    if (r !== true) toast(typeof r === "string" ? r : "Depth needs the character view", 9000);
+    depthBtn.disabled = false;
+  });
+}
 
 // ---------------------------------------------------------------- look: palette, room, mind map
 export function applyLook(settings) {

@@ -1026,7 +1026,7 @@ mod tests {
             // 64 hex = sha256; 40 = an HF LFS oid, which model_fetch can check when the download names it (the file
             // isn't hashed locally)
             assert!(m.sha256.len() == 64 || m.sha256.len() == 40, "{}", m.id);
-            assert!(m.api_name.contains("qwen3") || m.api_name.contains("qwen4"), "{} must be recognised as a native-thinking model by llm.rs", m.id);
+            assert!(m.api_name.contains("qwen3") || m.api_name.contains("qwen4") || m.api_name.contains("nemochonk"), "{} must be recognised as a native-thinking model by llm.rs", m.id);
         }
     }
 }

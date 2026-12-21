@@ -337,7 +337,7 @@ impl Client {
     /// tool calls written as text), so they get no prompted thought: their reasoning is shown instead.
     pub fn thinks_natively(&self) -> bool {
         let m = self.model.to_lowercase();
-        ["glm", "deepseek", "qwen3", "qwen4", "kimi", "minimax", "gpt-oss", "nemotron"].iter().any(|k| m.contains(k))
+        ["glm", "deepseek", "qwen3", "qwen4", "kimi", "minimax", "gpt-oss", "nemotron", "nemochonk"].iter().any(|k| m.contains(k))
     }
 
     /// What this model takes in thinking levels, read from the model where possible (think.rs).

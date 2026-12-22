@@ -160,8 +160,9 @@ mod window {
     use crate::browser;
 
     pub fn run(url: &str, debug: bool) -> Result<(), String> {
-        // the page's title (the companion's name) becomes the window's, through the event loop
-        let event_loop = EventLoopBuilder::<String>::with_user_event().build();
+        // user events: Some(title) when the page's title (the companion's name) changes, None to wake the loop for a
+        // queued Browser tab command
+        let event_loop = EventLoopBuilder::<Option<String>>::with_user_event().build();
         let proxy = event_loop.create_proxy();
         #[allow(unused_mut)]
         let mut wb = WindowBuilder::new()
@@ -190,6 +191,10 @@ mod window {
         let origin = url.split("/#").next().unwrap_or("").to_string();
         // the Browser tab's pane: one native child webview per conversation (src/browser.rs). Built hidden, on
         // demand; the frontend reports its rect on every layout change.
+        let waker = std::sync::Mutex::new(event_loop.create_proxy());
+        browser::set_waker(move || {
+            let _ = waker.lock().unwrap().send_event(None);
+        });
         browser::init()?;
         // the pane's webview is built on this thread (build_as_child needs the window handle; WebView is !Send),
         // so window::run hands it over here rather than cloning it
@@ -209,7 +214,7 @@ mod window {
                 }
             })
             .with_document_title_changed_handler(move |title: String| {
-                let _ = proxy.send_event(title);
+                let _ = proxy.send_event(Some(title));
             })
             .with_new_window_req_handler(|to: String, _features| {
                 crate::sys::open_url(&to);
@@ -219,14 +224,13 @@ mod window {
             .map_err(|e| e.to_string())?;
         let mut webview = Some(webview);
         // the Browser tab's webview commands are applied on this thread (WebView is !Send). The loop pumps
-        // on a 20ms timer so commands queued from the HTTP server come back promptly even when no window
-        // event arrives; browser::nudge() wakes it sooner (see browser::wire_signal).
+        // on a 20ms timer while a pane is open, and a queued command wakes it at once (browser::set_waker).
         event_loop.run(move |event, _, control_flow| {
             *control_flow = ControlFlow::Wait;
             browser::pump_webview();
             *control_flow = browser::webview_control_flow();
             match event {
-                Event::UserEvent(title) => window.set_title(&title),
+                Event::UserEvent(Some(title)) => window.set_title(&title),
                 Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
                     browser::shutdown();
                     webview.take();

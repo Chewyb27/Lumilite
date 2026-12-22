@@ -214,7 +214,6 @@ pub fn init() -> Result<(), String> {
     let (wtx, wrx) = mpsc::channel::<Cmd>();
     *WEBVIEW_QUEUE.get_or_init(|| Mutex::new(None)).lock().unwrap() = Some(wrx);
     *WEBVIEW_SENDER.get_or_init(|| Mutex::new(None)).lock().unwrap() = Some(wtx);
-    wire_signal();
     Ok(())
 }
 
@@ -260,12 +259,14 @@ fn registry_pump(rx: mpsc::Receiver<Cmd>) {
                 if let Some(tx) = WEBVIEW_SENDER.get().and_then(|s| s.lock().unwrap().clone()) {
                     let _ = tx.send(Cmd::Bounds { conversation, x, y, w, h, visible, seq });
                 }
+                nudge();
             }
             other => {
                 // hand back to the event loop through the webview queue (installed by window::run)
                 if let Some(tx) = WEBVIEW_SENDER.get().and_then(|s| s.lock().unwrap().clone()) {
                     let _ = tx.send(other);
                 }
+                nudge();
             }
         }
     }
@@ -975,17 +976,14 @@ mod hl {
 // webview queue plumbing (kept as statics so the Browser struct stays plain data)
 static WEBVIEW_QUEUE: OnceLock<Mutex<Option<mpsc::Receiver<Cmd>>>> = OnceLock::new();
 static WEBVIEW_SENDER: OnceLock<Mutex<Option<mpsc::Sender<Cmd>>>> = OnceLock::new();
-/// Wakes the event loop when a command is queued: the loop pumps on a 20ms timer, but a signal makes an
-/// open/navigate reply come back at once instead of after the tick. Without either, an idle loop never
-/// pumps -- and the HTTP request that queued the command is blocked waiting for that very reply.
-static WEBVIEW_SIGNAL: OnceLock<std::sync::mpsc::SyncSender<()>> = OnceLock::new();
+/// Wakes the event loop (installed by window::run). With no pane open the loop has no 20ms tick and sleeps until an
+/// event arrives, while the HTTP request that queued a command waits for its reply.
+#[cfg(feature = "ui")]
+static WAKER: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 
 #[cfg(feature = "ui")]
-pub fn wire_signal() {
-    WEBVIEW_SIGNAL.get_or_init(|| {
-        let (tx, _rx) = std::sync::mpsc::sync_channel::<()>(64);
-        tx
-    });
+pub fn set_waker(wake: impl Fn() + Send + Sync + 'static) {
+    let _ = WAKER.set(Box::new(wake));
 }
 
 /// Whether the event loop should wake itself soon (a pane exists and may still need pumping): a 20ms
@@ -999,23 +997,11 @@ pub fn webview_control_flow() -> tao::event_loop::ControlFlow {
     if any { tao::event_loop::ControlFlow::WaitUntil(std::time::Instant::now() + std::time::Duration::from_millis(20)) } else { tao::event_loop::ControlFlow::Wait }
 }
 
-/// Nudge the event loop to pump now.
-// WM_NULL posted to the app window: wakes tao's event loop with a no-op event (its WM_USER is 0x0400+;
-// 0x0000 is safe -- tao ignores unknown messages).
-unsafe extern "system" {
-    fn PostMessageW(hwnd: *mut core::ffi::c_void, msg: u32, wParam: isize, lParam: isize) -> i32;
-}
-
-/// Wake the event loop with a real window event: the signal channel alone is only ever *checked* after
-/// an event arrives, and try_send fails silently once its buffer is full -- with nothing arriving the
-/// loop would sleep forever between ticks.
-pub fn nudge() {
-    #[cfg(feature = "ui")]
-    {
-        let hwnd = window_hwnd();
-        if !hwnd.is_null() {
-            unsafe { PostMessageW(hwnd, 0x0000, 0, 0); }
-        }
+/// Make the event loop pump now. A real tao user event: a posted WM_NULL does not wake its callback.
+#[cfg(feature = "ui")]
+fn nudge() {
+    if let Some(wake) = WAKER.get() {
+        wake();
     }
 }
 
@@ -1023,9 +1009,8 @@ impl Browser {
     fn send(&self, cmd: Cmd) {
         let q = self.queue.lock().unwrap();
         if let Some(tx) = q.as_ref() {
-            let _ = tx.send(cmd);
+            let _ = tx.send(cmd); // registry_pump wakes the event loop once it has forwarded this
         }
-        nudge();
     }
 }
 /// Build a wry::Rect from physical pixels. Physical on purpose: the frontend already measured in physical
@@ -1039,22 +1024,10 @@ fn rect(x: u32, y: u32, w: u32, h: u32) -> wry::Rect {
     }
 }
 
-// The window handle is shared across threads: nudge() (called from the HTTP server thread) needs it to
-// post WM_NULL. The Window itself is !Sync, so only the raw HWND is stored globally -- safe because
-// it is set once before the event loop starts and lives for the process lifetime.
-#[cfg(feature = "ui")]
-static WINDOW_HWND: std::sync::atomic::AtomicPtr<std::ffi::c_void> = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
-
 /// window::run hands its window handle over once, before the loop starts.
 #[cfg(feature = "ui")]
 pub fn set_window_handle(window: &tao::window::Window) {
-    use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    if let Ok(h) = window.window_handle() {
-        if let RawWindowHandle::Win32(h) = h.as_raw() {
-            WINDOW_HWND.store(h.hwnd.get() as *mut _, std::sync::atomic::Ordering::Release);
-        }
-    }
-    // also store the typed reference for build_pane (event loop thread only)
+    // for build_tab (event loop thread only)
     WINDOW_REF.with(|h| *h.borrow_mut() = Some(window));
 }
 
@@ -1069,10 +1042,6 @@ fn window_handle() -> Option<&'static tao::window::Window> {
     WINDOW_REF.with(|h| unsafe { (*h.borrow()).as_ref().map(|w| &**w as *const _) }.map(|w| unsafe { &*w }))
 }
 
-#[cfg(feature = "ui")]
-fn window_hwnd() -> *mut std::ffi::c_void {
-    WINDOW_HWND.load(std::sync::atomic::Ordering::Acquire)
-}
 // ---------------------------------------------------------------- the endpoints' view
 
 /// Open (or reuse) the pane for a conversation. Returns its state.
@@ -1123,12 +1092,7 @@ pub fn navigate(conversation: &str, url: &str) -> Result<Value, String> {
         Ok(Ok(u)) => u,
         _ => String::new(),
     };
-    let mut inner = instance().inner.lock().unwrap();
-    if let Some(e) = inner.panes.get_mut(conversation) {
-        if let Some(t) = e.tabs.get_mut(e.active) {
-            t.url = url;
-        }
-    }
+    set_active_url(conversation, url);
     Ok(state_of(conversation))
 }
 
@@ -1211,14 +1175,20 @@ pub fn state(conversation: &str) -> Result<Value, String> {
     let (tx, rx) = mpsc::channel();
     instance().send(Cmd::Url { conversation: conversation.to_string(), reply: tx });
     if let Ok(Ok(u)) = rx.recv_timeout(std::time::Duration::from_secs(3)) {
-        let mut inner = instance().inner.lock().unwrap();
-        if let Some(e) = inner.panes.get_mut(conversation) {
-            if let Some(t) = e.tabs.get_mut(e.active) {
-                t.url = u;
-            }
-        }
+        set_active_url(conversation, u);
     }
     Ok(state_of(conversation))
+}
+
+/// Record the active tab's url. The registry lock is released on return: state_of() takes it again, and holding
+/// it across that call would hang this thread for good, then the event loop (the whole window) behind it.
+fn set_active_url(conversation: &str, url: String) {
+    let mut inner = instance().inner.lock().unwrap();
+    if let Some(e) = inner.panes.get_mut(conversation) {
+        if let Some(t) = e.tabs.get_mut(e.active) {
+            t.url = url;
+        }
+    }
 }
 
 fn state_of(conversation: &str) -> Value {
@@ -1278,5 +1248,41 @@ pub fn shutdown() {
     let inner = instance().inner.lock().unwrap();
     for c in inner.panes.keys().cloned().collect::<Vec<_>>() {
         instance().send(Cmd::Close { conversation: c });
+    }
+}
+
+#[cfg(all(test, feature = "ui"))]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// navigate() must return and leave the registry unlocked: the event loop takes the same lock on every pass,
+    /// so a request that keeps it freezes the window.
+    #[test]
+    fn navigate_releases_the_registry() {
+        const URL: &str = "http://localhost:8767/";
+        init_registry().unwrap();
+        // stands in for the event loop: answers the commands navigate() waits on
+        let (wtx, wrx) = mpsc::channel::<Cmd>();
+        *WEBVIEW_SENDER.get_or_init(|| Mutex::new(None)).lock().unwrap() = Some(wtx);
+        std::thread::spawn(move || {
+            while let Ok(cmd) = wrx.recv() {
+                match cmd {
+                    Cmd::Navigate { reply, .. } => { let _ = reply.send(Ok(())); }
+                    Cmd::Url { reply, .. } => { let _ = reply.send(Ok(URL.into())); }
+                    _ => {}
+                }
+            }
+        });
+        instance().inner.lock().unwrap().panes.insert("navtest".into(), PaneState {
+            conversation: "navtest".into(),
+            tabs: vec![TabState { id: "t1".into(), url: "about:blank".into(), title: String::new() }],
+            ..Default::default()
+        });
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || { let _ = tx.send(navigate("navtest", URL)); });
+        let st = rx.recv_timeout(Duration::from_secs(5)).expect("navigate() never returned: it deadlocked").unwrap();
+        assert_eq!(st["url"], URL);
+        assert!(instance().inner.try_lock().is_ok());
     }
 }

@@ -5,11 +5,11 @@
 //! once chosen while she's active; until then she uses the shared ones. Everything else is shared (keys, approvals,
 //! git level, camera, animations, Discord).
 //!
-//! Five come with the app: Reina (red, white and black), Neri (light blue, teal and green), Ember (white, brown and
-//! orange), Evan (blue) and Vire (pale gold), each with a personality to start from and a voice description in the
+//! Six come with the app: Reina (red, white and black), Neri (light blue, teal and green), Ember (white, brown and
+//! orange), Rowan (deep teal and mint), Evan (blue) and Vire (pale gold), each with a personality to start from and a voice description in the
 //! same family. The voice itself is assets\voices\<id>.wav, designed from that description with the voice designer,
-//! and Reina, Neri and Ember come with their avatars too (assets\avatars\<id>.vrm), worn from the start. A preset
-//! without them (Evan, Vire) starts with only the description. Setup's Name stage picks which one is active (or makes
+//! and Reina, Neri, Ember and Rowan come with their avatars too (assets\avatars\<id>.vrm), worn from the start. A
+//! preset without one or the other (Rowan's voice; Evan and Vire, both) starts with only the description. Setup's Name stage picks which one is active (or makes
 //! a character of your own); the others stay in the top bar's menu. Ember was called Mika until 2026-11-28; an install
 //! that has her is moved over once (ensure()).
 //!
@@ -80,6 +80,19 @@ stays calm when things break, and points out risks gently instead of lecturing. 
 else missed. Short, plain answers, no fuss and no hype, with a dry, low-key humour. Finds comfort in tidy code and the little things.",
         voice: "a 19 year old girl, a soft, calm and slightly low voice, quiet and understated but gentle, with a very subtle british accent",
         fish_reference_id: "0a99099e80e54e3a90fc9ee26260cd2d",
+    },
+    Preset {
+        id: "rowan",
+        name: "Rowan",
+        tagline: "Always looking for what's next.",
+        palette: "rowan",
+        pronouns: "she/her",
+        personality: "Curious, adventurous and cheerful: a free spirit with a sharp mind and a thirst for knowledge. Treats an \
+unfamiliar codebase like somewhere new to explore, follows the interesting thread, and brings back what she found. Never backs \
+down from a hard problem; tries things, learns from what breaks, and keeps the energy up. Upbeat and direct without the hype, \
+and she looks before she leaps when something can't be undone. Likes to end by pointing at what's worth exploring next.",
+        voice: "a 19 year old girl, a bright, lively and confident voice, cheerful and full of curiosity, with a very subtle british accent",
+        fish_reference_id: "",
     },
     Preset {
         id: "evan",

@@ -110,9 +110,10 @@ avatar and the bar show the agent's state and nothing else.
 settings (`CHAR_KEYS`: name, pronouns, personality seed, palette, avatar, tagline; and voice reference / design prompt
 / Fish id) live in character.json and are laid over the shared settings.json by `settings::load`; `settings::update`
 sends them back to her file. `paths::mind_dir()` and `paths::char_sub()` follow the active character
-(`<data>\active_character`). Five presets (Reina, Neri, Ember, Evan, Vire) are made once each (`characters_made`, so an
+(`<data>\active_character`). Six presets (Reina, Neri, Ember, Rowan, Evan, Vire) are made once each (`characters_made`, so an
 existing install gains a new preset once); their voices are `assets\voices\<id>.wav` where one has been designed, and
-Reina, Neri and Ember wear `assets\avatars\<id>.vrm` from the start (Evan and Vire have only their description so far).
+Reina, Neri, Ember and Rowan wear `assets\avatars\<id>.vrm` from the start (Rowan has no voice sample yet; Evan and Vire
+have only their description so far).
 A preset character with no voice or avatar of her own is given hers at startup; one the user chose is never replaced.
 Her workspace folder and recent list are hers like her model (`CHAR_KEYS` + `SHARED_DEFAULTS`). Ember was Mika until
 2026-11-28: `migrate_mika` moves that folder over once, and the general "Ember" palette became "Cinder" in the same pass.

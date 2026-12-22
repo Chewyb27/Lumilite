@@ -9,6 +9,7 @@ export const PRESETS = {
   // the preset characters' own looks (characters.rs presets)
   reina:   { name: "Reina",   bg: "#0a0708", panel: "#130d0e", text: "#f2eaeb", accent: "#e8263f", accent2: "#f4f1f1", warm: "#ff5a6e", ok: "#4fd67a", danger: "#ff8a5c" },
   neri:    { name: "Neri",    bg: "#060c10", panel: "#0c161d", text: "#e6f6fb", accent: "#3cc8f5", accent2: "#7cf08a", warm: "#4fe3d6", ok: "#7ce39a", danger: "#ff6b8b" },
+  rowan:   { name: "Rowan",   bg: "#060c0c", panel: "#0c1616", text: "#e8f5f2", accent: "#1fb5a3", accent2: "#8ff0d2", warm: "#5fd6c0", ok: "#8fe08a", danger: "#ff6b7a" },
   evan:    { name: "Evan",    bg: "#070a10", panel: "#0d121c", text: "#e6ecf7", accent: "#3f68c1", accent2: "#8fb0f0", warm: "#5fd0ff", ok: "#6fd69a", danger: "#ff6b6b" },
   vire:    { name: "Vire",    bg: "#0a0907", panel: "#14120e", text: "#f3efe5", accent: "#e3cc8a", accent2: "#f5efdf", warm: "#c9a55a", ok: "#9fd08a", danger: "#ff6b5d" },
   ember:   { name: "Ember",   bg: "#0d0a08", panel: "#17120e", text: "#f6efe9", accent: "#ff7a1f", accent2: "#f4eee8", warm: "#c0814f", ok: "#9bd65f", danger: "#ff5d5d" },

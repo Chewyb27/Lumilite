@@ -40,6 +40,7 @@ mod model_share;
 mod net;
 mod paths;
 mod persona;
+mod reflect;
 mod pi;
 mod server;
 mod settings;

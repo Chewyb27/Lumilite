@@ -237,6 +237,7 @@ fn on_message(token: &str, d: &Value, channels: &HashSet<String>, talk_to_bots: 
         return;
     }
     events::emit("hear", json!({"source": "discord"}));
+    crate::reflect::interrupt(); // the model is needed for this
     let auth = format!("Bot {token}");
     let h = [("Authorization", auth.as_str())];
     let content = clean_content(d).replace(&format!("@{my_name}"), "").trim().to_string();
@@ -251,7 +252,9 @@ fn on_message(token: &str, d: &Value, channels: &HashSet<String>, talk_to_bots: 
         .collect();
     history.reverse();
     let _ = net::request(Profile::Normal, "POST", &format!("{API}/channels/{cid}/typing"), &h, Some(vec![]));
-    let text = match reply(&history, &display(author), &content) {
+    let text = reply(&history, &display(author), &content);
+    crate::reflect::interrupt(); // counts as activity until now, however long the answer took
+    let text = match text {
         Ok(t) => t,
         Err(e) => {
             STATE.lock().unwrap().error = format!("reply failed: {}", e.chars().take(160).collect::<String>());

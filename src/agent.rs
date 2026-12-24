@@ -22,7 +22,7 @@ use crate::settings::s;
 use crate::{conversations, events, hermes, mind_store, paths, persona, settings, shots, tools, turns, uploads, vision};
 use regex::Regex;
 use serde_json::{Value, json};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 
@@ -55,8 +55,6 @@ you say it's done: take a screenshot, and when it's interactive, use actions to 
 Fix script errors and failed requests the result lists. If a dev server is needed, start it with run_command and \
 background: true (never Start-Process or a trailing &), then screenshot its localhost address. For a 3D model or a render, save a \
 picture of it to an image file in the workspace and screenshot that file.";
-
-static SINCE_EVOLVE: AtomicUsize = AtomicUsize::new(0);
 
 /// How fast the model is writing, for the speed shown by the chat box: tokens over the last couple of seconds (and
 /// the average for the whole answer). A local llama.cpp server sends one token per chunk; for other providers a token
@@ -485,6 +483,7 @@ fn strip_think(t: &str) -> String {
 /// works for the turn's character, in its conversation and folder, whatever the window switches to meanwhile.
 /// Returns the reply.
 pub fn run_turn(text: &str, turn: &Arc<turns::Turn>, attachments: &[String]) -> Result<String, String> {
+    crate::reflect::interrupt(); // a reflection in the background makes way for the message
     // Lumi's link (lumi_link/host.rs): while this PC's model is lent to her, an own turn waits here until it's back
     if crate::lumi_link::enabled() {
         crate::lumi_link::host::hold_if_lent(turn)?;
@@ -581,7 +580,7 @@ pub fn run_turn(text: &str, turn: &Arc<turns::Turn>, attachments: &[String]) -> 
                 // handed over reports back by itself, lumi_link/delegate.rs); no second sheet here
                 crate::lumi_link::said(&st, &asked, &reply, &crate::lumi_link::did_from(&turn.steps()), thought.as_deref());
             } else if !linked {
-                maybe_evolve(&st, &conv);
+                crate::reflect::turn_done(&st, &conv);
             }
             Ok(reply)
         }
@@ -1517,23 +1516,6 @@ In a few short sentences, tell your user what you did, what you checked, and wha
     Ok((said.join("\n\n").trim().to_string(), thought, json!(used), stats))
 }
 
-// ---------------------------------------------------------------- reflection
-fn maybe_evolve(st: &Value, conv: &str) {
-    let n = SINCE_EVOLVE.fetch_add(1, Ordering::Relaxed) + 1;
-    let every = st["evolve"]["every_turns"].as_u64().unwrap_or(8) as usize;
-    if !settings::b(st, &["evolve", "enabled"], true) || n < every.max(1) {
-        return;
-    }
-    SINCE_EVOLVE.store(0, Ordering::Relaxed);
-    let (st, conv) = (st.clone(), conv.to_string());
-    crate::paths::spawn_pinned(move || {
-        let h = conversations::messages(&conv);
-        let recent = h[h.len().saturating_sub(20)..].to_vec();
-        let client = llm::from_settings(&st);
-        persona::evolve(&st, &recent, |p| client.complete(p, 3000, 0.6).map_err(|e| e.message));
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::{choose_work, near_key, work_of, KEEP_MIN, NIM_WINDOW, Stall, context_window, partial_json_str, split_for_compaction, stalled, strip_think, tool_note, trim_context, DEFAULT_WINDOW};
@@ -1672,5 +1654,9 @@ pub fn reflect_now() -> Value {
     let h = mind_store::history();
     let recent = h[h.len().saturating_sub(20)..].to_vec();
     let client = llm::from_settings(&st);
-    persona::evolve(&st, &recent, |p| client.complete(p, 3000, 0.6).map_err(|e| e.message))
+    let out = persona::evolve(&st, &recent, |p| client.complete(p, 3000, 0.6).map_err(|e| e.message));
+    if out["error"].is_null() {
+        crate::reflect::clear_due(); // the one that was waiting has just been done
+    }
+    out
 }

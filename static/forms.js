@@ -1338,16 +1338,17 @@ export function motionForm(el, st) {
   const s = st.settings, m = s.motion || {}, c = s.camera || {}, p = s.performance || {}, lt = s.lighting || {};
   el.innerHTML = `
     <h4>Movement</h4>
-    <p class="hint">${nm()} plays premade animations at the right moments (idle, thinking, a wave hello, a shrug, a
-      stretch now and then) with a little breathing, blinking, looking at you and lip sync on top. No AI model moves them.</p>
+    <p class="hint">${nm()} plays premade animations at the right moments (idle, thinking, a stretch now and then).
+      Hands, waves, nods and shrugs, breathing, blinking, looking at you and lip sync come on top, also without any
+      animations. No AI model moves them.</p>
     <label class="field"><span>Energy of the little movements: calm ↔ lively</span><input type="range" class="m-energy" min="0" max="1" step="0.05" value="${m.energy ?? 0.55}"></label>
-    <label class="row"><input type="checkbox" class="m-gestures" ${m.gestures !== false ? "checked" : ""}> Wave hello and shrug while speaking</label>
+    <label class="row"><input type="checkbox" class="m-gestures" ${m.gestures !== false ? "checked" : ""}> Wave hello, nod, shake the head and shrug while speaking</label>
     <label class="row"><input type="checkbox" class="m-idle" ${m.idle_life !== false ? "checked" : ""}> A stretch or a yawn after a quiet while</label>
     <h4>Animations</h4>
     <div class="anims hint">Looking…</div>
     <div class="row"><button class="a-import">Add animations from a folder…</button><button class="a-open">Open the animations folder</button></div>
     <p class="hint">FBX files from mixamo.com (download as FBX, "Without Skin"), named for what they're for: <code>idle</code>,
-      <code>thinking</code>, <code>wave</code>, <code>shrug</code>, <code>stretch</code>, <code>yawn</code> -- add <code>_2</code>,
+      <code>thinking</code>, <code>stretch</code>, <code>yawn</code> -- add <code>_2</code>,
       <code>_happy</code>... for variants (one is picked each time). Each file is prepared once; reopen the window to use new ones.</p>
     <h4>Camera</h4>
     <p class="hint">Drag in the room to look around ${nm()}, scroll to zoom, right-drag (or Shift-drag) to move the view, double-click to put it back.</p>

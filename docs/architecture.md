@@ -47,11 +47,19 @@ local model's `local.chat.ctx`, else 32K). Before each turn, if the system promp
 of the window stays word for word; the model then reads the summary in place of those messages (the user's history is
 untouched). It shows in the chat as a `compact_context` step. The chat's meter reads `GET /api/context`
 (`{used, limit, summarized, compactable}`) and updates live from each round's `context_tokens`; its Compact button
-(`POST /api/context/compact`) summarizes everything but the newest 4 messages. Within a turn, older tool results are
-cut down once the request passes 80% of the window (or `agent.context_budget`, if smaller).
+(`POST /api/context/compact`) summarizes everything but the newest 4 messages. A tool result gets a share of the
+window and says how to read on when it's cut (`result_max`, `tools::fit`). Within a turn, older tool results are cut
+down once the request passes 80% of the window (or `agent.context_budget`, if smaller), the newest only when that isn't
+enough. A request the model still refuses as too long is cut to 60% and sent once more (`shrink`). The meter counts the
+project's notes and the to-do list too.
 
-`agent::run_turn`: the message arrives (`hear` event) -> `mind_store::recall` pulls related memories (a
-`recall` event lights those stars) -> `persona::system_prompt` builds the persona + who is who (pronouns, what to call the user) + work rules + what is known +
+What stands beside a user's message (recalled memories, the project's notes, the to-do list) is kept in memory for the
+conversation (`Beside`) and put back in the same place in later requests, so the last request is the start of the next
+one and the provider can reuse it; the project's notes and the to-do list are sent again only when they changed. Work
+the model did with tools is still shortened in later turns, so the start is shared up to there.
+
+`agent::run_turn`: the message arrives (`hear` event) -> `mind_store::recall` pulls related memories, leaving out
+those already in the prompt (every pinned memory and the newest 40 others are; a `recall` event lights those stars) -> `persona::system_prompt` builds the persona + who is who (pronouns, what to call the user) + work rules + what is known +
 the private-thought instruction -> the engine runs:
 
 - **builtin**: stream from the model with tool schemas; a `ThoughtStream` strips the leading `<think>` block live so
@@ -69,8 +77,10 @@ the private-thought instruction -> the engine runs:
   with the persona as a preamble. Hermes' `srq-approval` requests go through the same approval manager; `sudo`,
   `secret`, `vault.*` and `connection` requests are refused.
 
-Then the thought is stored (and shown dim under the reply), the reply saved, and every N turns a background
-reflection (`persona::evolve`) rewrites the personality sheet (guarded against shrinking a real
+Then the thought is stored (and shown dim under the reply), the reply saved, and every N turns a reflection falls due.
+`reflect.rs` runs it once it has been quiet for 45 s (a model on this PC answers one request at a time); a new message
+cuts it short and it waits for the next quiet spell, also across a restart (`mind\reflect.json`). It
+(`persona::evolve`) rewrites the personality sheet (guarded against shrinking a real
 sheet) and writes a journal line.
 
 The UI receives the turn as server-sent events (each written as its own HTTP chunk, flushed at once): `phase`
@@ -150,7 +160,8 @@ word came at 9 s, and 1.4-2 s on the next turns. `Lumilite.exe --bench-llm` prin
 no compression. The recalled memories go in their own message just before the new one, so the system prompt and
 history stay the same between turns (prefix caching).
 
-The reply is spoken a sentence at a time as it streams in (app.js `speechFeeder`), not after the turn.
+The reply is spoken a sentence at a time as it streams in (app.js `speechFeeder`), not after the turn. The queue is
+`speech_queue.js`: a clip that fails is asked for once more, then left out; three in a row and the rest is dropped.
 
 ## The code panel
 
@@ -177,9 +188,18 @@ materials and textures (`VRMUtils.deepDispose`), and app.js loads the avatar aga
 Lumi's `C:\Lumi\avatar\animations` when that exists). Each FBX is converted once to a clip for the normalized
 humanoid bones (three-vrm's Mixamo retarget, as Lumi does it) and the server keeps the result (`baked\*.json`), so
 later launches never parse an FBX. Idle loops (another idle now and then), thinking/working plays the thinking clip,
-a greeting in the clip's text waves, "maybe"/"not sure" shrugs, a quiet spell brings a stretch or a yawn. On top:
+a quiet spell brings a stretch or a yawn. On top:
 breathing, blinking, head and eyes following the camera, mouth shapes from the voice's frequency bands, nods on
 stressed syllables, a smile when a reply is done. Without clips the arms rest at the sides.
+
+`body_layers.js` adds Lumi's own hands, gestures and joint limits, with or without clips: fingers that rest curled and
+open as the hand moves, a wave for a greeting in what is about to be said, a nod for a yes, a shake of the head for a
+no, a shrug for a "maybe", and every joint held to a person's range. `hand_pose.js`, `gestures.js` and
+`joint_limits.js` are copies of Lumi's files: change them in Lumi, then
+`python scripts/sync_lumi_motion.py <Lumi's repository> --ref <commit>` (without arguments it checks the copies against
+`scripts/shared_motion.json`). Each frame first takes off what the layers added last time, then poses clip, breathing
+and head, hands, gestures, limits, the arms' clearance of the outfit, and last the face and eyes. `setEmbodiment` is
+where Lumi's body control plugs in, between the gestures and the limits.
 
 ## Local models
 
@@ -273,4 +293,5 @@ Plain files the user can read, back up or delete. Keys: Windows Credential Manag
 workspace locking, uploads' id sandbox and sniffing, the secret guard, thoughts, storage paths, conversation titles,
 voice planning. `tests/e2e_api.py` drives the
 real server against `tests/fake_llm.py`: a turn with an approval, a refused git push, the mind map, reflection,
-conversations.
+conversations. `python tests/e2e_context.py` starts its own server and scripted model and checks what the model is really
+sent. `node --test "tests/js/*.test.mjs"` covers the speech queue and the avatar's hands and gestures.

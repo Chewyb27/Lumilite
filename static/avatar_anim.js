@@ -2,20 +2,25 @@
 // top. Nothing is generated at run time.
 //
 //   clips       Mixamo-style FBX files in the animations folder (src/animations.rs), named for what they're for:
-//               idle (and idle_*, locomotionIdle), thinking, wave, shrug, stretch, yawn. Each FBX is turned into a
+//               idle (and idle_*, locomotionIdle), thinking, stretch, yawn. Each FBX is turned into a
 //               clip for the humanoid bones once (the standard Mixamo -> VRM retarget from three-vrm's own samples,
 //               as Lumi does it) and the result is kept by the server, so later launches load a small file and never
 //               parse an FBX again.
-//   when        idle loops (a different idle now and then); thinking or working -> the thinking clip; a greeting in
-//               what is about to be said -> a wave; "maybe", "not sure"... -> a shrug; a long quiet spell -> a
-//               stretch or a yawn now and then
+//   when        idle loops (a different idle now and then); thinking or working -> the thinking clip; a long quiet
+//               spell -> a stretch or a yawn now and then
+//   gestures    not clips (body_layers.js, with or without clips): a greeting in what is about to be said -> a wave;
+//               "maybe", "not sure"... -> a shrug; a yes or a no -> a nod or a shake of the head
+//   hands       the fingers rest curled, open as the hand moves and are never quite still (body_layers.js; no clip
+//               carries fingers), and every joint keeps to a person's range
 //   on top      breathing, blinking, the head and eyes following the camera, the mouth following the voice, a small
-//               nod on stressed syllables while talking, a smile when a reply is done
+//               nod on stressed syllables while talking, a smile and a nod when a reply is done
 //   no clips    the arms rest at the sides and the procedural touches still run
 //   last        the arms are swung out at the shoulder just enough to keep the forearms and hands out of the hips
 //               and the outfit (the clips were made for a rig with other proportions), measured from the model
 //
-// Settings -> Avatar: energy (how much the procedural touches move), gestures (wave and shrug), idle habits.
+// Settings -> Avatar: energy (how much the procedural touches move), gestures, idle habits.
+
+import { createBodyLayers } from "./body_layers.js";
 
 const RIG = {
   Hips: "hips", Spine: "spine", Spine1: "chest", Spine2: "upperChest", Neck: "neck", Head: "head",
@@ -25,10 +30,13 @@ const RIG = {
   RightUpLeg: "rightUpperLeg", RightLeg: "rightLowerLeg", RightFoot: "rightFoot", RightToeBase: "rightToes",
 };
 // what each kind of clip is for; locomotionIdle is one more idle
-const KIND = { idle: "idle", locomotionidle: "idle", thinking: "thinking", wave: "wave", shrug: "shrug", stretch: "stretch", yawn: "yawn" };
-const ONE_SHOT = new Set(["wave", "shrug", "stretch", "yawn"]);
+const KIND = { idle: "idle", locomotionidle: "idle", thinking: "thinking", stretch: "stretch", yawn: "yawn" };
 const GREETING = /^\s*(hi|hey|hello|hiya|howdy|good (morning|afternoon|evening)|welcome back|yo)\b/i;
 const UNSURE = /\b(maybe|not sure|i'm not certain|perhaps|i guess|hard to say|who knows|might be|could be)\b/i;
+const YES = /^\s*(yes|yeah|yep|yup|sure|of course|absolutely|exactly|definitely|got it|will do|sounds good|done)\b/i;
+const NO = /^\s*(no|nope|not really|i don't think so|unfortunately|i'm afraid not)\b/i;
+const GESTURE_GAP_S = 5;      // a reply full of maybes is one shrug, not five
+const THINKING_CURL = 0.45;   // the hand at the chin in the thinking clip
 const QUESTION = /\?\s*$/;
 
 /** FBX (parsed by FBXLoader) -> a clip for the normalized humanoid bones, in plain numbers the server can keep. */
@@ -178,6 +186,7 @@ export function createAvatarAnimator({ THREE, vrm, camera, api, gaze = null }) {
   const ARM_DOWN = 1.25, ELBOW = 0.2;
   function restArms() {
     for (const [side, s] of [["left", -1], ["right", 1]]) {
+      bone(`${side}Hand`)?.quaternion.identity();
       bone(`${side}UpperArm`)?.rotation.set(0, 0, s * ARM_DOWN);
       bone(`${side}LowerArm`)?.rotation.set(0, s * ELBOW, 0);
     }
@@ -301,27 +310,14 @@ export function createAvatarAnimator({ THREE, vrm, camera, api, gaze = null }) {
     }
   }
 
-  // ---- fingers: the clips don't animate finger bones, so a hand raised to the chin keeps its splayed T-pose
-  // fingers. While the thinking pose is on, the fingers curl gently into it (VRM1 names, legacy numbered names
-  // as the fallback); they relax back to their rest as the pose leaves.
-  const FINGERS = [];
-  {
-    const seen = new Set();
-    for (const side of ["left", "right"]) {
-      for (const f of ["Thumb", "Index", "Middle", "Ring", "Little"]) {
-        const kinds = f === "Thumb"
-          ? [`${side}${f}Metacarpal`, `${side}${f}Proximal`, `${side}${f}Intermediate`, `${side}${f}Distal`, `${side}${f}1`, `${side}${f}2`, `${side}${f}3`]
-          : [`${side}${f}Proximal`, `${side}${f}Intermediate`, `${side}${f}Distal`, `${side}${f}1`, `${side}${f}2`, `${side}${f}3`];
-        const nodes = [];
-        for (const n of kinds) {
-          const b = hum.getNormalizedBoneNode(n);
-          if (b && !seen.has(b)) { seen.add(b); nodes.push(b); }
-        }
-        if (nodes.length) FINGERS.push({ nodes: nodes.slice(0, 3), rest: nodes.slice(0, 3).map((n) => n.quaternion.clone()), side, thumb: f === "Thumb" });
-      }
-    }
+  // ---- fingers, gestures and joint limits (Lumi's own, body_layers.js)
+  const body = createBodyLayers({ THREE, vrm, camera });
+  let gestureWait = 0;
+  function gesture(name, opts = {}) {
+    if (oneShot || !body.gesture(name, { energy: cfg.energy, ...opts })) return false;
+    gestureWait = GESTURE_GAP_S;
+    return true;
   }
-  let curlT = 0;
 
   // ---- the procedural layer, added on top of whatever the clips set this frame. What it added is taken off again
   // before the next mixer update, so bones the clip doesn't animate don't drift.
@@ -337,30 +333,12 @@ export function createAvatarAnimator({ THREE, vrm, camera, api, gaze = null }) {
 
   function update(dt, { level = 0, eyes = null, speaking = false } = {}) {
     t += dt;
+    gestureWait -= dt;
+    body.beforeFrame();
     for (const [n, b] of touched) b.quaternion.copy(saved.get(n));
     if (base || oneShot) mixer.update(dt);
     else restArms();
     for (const [n, b] of touched) saved.get(n).copy(b.quaternion);
-
-    // finger curl eases in with the thinking pose and back out after it
-    curlT += ((baseKind === "thinking" ? 1 : 0) - curlT) * (1 - Math.exp(-dt * 3));
-    if (FINGERS.length && curlT > 0.001) {
-      for (const { nodes, rest, side, thumb } of FINGERS) {
-        const sgn = side === "left" ? 1 : -1;
-        const amt = curlT * (thumb ? 0.22 : 0.5);
-        nodes.forEach((n, i) => {
-          n.quaternion.copy(rest[i]);
-          // in the normalized rig a finger curls toward the palm about z (+ on the right hand, - on the left, as
-          // Lumi's hand_pose.js); the thumb closes across the palm about y. Fingers used to turn about y as well,
-          // which swung them sideways away from the thumb instead of into a fist.
-          const k = amt * (1 + i * 0.2);
-          if (thumb) tmpE.set(sgn * amt * 0.5, sgn * k, 0, "YXZ");
-          else tmpE.set(0, 0, -sgn * k, "YXZ");
-          tmpQ.setFromEuler(tmpE);
-          n.quaternion.multiply(tmpQ);
-        });
-      }
-    }
 
     const e = 0.4 + cfg.energy * 1.2;
     // breathing: about 15 breaths a minute, the chest rising a little
@@ -400,6 +378,8 @@ export function createAvatarAnimator({ THREE, vrm, camera, api, gaze = null }) {
     const macroYaw = eyes?.macroYaw ?? 0, macroPitch = eyes?.macroPitch ?? 0;
     if (neck) add(neck, look.pitch * 0.4 * w + nod * 0.03 - macroPitch * 0.5 * k, look.yaw * 0.4 * w + macroYaw * 0.5 * k, tilt * 0.5);
     if (head) add(head, look.pitch * 0.6 * w + nod * 0.05 - macroPitch * k, look.yaw * 0.6 * w + macroYaw * k, tilt * 0.5);
+    // the fingers, a gesture if one is playing, and every joint held to a person's range
+    body.afterPose(dt, { talking: speaking, curl: baseKind === "thinking" && !oneShot ? THINKING_CURL : undefined });
     // last of the bones: arms out of the hips and the outfit
     clearArms(dt);
 
@@ -442,7 +422,7 @@ export function createAvatarAnimator({ THREE, vrm, camera, api, gaze = null }) {
 
   return {
     ready: clipsReady,
-    get busy() { return !!oneShot || Math.abs(nodV) > 0.01 || blinkT >= 0; },
+    get busy() { return !!oneShot || !!body.playing || Math.abs(nodV) > 0.01 || blinkT >= 0; },
     // the eye-bone movement this frame's procedural layer added (none yet; eye_aim.js keeps it on top of its aim)
     added(name, out) {
       const q = eyeAdd.get(name);
@@ -453,6 +433,12 @@ export function createAvatarAnimator({ THREE, vrm, camera, api, gaze = null }) {
     // how far each arm is swung out to clear the body this frame (radians), for checking
     get armClearance() { return { left: armFix.left, right: armFix.right, measured: !!outline }; },
     update,
+    // wave, nod, shake or shrug now (opts: side, energy, seed); false when it can't be played
+    gesture,
+    get playing() { return body.playing; },
+    // where Lumi's body control plugs in (see body_layers.js)
+    setEmbodiment: (e) => body.setEmbodiment(e),
+    body,
     setState(s) {
       state = s;
       if (s === "thinking" || s === "working") setBase("thinking");
@@ -462,12 +448,12 @@ export function createAvatarAnimator({ THREE, vrm, camera, api, gaze = null }) {
     // what the voice is about to say (null when it stops)
     speak(text) {
       if (!text) { tiltGoal = 0; return; }
-      if (cfg.gestures && GREETING.test(text)) playOnce("wave");
-      else if (cfg.gestures && UNSURE.test(text)) playOnce("shrug");
+      const g = GREETING.test(text) ? "wave" : YES.test(text) ? "nod" : NO.test(text) ? "shake" : UNSURE.test(text) ? "shrug" : null;
+      if (cfg.gestures && g && gestureWait <= 0) gesture(g, { talking: g !== "wave" });
       tiltGoal = QUESTION.test(text) ? 0.1 : 0;
     },
     react(kind) {
-      if (kind === "done") { smile = 1.4; nodV += 1.2; }
+      if (kind === "done") { smile = 1.4; if (!cfg.gestures || body.playing || !gesture("nod")) nodV += 1.2; }
       else if (kind === "error") { nodV -= 0.8; }
       else if (kind === "notice") { tiltGoal = 0.12; }
     },

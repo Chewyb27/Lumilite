@@ -1,0 +1,8 @@
+{
+  "from": "Lumi 7b3d21d26e",
+  "files": {
+    "hand_pose.js": "5e5463d7a6534109093a788bcc36be2bc611892b2eac979ccded9fa5bf75cdc2",
+    "gestures.js": "94608119cf6a9b235f492401b5e976a24a610756eea69d0017a96750806c08c9",
+    "joint_limits.js": "8f57cc5e09cc33886fcdddcc1499aef3202354d21cd25494b09c6953731c8e14"
+  }
+}

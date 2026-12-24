@@ -19,7 +19,10 @@ use serde_json::{Value, json};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
-const MAX_READ: usize = 200_000;
+/// The most of a file read_file looks at (what it shows of it is capped by lines and by READ_SHOWN).
+const MAX_READ: usize = 8 << 20;
+/// The most characters one read shows; a small context window lowers it (fit).
+const READ_SHOWN: usize = 60_000;
 const MAX_OUTPUT: usize = 12_000;
 const SKIP_DIRS: &[&str] = &[".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", ".mypy_cache", ".pytest_cache", ".idea", ".vs", "target", ".next"];
 
@@ -264,14 +267,81 @@ fn numbered(lines: &[&str], a: &Value) -> String {
     let end = (a_int(a, "end_line").map(|e| e as usize).unwrap_or(start + 799)).min(lines.len());
     let body: Vec<String> = (start..=end).filter(|i| *i >= 1 && *i <= lines.len()).map(|i| format!("{i:>5}  {}", lines[i - 1])).collect();
     let more = if end < lines.len() || start > 1 { format!("\n({} lines total; showed {start}-{end})", lines.len()) } else { String::new() };
-    clip(&(body.join("\n") + &more), 60_000)
+    fit_lines(&(body.join("\n") + &more), READ_SHOWN)
+}
+
+/// A numbered read cut to `max` characters at a line, saying where to read on.
+fn fit_lines(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    // the footer of numbered(): "(N lines total; showed A-B)"
+    let (body, total) = match text.rsplit_once("\n(") {
+        Some((b, f)) if f.contains(" lines total") => (b, f.split(' ').next().and_then(|n| n.parse::<usize>().ok())),
+        _ => (text, None),
+    };
+    let total = total.map(|n| format!(" of {n}")).unwrap_or_default();
+    let number = |l: &str| l.trim_start().split(' ').next().and_then(|n| n.parse::<usize>().ok());
+    let first = body.lines().next().and_then(number).unwrap_or(1);
+    let room = max.saturating_sub(260);
+    let (mut used, mut last, mut kept) = (0usize, 0usize, vec![]);
+    for l in body.lines() {
+        used += l.chars().count() + 1;
+        if used > room {
+            break;
+        }
+        last = number(l).unwrap_or(last);
+        kept.push(l);
+    }
+    if kept.is_empty() {
+        let head: String = body.chars().take(room).collect();
+        return format!("{head}\n(line {first}{total} is too long to show whole in your context window. Use search to find the part you need.)");
+    }
+    format!("{}\n(cut to fit your context window: showed lines {first}-{last}{total}. To read on, call this again with start_line={}; \
+or use search to find the part you need.)", kept.join("\n"), last + 1)
+}
+
+/// A tool's result cut to `max` characters (the agent's share of the model's context window for one result), saying how
+/// to see the rest. What is worth keeping differs: a file or a page reads on from where it was cut, a list of matches
+/// keeps its start, and a command's output keeps both ends (the end is where the error is).
+pub fn fit(name: &str, args: &Value, text: &str, max: usize) -> String {
+    let n = text.chars().count();
+    if n <= max {
+        return text.to_string();
+    }
+    match name {
+        "read_file" | "read_upload" => fit_lines(text, max),
+        "read_page" => {
+            let Some(at) = text.find(".\n\n").map(|i| i + 3) else { return clip(text, max) };
+            let part = text[at..].rsplit_once("\n\n[").map(|(p, _)| p).unwrap_or(&text[at..]);
+            let shown: String = part.chars().take(max.saturating_sub(text[..at].chars().count() + 160).max(200)).collect();
+            let next = a_int(args, "start").unwrap_or(0).max(0) as usize + shown.chars().count();
+            format!("{}{shown}\n\n[Cut to fit your context window: call read_page again with start={next} to read on.]", &text[..at])
+        }
+        "search" | "glob" | "list_dir" | "git_log" | "git_status" => {
+            let mut used = 0;
+            let kept: Vec<&str> = text.lines().take_while(|l| { used += l.chars().count() + 1; used + 160 <= max }).collect();
+            if kept.is_empty() {
+                return clip(text, max);
+            }
+            format!("{}\n({} more lines cut to fit your context window. Narrow the path or the pattern to see them.)", kept.join("\n"), text.lines().count() - kept.len())
+        }
+        _ => {
+            let room = max.saturating_sub(160);
+            let head: String = text.chars().take(room * 6 / 10).collect();
+            let tail: String = text.chars().skip(n - room * 4 / 10).collect();
+            format!("{head}\n... [{} characters cut from the middle to fit your context window; ask for a narrower part if you need them] ...\n{tail}", n - room * 6 / 10 - room * 4 / 10)
+        }
+    }
 }
 
 /// edit_file's replacement. read_file shows lines without their \r, so on a CRLF file (any Windows checkout with
 /// core.autocrlf, Unreal projects included) the model's old_text has bare \n and never matched: it is matched in the
 /// file's own line endings, and new_text is written in them too. If that still finds nothing, lines are compared with
-/// trailing spaces ignored, and that is used only when it finds exactly one place. Returns (new text, replacements).
-pub fn apply_edit(text: &str, old: &str, new: &str, all: bool) -> Result<(String, usize), String> {
+/// trailing spaces ignored, and then with the whole block indented more or less than the file has it (new_text is
+/// moved by the same amount); either is used only when it finds exactly one place. A miss says which lines come
+/// closest. Returns (new text, replacements, a note for the model when the indentation was adjusted).
+pub fn apply_edit(text: &str, old: &str, new: &str, all: bool) -> Result<(String, usize, Option<String>), String> {
     let crlf = text.contains("\r\n");
     let fix = |s: &str| {
         let lf = s.replace("\r\n", "\n");
@@ -284,7 +354,7 @@ pub fn apply_edit(text: &str, old: &str, new: &str, all: bool) -> Result<(String
     }
     if count > 0 {
         let out = if all { text.replace(&old_f, &new_f) } else { text.replacen(&old_f, &new_f, 1) };
-        return Ok((out, if all { count } else { 1 }));
+        return Ok((out, if all { count } else { 1 }, None));
     }
     // trailing-whitespace-blind, whole lines only
     let eol = if crlf { "\r\n" } else { "\n" };
@@ -303,13 +373,115 @@ pub fn apply_edit(text: &str, old: &str, new: &str, all: bool) -> Result<(String
             let mut out: Vec<String> = lines[..i].iter().map(|s| s.to_string()).collect();
             out.push(new.replace("\r\n", "\n").trim_matches('\n').split('\n').collect::<Vec<_>>().join(eol));
             out.extend(lines[i + want.len()..].iter().map(|s| s.to_string()));
-            Ok((out.join(eol), 1))
+            Ok((out.join(eol), 1, None))
         }
-        0 => Err("old_text wasn't found. Read just the lines you need (start_line/end_line) and copy old_text from them exactly, \
-indentation included (the line numbers and the two spaces after them are not part of the file)."
-            .into()),
+        0 => {
+            let shifted: Vec<(usize, Shift)> = (0..lines.len().saturating_sub(want.len() - 1))
+                .filter_map(|i| Shift::between(&want, &lines[i..i + want.len()]).map(|s| (i, s)))
+                .collect();
+            if let [(i, shift)] = &shifted[..]
+                && let Some(moved) = shift.apply(new.replace("\r\n", "\n").trim_matches('\n'))
+            {
+                let mut out: Vec<String> = lines[..*i].iter().map(|s| s.to_string()).collect();
+                out.push(moved.join(eol));
+                out.extend(lines[i + want.len()..].iter().map(|s| s.to_string()));
+                let note = format!("old_text was indented differently from the file (lines {}-{}), so new_text was moved to the file's indentation. Check it if that matters.", i + 1, i + want.len());
+                return Ok((out.join(eol), 1, Some(note)));
+            }
+            let mut msg = String::from(if shifted.len() > 1 {
+                "old_text wasn't found as written, and with a different indentation it fits more than one place."
+            } else {
+                "old_text wasn't found."
+            });
+            match closest(&lines, &want) {
+                Some((i, share)) => {
+                    let near: Vec<String> = (i..(i + want.len()).min(lines.len())).take(25)
+                        .map(|k| format!("{:>5}  {}", k + 1, lines[k].trim_end().chars().take(240).collect::<String>())).collect();
+                    msg.push_str(&format!(" The closest lines in the file ({share}% alike):\n{}\nCopy old_text from the file exactly, indentation included", near.join("\n")));
+                }
+                None => msg.push_str(" Nothing in the file is close to it. Read just the lines you need (start_line/end_line) and copy old_text from them exactly, indentation included"),
+            }
+            msg.push_str(" (the line numbers and the two spaces after them are not part of the file).");
+            Err(msg)
+        }
         n => Err(format!("old_text (ignoring trailing spaces) appears {n} times; add more context.")),
     }
+}
+
+/// How a whole block's indentation differs from the file's: the same whitespace in front of every line, more or less.
+enum Shift {
+    More(String),
+    Less(String),
+}
+
+impl Shift {
+    fn between(want: &[&str], have: &[&str]) -> Option<Shift> {
+        let mut found: Option<Shift> = None;
+        for (w, h) in want.iter().zip(have) {
+            let h = h.trim_end();
+            if w.is_empty() && h.is_empty() {
+                continue;
+            }
+            if w.is_empty() || w.trim_start() != h.trim_start() {
+                return None;
+            }
+            // the same text, so the longer line ends with the shorter one unless the whitespace itself differs
+            let this = if let Some(p) = h.strip_suffix(w) { Shift::More(p.into()) } else { Shift::Less(w.strip_suffix(h)?.into()) };
+            match (&found, &this) {
+                (None, _) => found = Some(this),
+                (Some(Shift::More(a)), Shift::More(b)) | (Some(Shift::Less(a)), Shift::Less(b)) if a == b => {}
+                _ => return None,
+            }
+        }
+        found
+    }
+
+    /// The new lines moved the same way, or None if one of them has less indentation than there is to take off.
+    fn apply(&self, new: &str) -> Option<Vec<String>> {
+        new.split('\n')
+            .map(|l| match self {
+                _ if l.trim().is_empty() => Some(String::new()),
+                Shift::More(p) => Some(format!("{p}{l}")),
+                Shift::Less(p) => l.strip_prefix(p.as_str()).map(String::from),
+            })
+            .collect()
+    }
+}
+
+/// Where in the file the wanted lines come closest, and how alike they are (percent). None when nothing is near.
+fn closest(lines: &[&str], want: &[&str]) -> Option<(usize, usize)> {
+    // a line as its sorted pairs of characters: how many two lines share says how alike they are (Dice)
+    fn pairs(l: &str) -> Vec<(char, char)> {
+        let c: Vec<char> = l.trim().chars().filter(|c| !c.is_whitespace()).take(200).collect();
+        let mut p: Vec<(char, char)> = if c.len() == 1 { vec![(c[0], c[0])] } else { c.windows(2).map(|w| (w[0], w[1])).collect() };
+        p.sort_unstable();
+        p
+    }
+    fn alike(a: &[(char, char)], b: &[(char, char)]) -> f64 {
+        let (mut i, mut j, mut both) = (0, 0, 0usize);
+        while i < a.len() && j < b.len() {
+            match a[i].cmp(&b[j]) {
+                std::cmp::Ordering::Less => i += 1,
+                std::cmp::Ordering::Greater => j += 1,
+                std::cmp::Ordering::Equal => { both += 1; i += 1; j += 1; }
+            }
+        }
+        2.0 * both as f64 / (a.len() + b.len()).max(1) as f64
+    }
+    // the first lines that say something are enough to find the place, and keep a big file quick
+    let want: Vec<(usize, Vec<(char, char)>)> = want.iter().enumerate().map(|(k, l)| (k, pairs(l))).filter(|(_, p)| !p.is_empty()).take(12).collect();
+    let have: Vec<Vec<(char, char)>> = lines.iter().take(30_000).map(|l| pairs(l)).collect();
+    if want.is_empty() {
+        return None;
+    }
+    let mut best = (0usize, 0.0f64);
+    for i in 0..have.len() {
+        let score = want.iter().map(|(k, w)| have.get(i + k).map(|h| alike(w, h)).unwrap_or(0.0)).sum::<f64>() / want.len() as f64;
+        if score > best.1 {
+            best = (i, score);
+        }
+    }
+    (best.1 >= 0.5).then_some((best.0, (best.1 * 100.0) as usize))
 }
 
 /// The longest project notes file kept (characters): it goes into every request.
@@ -680,10 +852,11 @@ fn run_tool(name: &str, a: &Value, ctx: &mut Ctx) -> Result<String, Fail> {
                 return Err(Fail::Failed("old_text is empty.".into()));
             }
             let all = a_bool(a, "replace_all");
-            let (edited, n) = apply_edit(&text, old, new, all).map_err(Fail::Failed)?;
+            let (edited, n, note) = apply_edit(&text, old, new, all).map_err(Fail::Failed)?;
             crate::checkpoints::before_change(&ws, &rel_of(&ws, &p), &p);
             std::fs::write(&p, edited)?;
-            Ok(format!("Edited {rel} ({n} replacement{}).", if n > 1 { "s" } else { "" }))
+            let note = note.map(|t| format!(" {t}")).unwrap_or_default();
+            Ok(format!("Edited {rel} ({n} replacement{}).{note}", if n > 1 { "s" } else { "" }))
         }
         "delete_file" => {
             let rel = need_str(a, "path")?;
@@ -1207,22 +1380,76 @@ mod tests {
     #[test]
     fn edits_match_crlf_files_and_keep_their_line_endings() {
         let file = "fn a() {\r\n    let x = 1;\r\n}\r\n";
-        let (out, n) = apply_edit(file, "    let x = 1;\n}", "    let x = 2;\n    x\n}", false).unwrap();
+        let (out, n, _) = apply_edit(file, "    let x = 1;\n}", "    let x = 2;\n    x\n}", false).unwrap();
         assert_eq!(n, 1);
         assert_eq!(out, "fn a() {\r\n    let x = 2;\r\n    x\r\n}\r\n");
         // LF files are untouched by the CRLF handling
-        let (out, _) = apply_edit("a\nb\n", "b", "c", false).unwrap();
+        let (out, ..) = apply_edit("a\nb\n", "b", "c", false).unwrap();
         assert_eq!(out, "a\nc\n");
     }
 
     #[test]
     fn edits_forgive_trailing_spaces_only_when_unambiguous() {
         let file = "x = 1   \ny = 2\nz = 3\n";
-        let (out, _) = apply_edit(file, "x = 1\ny = 2", "x = 10\ny = 20", false).unwrap();
+        let (out, ..) = apply_edit(file, "x = 1\ny = 2", "x = 10\ny = 20", false).unwrap();
         assert_eq!(out, "x = 10\ny = 20\nz = 3\n");
         assert!(apply_edit("a \nb\na \nb\n", "a\nb", "c", false).unwrap_err().contains("2 times"));
         assert!(apply_edit("a\n", "q", "c", false).unwrap_err().contains("wasn't found"));
         assert!(apply_edit("a\na\n", "a", "c", false).unwrap_err().contains("appears 2 times"));
+    }
+
+    #[test]
+    fn edits_forgive_one_shift_of_the_whole_block() {
+        let file = "mod a {\n    fn f() {\n        one();\n\n        two();\n    }\n}\n";
+        // the model left the outer indentation off
+        let (out, n, note) = apply_edit(file, "fn f() {\n    one();\n\n    two();\n}", "fn f() {\n    one();\n\n    three();\n}", false).unwrap();
+        assert_eq!((out.as_str(), n), ("mod a {\n    fn f() {\n        one();\n\n        three();\n    }\n}\n", 1));
+        assert!(note.unwrap().contains("lines 2-6"));
+        // ...or put too much on, in a CRLF file
+        let (out, ..) = apply_edit("a:\r\n  b\r\n  c\r\n", "    b\n    c", "    b\n    d", false).unwrap();
+        assert_eq!(out, "a:\r\n  b\r\n  d\r\n");
+        // not when it fits two places, when lines moved by different amounts, or when new_text can't be moved back
+        assert!(apply_edit("{\n  x;\n  y;\n}\n{\n    x;\n    y;\n}\n", "x;\ny;", "z;", false).unwrap_err().contains("more than one place"));
+        assert!(apply_edit("  if a {\n    b\n  }\n", "if a {\nb\n}", "c", false).is_err());
+        assert!(apply_edit("b\nc\n", "  b\n  c", "  b\nd", false).is_err());
+        // tabs are not spaces
+        assert!(apply_edit("\tx = 1\n\ty = 2\n", "    x = 1\n    y = 2", "    x = 3", false).is_err());
+    }
+
+    #[test]
+    fn a_missed_edit_shows_the_closest_lines() {
+        let file: String = (1..=300).map(|i| if i == 120 { "    let total = price * count;\n    return total + shipping;\n".into() } else { format!("// line {i}\n") }).collect();
+        let e = apply_edit(&file, "let total = price * qty;\nreturn total + shipping;", "x", false).unwrap_err();
+        assert!(e.contains("  120      let total = price * count;\n  121      return total + shipping;"), "{e}");
+        let e = apply_edit(&file, "SELECT name FROM users", "x", false).unwrap_err();
+        assert!(e.contains("Nothing in the file is close"), "{e}");
+    }
+
+    #[test]
+    fn long_results_fit_the_window_and_say_how_to_read_on() {
+        let lines: Vec<String> = (1..=2000).map(|i| format!("let value_{i} = {i};")).collect();
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let whole = numbered(&lines, &json!({"start_line": 101}));
+        let cut = fit("read_file", &json!({"start_line": 101}), &whole, 3000);
+        assert!(cut.chars().count() <= 3000);
+        let next: usize = cut.rsplit("start_line=").next().unwrap().split(';').next().unwrap().parse().unwrap();
+        assert!(cut.contains(&format!("showed lines 101-{} of 2000", next - 1)), "{cut}");
+        assert!(cut.contains(&format!("value_{} ", next - 1)) && !cut.contains(&format!("value_{next} ")), "nothing is lost between the parts");
+        assert!(numbered(&lines, &json!({"start_line": next})).starts_with(&format!("{next:>5}  let value_{next} ")));
+        assert_eq!(fit("read_file", &json!({}), "short", 3000), "short");
+        // one endless line (minified code)
+        let long = "x".repeat(50_000);
+        let cut = fit("read_file", &json!({}), &numbered(&[&long], &json!({})), 3000);
+        assert!(cut.chars().count() <= 3000 && cut.contains("Use search"), "{cut}");
+        // a command keeps both ends, a search its start, a page reads on from the right character
+        let out = fit("run_command", &json!({}), &format!("start{}error: boom", "y".repeat(9000)), 2000);
+        assert!(out.starts_with("start") && out.ends_with("error: boom") && out.chars().count() <= 2000);
+        let out = fit("search", &json!({}), &(0..900).map(|i| format!("a.rs:{i}: hit")).collect::<Vec<_>>().join("\n"), 2000);
+        assert!(out.starts_with("a.rs:0") && out.contains("Narrow the path") && out.chars().count() <= 2000);
+        let page = crate::websearch::Page { url: "https://x.test/".into(), title: String::new(), text: (0..9000).map(|i| char::from(b'a' + (i % 26) as u8)).collect() };
+        let out = fit("read_page", &json!({"start": 100}), &crate::websearch::format_page(&page, 100), 2000);
+        let next: usize = out.rsplit("start=").next().unwrap().split(' ').next().unwrap().parse().unwrap();
+        assert_eq!(out.split(".\n\n").nth(1).unwrap().split("\n\n[").next().unwrap().len(), next - 100);
     }
 
     #[test]

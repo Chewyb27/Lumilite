@@ -2,7 +2,7 @@
 //!
 //! It becomes due every `evolve.every_turns` turns, but a local model has one slot: a reflection started as a turn
 //! ends would hold it while the user writes the next message. So a due reflection waits until nothing has been said
-//! or worked on for IDLE, and a message that arrives while it runs cancels it. It stays due until a pass has really
+//! or worked on for a while (idle), and a message that arrives while it runs cancels it. It stays due until a pass has really
 //! finished: what is due is kept in <data>/mind/reflect.json, so a cancelled or failed pass, or the app closing,
 //! only puts it off (an app that was closed picks it up after its next turn).
 
@@ -13,8 +13,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-/// How long it must have been quiet before a due reflection starts.
-const IDLE: Duration = Duration::from_secs(45);
+/// How long it must have been quiet before a due reflection starts (tests shorten it: LUMINITE_REFLECT_IDLE_MS).
+fn idle() -> Duration {
+    std::env::var("LUMINITE_REFLECT_IDLE_MS").ok().and_then(|v| v.parse().ok()).map(Duration::from_millis).unwrap_or(Duration::from_secs(45))
+}
 /// Answers in a row that weren't a usable reflection before this one is given up (the next comes due as usual).
 /// A model that can't be reached doesn't count.
 const BAD_ANSWERS: u64 = 3;
@@ -85,7 +87,7 @@ pub fn turn_done(st: &Value, conv: &str) {
         return; // a thread waits for quiet already
     }
     paths::spawn_pinned(move || {
-        when_quiet(IDLE, Duration::from_millis(500), || turns::all().iter().any(|t| !t.done()) || crate::lumi_link::host::paused(), pass);
+        when_quiet(idle(), Duration::from_millis(500), || turns::all().iter().any(|t| !t.done()) || crate::lumi_link::host::paused(), pass);
         WAITING.lock().unwrap().remove(&who);
     });
 }

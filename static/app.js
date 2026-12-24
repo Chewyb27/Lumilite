@@ -7,6 +7,7 @@ import { api, get, post, stream, esc, toast, canTalk } from "./api.js";
 import { createMindMap } from "./mind_map.js";
 import { mindHost } from "./mind_host.js";
 import { createRoom } from "./room.js";
+import { createSpeechQueue } from "./speech_queue.js";
 import { createCodeView } from "./code_view.js";
 import { createSystemView } from "./system_view.js";
 import { renderChanges } from "./changes_card.js";
@@ -52,27 +53,30 @@ export function setVoiceVolume(v, muted = voiceMuted) {
   localStorage.setItem("voiceMuted", voiceMuted ? "1" : "0");
   if (gainNode) gainNode.gain.value = getVoiceVolume();
 }
-// Each queued clip is {text, msg}: msg says which chat message it belongs to, so Skip can drop the rest of one
-// message (every clip of it, queued, being fetched, or still to be written) and carry on with the next message.
-const speakQueue = [];
-speakQueue.spoken = [];      // each clip being fetched, in order, so the avatar can time gestures to what it says
-let speakBusy = false, msgSeq = 0, playingSrc = null, playingMsg = null;
-const skippedMsgs = new Set();
+// What is said and in which order is speech_queue.js: each clip belongs to a chat message, so Skip can drop the rest of
+// one message and carry on with the next.
+let msgSeq = 0, playingSrc = null;
 export const newSpeechMessage = () => ++msgSeq;
-function nextChunk() { const c = speakQueue.shift(); speakQueue.spoken.push(c); return c; }
+const speech = createSpeechQueue({
+  fetchClip: async (text) => {
+    const r = await api("/api/tts", { method: "POST", body: { text }, raw: true });
+    if (r.ok) return r.arrayBuffer();
+    let e = "";
+    try { e = (await r.json()).error; } catch { /* */ }
+    throw new Error(e || "The voice isn't available right now. Open Settings \u2192 Voice to see why.");
+  },
+  play: (audio, text) => playAudio(audio, text),
+  onProblem: (m) => toast(m, 12000),
+  onChange: () => voiceControls(),
+});
 // Skip: stop the message being spoken now and drop what is left of it; the next message plays from its start.
 export function skipSpeechMessage() {
-  const m = playingMsg ?? speakQueue.spoken[0]?.msg ?? speakQueue[0]?.msg;
-  if (m == null) return;
-  skippedMsgs.add(m);
-  for (let i = speakQueue.length - 1; i >= 0; i--) if (speakQueue[i].msg === m) speakQueue.splice(i, 1);
-  if (playingMsg === m) { try { playingSrc?.stop(); } catch { /* already ended */ } }
-  voiceControls();
+  if (speech.skip()?.playing) { try { playingSrc?.stop(); } catch { /* already ended */ } }
 }
 // The Skip button shows only while there is something to skip.
 function voiceControls() {
   const b = document.querySelector(".voice-skip");
-  if (b) b.disabled = !(playingSrc || speakQueue.length || speakQueue.spoken.length);
+  if (b) b.disabled = !(playingSrc || speech.waiting);
 }
 // A reply is spoken a sentence or two at a time: the first sentence starts playing as soon as it is ready instead of
 // after the whole reply has been rendered, and the next piece is prepared while the current one plays.
@@ -85,61 +89,11 @@ export function speechChunks(text, max = 240) {
   }
   return out;
 }
-const fetchSpeech = (text) => {
-  const p = api("/api/tts", { method: "POST", body: { text }, raw: true });
-  p.catch(() => {});
-  return p;
-};
-/** msg: the chat message this text belongs to (newSpeechMessage()); each call is its own message if left out. */
-export async function speak(text, msg = newSpeechMessage()) {
-  if (skippedMsgs.has(msg)) return;          // the rest of a message that was skipped while it was still being written
+/** msg: the chat message this text belongs to (newSpeechMessage()); each call is its own message if left out.
+ *  Resolves when the voice is done. */
+export function speak(text, msg = newSpeechMessage()) {
   const clean = String(text || "").replace(/```[\s\S]*?```/g, " (code) ").replace(/[*_`#>]/g, "").trim();
-  if (!clean) return;
-  speakQueue.push(...speechChunks(clean).map((t) => ({ text: t, msg })));
-  voiceControls();
-  if (speakBusy) return;
-  speakBusy = true;
-  // Keep a couple of clips fetching ahead of playback, so the voice never sits silent waiting for the
-  // next clip to be generated -- including clips that arrive from a later message mid-stream.
-  let inflight = [];
-  const pump = () => {
-    while (inflight.length < 2 && speakQueue.length) inflight.push(fetchSpeech(nextChunk().text));
-  };
-  try {
-    pump();
-    while (inflight.length) {
-      const r = await inflight.shift();
-      pump();
-      if (!r.ok) {
-        let e = "";
-        try { e = (await r.json()).error; } catch { /* */ }
-        speakQueue.length = 0;
-        speakQueue.spoken.length = 0;
-        inflight.forEach((f) => f.catch(() => {}));
-        inflight.length = 0;
-        toast(e || "The voice isn't available right now. Open Settings \u2192 Voice to see why.", 12000);
-        break;
-      }
-      const audio = await r.arrayBuffer();
-      const clip = speakQueue.spoken.shift() || { text: "", msg: null };
-      pump();
-      if (!skippedMsgs.has(clip.msg)) {
-        playingMsg = clip.msg;
-        await playAudio(audio, clip.text);
-        playingMsg = null;
-      }
-      pump();
-      voiceControls();
-    }
-  } catch (e) {
-    speakQueue.length = 0;
-    speakQueue.spoken.length = 0;
-    toast(`The voice stopped: ${e.message || e}. Open Settings → Voice to check it.`, 12000);
-  } finally {
-    speakBusy = false;
-    playingMsg = null;
-    voiceControls();
-  }
+  return clean ? speech.add(speechChunks(clean), msg) : null;
 }
 // Speaking while the reply streams in: each complete sentence goes to the voice as soon as it has arrived (code blocks
 // are skipped), so the first words play while the rest is still being written. finish() sends whatever is left.

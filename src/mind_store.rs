@@ -265,8 +265,6 @@ pub fn terms(text: &str) -> HashSet<String> {
     TERM.find_iter(&low).map(|m| m.as_str().to_string()).filter(|w| !STOP.contains(w.as_str()) && w.chars().count() > 2).collect()
 }
 
-/// The memories and notes most related to `query` (word overlap; pinned memories always first). Emits one recall
-/// event per store, so the map lights the stars that were used.
 /// How often a node has been recalled before, as a small ranking bonus (same shape as the mind map's importance weight).
 fn recall_boost(node_id: &str) -> f64 {
     let counts = events::recall_counts();
@@ -274,12 +272,42 @@ fn recall_boost(node_id: &str) -> f64 {
     0.5 * (times.ln_1p() / 20f64.ln_1p()).min(1.0)
 }
 
-pub fn recall(query: &str, limit: usize, include_secret: bool) -> Vec<Value> {
+/// How many of the newest unpinned memories every system prompt carries (pinned ones are always in it).
+pub const STANDING_KEEP: usize = 40;
+
+/// The memories every system prompt carries word for word: all pinned ones and the newest STANDING_KEEP of the rest,
+/// in the order they were saved. The others are only seen when recall finds them.
+pub fn standing(items: Vec<Value>) -> Vec<Value> {
+    let mut old = items.iter().filter(|m| !bv(m, "pinned")).count().saturating_sub(STANDING_KEEP);
+    items
+        .into_iter()
+        .filter(|m| {
+            if bv(m, "pinned") {
+                return true;
+            }
+            if old > 0 {
+                old -= 1;
+                return false;
+            }
+            true
+        })
+        .collect()
+}
+
+/// The recall nodes ("mem:<id>") of the memories that are in the system prompt already.
+pub fn standing_nodes(include_secret: bool) -> HashSet<String> {
+    let items = memories(false).into_iter().filter(|m| include_secret || !bv(m, "secret")).collect();
+    standing(items).iter().map(|m| format!("mem:{}", sv(m, "id"))).collect()
+}
+
+/// The memories, notes and journal days most related to `query`. Emits one recall event per store, so the map lights
+/// the stars that were used. `skip`: nodes the model has in front of it already (standing_nodes, or recalled earlier
+/// in the conversation); they take none of the `limit` places.
+pub fn recall(query: &str, limit: usize, include_secret: bool, skip: &HashSet<String>) -> Vec<Value> {
     // Vector path first when an embedding host is up (bench: word overlap missed
     // most journal queries the vectors caught); the overlap scoring below stays as
-    // the floor -- no host, no change in behaviour. Pinned memories keep their
-    // always-first treatment on top of whatever the vectors return.
-    if let Some(picked) = recall_by_embedding(query, limit, include_secret) {
+    // the floor -- no host, no change in behaviour.
+    if let Some(picked) = recall_by_embedding(query, limit, include_secret, skip) {
         return picked;
     }
     let q = terms(query);
@@ -290,8 +318,10 @@ pub fn recall(query: &str, limit: usize, include_secret: bool) -> Vec<Value> {
             continue;
         }
         let node = format!("mem:{}", sv(&m, "id"));
-        let score = if bv(&m, "pinned") { 10.0 } else { 0.0 } + overlap(sv(&m, "text")) + recall_boost(&node);
-        if score > 0.0 {
+        // the boosts only rank what matches: having been recalled before (or pinned) isn't being related to this
+        let related = overlap(sv(&m, "text"));
+        if related > 0.0 && !skip.contains(&node) {
+            let score = related + if bv(&m, "pinned") { 0.5 } else { 0.0 } + recall_boost(&node);
             out.push((score, json!({"node": node, "store": "memory", "text": sv(&m, "text"), "secret": bv(&m, "secret")})));
         }
     }
@@ -302,7 +332,7 @@ pub fn recall(query: &str, limit: usize, include_secret: bool) -> Vec<Value> {
         let node = format!("kb:{}", sv(&k, "id"));
         let content = sv(&k, "content");
         let score = 2.0 * overlap(sv(&k, "title")) + overlap(&cut(content, 2000)) + recall_boost(&node);
-        if score > 1.0 {
+        if score > 1.0 && !skip.contains(&node) {
             out.push((score, json!({"node": node, "store": "kb", "title": sv(&k, "title"),
                                     "text": cut(content, 1200), "secret": bv(&k, "secret")})));
         }
@@ -310,8 +340,9 @@ pub fn recall(query: &str, limit: usize, include_secret: bool) -> Vec<Value> {
     let j = journal();
     for d in &j[j.len().saturating_sub(30)..] {
         let score = overlap(sv(d, "text"));
-        if score > 1.0 {
-            out.push((score - 0.5, json!({"node": format!("journal:{}", sv(d, "date")), "store": "journal", "title": sv(d, "date"), "text": cut(sv(d, "text"), 600)})));
+        let node = format!("journal:{}", sv(d, "date"));
+        if score > 1.0 && !skip.contains(&node) {
+            out.push((score - 0.5, json!({"node": node, "store": "journal", "title": sv(d, "date"), "text": cut(sv(d, "text"), 600)})));
         }
     }
     out.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
@@ -330,32 +361,34 @@ pub fn recall(query: &str, limit: usize, include_secret: bool) -> Vec<Value> {
 /// similarity and build the same result shape the overlap path returns (same store
 /// tags, same node ids for the mind map, same recall events so the map lights the
 /// stars that were used). Returns None when embeddings are unavailable so the
-/// overlap path takes over; pinned memories are always prepended, as before.
-fn recall_by_embedding(query: &str, limit: usize, include_secret: bool) -> Option<Vec<Value>> {
+/// overlap path takes over.
+fn recall_by_embedding(query: &str, limit: usize, include_secret: bool, skip: &HashSet<String>) -> Option<Vec<Value>> {
     let cfg = embed_cfg();
     if !cfg.get("enabled").and_then(Value::as_bool).unwrap_or(false) {
         return None;
     }
     let mut texts: HashMap<String, String> = HashMap::new();
-    let mut pinned: Vec<Value> = vec![];
-    for m in memories(include_secret) {
-        let node = format!("mem:{}", sv(&m, "id"));
-        texts.insert(node.clone(), sv(&m, "text").to_string());
-        if bv(&m, "pinned") {
-            pinned.push(json!({"node": node, "store": "memory", "text": sv(&m, "text"), "secret": false}));
+    let mut secret: HashSet<String> = HashSet::new();
+    let mut add = |node: String, text: String, hidden: bool| {
+        if skip.contains(&node) || (hidden && !include_secret) {
+            return;
         }
+        if hidden {
+            secret.insert(node.clone());
+        }
+        texts.insert(node, text);
+    };
+    for m in memories(include_secret) {
+        add(format!("mem:{}", sv(&m, "id")), sv(&m, "text").to_string(), bv(&m, "secret"));
     }
     for k in knowledge(include_secret) {
-        let node = format!("kb:{}", sv(&k, "id"));
-        texts.insert(node.clone(), format!("{}\n{}", sv(&k, "title"), cut(sv(&k, "content"), 2000)));
+        add(format!("kb:{}", sv(&k, "id")), format!("{}\n{}", sv(&k, "title"), cut(sv(&k, "content"), 2000)), bv(&k, "secret"));
     }
     for d in journal().iter().rev().take(30) {
-        let node = format!("journal:{}", sv(d, "date"));
-        texts.insert(node.clone(), sv(d, "text").to_string());
+        add(format!("journal:{}", sv(d, "date")), sv(d, "text").to_string(), false);
     }
-    let room = limit.saturating_sub(pinned.len()).max(1);
-    let ranked = embeddings::rank(&cfg, query, &texts, room)?;
-    let mut picked: Vec<Value> = pinned;
+    let ranked = embeddings::rank(&cfg, query, &texts, limit.max(1))?;
+    let mut picked: Vec<Value> = vec![];
     for node in ranked {
         if picked.len() >= limit { break; }
         let text = texts.get(&node).cloned().unwrap_or_default();
@@ -366,9 +399,9 @@ fn recall_by_embedding(query: &str, limit: usize, include_secret: bool) -> Optio
             _ => continue,
         };
         let entry = if store == "memory" {
-            json!({"node": node, "store": store, "text": text, "secret": false})
+            json!({"node": node, "store": store, "text": text, "secret": secret.contains(&node)})
         } else {
-            json!({"node": node, "store": store, "title": title, "text": cut(&text, 1200), "secret": false})
+            json!({"node": node, "store": store, "title": title, "text": cut(&text, 1200), "secret": secret.contains(&node)})
         };
         picked.push(entry);
     }
@@ -380,4 +413,45 @@ fn recall_by_embedding(query: &str, limit: usize, include_secret: bool) -> Optio
         }
     }
     Some(picked)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mem(i: usize, pinned: bool) -> Value {
+        json!({"id": format!("m{i}"), "text": format!("fact number {i}"), "pinned": pinned})
+    }
+
+    #[test]
+    fn pinned_memories_always_stand_and_the_newest_of_the_rest() {
+        // two pinned ones at the very start, then 60 others
+        let items: Vec<Value> = (0..62).map(|i| mem(i, i < 2)).collect();
+        let ids: Vec<String> = standing(items).iter().map(|m| sv(m, "id").to_string()).collect();
+        assert_eq!(ids.len(), 2 + STANDING_KEEP);
+        assert_eq!(&ids[..3], ["m0", "m1", "m22"], "pinned kept, in the order they were saved");
+        assert_eq!(ids.last().unwrap(), "m61");
+        assert_eq!(standing((0..5).map(|i| mem(i, false)).collect()).len(), 5);
+    }
+
+    #[test]
+    fn recall_reaches_old_memories_and_spends_no_place_on_ones_already_known() {
+        // a character of its own, so nothing else reads or writes these files
+        let who = format!("t-recall-{}", sys::hex_id(6));
+        paths::pin_character(Some(who));
+        write("memories.json", &(0..60).map(|i| {
+            let text = if i == 3 { "the telescope is stored in the garage".to_string() } else { format!("telescope note {i}") };
+            json!({"id": format!("m{i}"), "text": text, "pinned": i < 2})
+        }).collect::<Vec<_>>());
+        let known = standing_nodes(true);
+        assert!(known.contains("mem:m0") && known.contains("mem:m59") && !known.contains("mem:m3"));
+        let got = recall("where is the telescope stored? garage?", 6, true, &known);
+        assert_eq!(got.len(), 6, "every place goes to something the prompt doesn't have");
+        assert_eq!(got[0]["node"], "mem:m3");
+        assert!(got.iter().all(|r| !known.contains(sv(r, "node"))));
+        // nothing related is nothing, whatever is pinned
+        assert!(recall("completely unrelated words", 6, true, &HashSet::new()).is_empty());
+        let _ = std::fs::remove_dir_all(paths::mind_dir());
+        paths::pin_character(None);
+    }
 }

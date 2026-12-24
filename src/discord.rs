@@ -273,7 +273,7 @@ fn on_message(token: &str, d: &Value, channels: &HashSet<String>, talk_to_bots: 
 
 fn reply(history: &[String], author: &str, content: &str) -> Result<String, String> {
     let st = settings::load();
-    let recalled = mind_store::recall(content, 4, false);
+    let recalled = mind_store::recall(content, 4, false, &mind_store::standing_nodes(false));
     let system = format!("{}\n\n{DISCORD_RULES}", persona::system_prompt(&st, "", &recalled, true, false));
     let convo = history[history.len().saturating_sub(12)..].join("\n");
     let messages = vec![

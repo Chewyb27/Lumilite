@@ -268,9 +268,7 @@ pub fn explain(kind: &str, status: u16, body: &str, model: &str) -> Option<Strin
     if kind == "lmstudio" && (status == 404 || low.contains("no models loaded") || low.contains("model_not_found")) {
         return Some("LM Studio has no model loaded. Load one in LM Studio, then press Check again in Settings -> Brain.".into());
     }
-    if low.contains("context")
-        && (low.contains("exceed") || low.contains("too long") || low.contains("too large") || low.contains("available context size"))
-    {
+    if crate::llm::overflows(&low) {
         return Some("The conversation no longer fits in the model's context window. Give the model a larger one (16,000 tokens or more -- see docs/local_models.md), or clear the conversation in Settings -> About.".into());
     }
     None

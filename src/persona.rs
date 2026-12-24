@@ -364,9 +364,9 @@ pub fn system_prompt(st: &Value, workspace: &str, recalled: &[Value], for_discor
         known.push(format!("Your personality (stay consistent with it):\n{}", sheet.chars().take(PERSONALITY_MAX_CHARS).collect::<String>()));
     }
     let mems: Vec<Value> = (if linked.is_some() { vec![] } else { mind_store::memories(true) }).into_iter().filter(|m| !(for_discord && m["secret"].as_bool().unwrap_or(false))).collect();
+    let mems = mind_store::standing(mems);
     if !mems.is_empty() {
-        let tail = &mems[mems.len().saturating_sub(40)..];
-        known.push(format!("Standing facts:\n{}", tail.iter().map(|m| format!("- {}", m["text"].as_str().unwrap_or(""))).collect::<Vec<_>>().join("\n")));
+        known.push(format!("Standing facts:\n{}", mems.iter().map(|m| format!("- {}", m["text"].as_str().unwrap_or(""))).collect::<Vec<_>>().join("\n")));
     }
     if let Some(r) = recalled_block(recalled, for_discord) {
         known.push(r);
@@ -384,9 +384,10 @@ pub fn system_prompt(st: &Value, workspace: &str, recalled: &[Value], for_discor
     prompt
 }
 
-/// "Recalled for this reply: ..." -- what memory search found for this message (not the standing facts), or None.
+/// "Recalled for this reply: ..." -- what memory search found for this message, or None. The
+/// standing facts are in the system prompt already: recall is told to skip them (mind_store::standing_nodes).
 pub fn recalled_block(recalled: &[Value], for_discord: bool) -> Option<String> {
-    let extra: Vec<&Value> = recalled.iter().filter(|r| r["store"] != "memory" && !(for_discord && r["secret"].as_bool().unwrap_or(false))).collect();
+    let extra: Vec<&Value> = recalled.iter().filter(|r| !(for_discord && r["secret"].as_bool().unwrap_or(false))).collect();
     if extra.is_empty() {
         return None;
     }
@@ -495,6 +496,17 @@ mod tests {
         // the balanced middle treats a clear request as the go-ahead instead of confirming every change
         let mid = coding_traits_block(&serde_json::json!({"coding_traits": {"second_guessing": 2}})).unwrap();
         assert!(mid.contains("go-ahead") && !mid.contains("Before any change"), "{mid}");
+    }
+
+    #[test]
+    fn recalled_memories_reach_the_model() {
+        let r = [serde_json::json!({"store": "memory", "text": "the telescope is in the garage"}),
+                 serde_json::json!({"store": "memory", "text": "a private one", "secret": true}),
+                 serde_json::json!({"store": "kb", "title": "Lenses", "text": "clean with air"})];
+        assert_eq!(recalled_block(&r, false).unwrap(),
+            "Recalled for this reply:\n- [memory] the telescope is in the garage\n- [memory] a private one\n- [Lenses] clean with air");
+        assert!(!recalled_block(&r, true).unwrap().contains("private"));
+        assert!(recalled_block(&[], false).is_none());
     }
 
     #[test]

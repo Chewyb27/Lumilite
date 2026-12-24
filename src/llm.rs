@@ -33,9 +33,22 @@ impl LlmError {
     pub fn is_transient(&self) -> bool {
         matches!(self.status, Some(429 | 500..=599))
     }
+    /// The request didn't fit in the model's context window.
+    pub fn is_overflow(&self) -> bool {
+        overflows(&self.message)
+    }
     pub fn new(m: impl Into<String>) -> Self {
         LlmError { message: m.into(), status: None }
     }
+}
+
+/// Does this error text (a provider's, or explain's version of it) say the request is too long for the model?
+pub fn overflows(text: &str) -> bool {
+    let low = text.to_lowercase();
+    (low.contains("context")
+        && ["exceed", "too long", "too large", "available context size", "maximum context", "no longer fits", "longer than"].iter().any(|w| low.contains(w)))
+        || low.contains("prompt is too long")
+        || low.contains("too many tokens")
 }
 
 pub fn has_images(messages: &[Value]) -> bool {
@@ -149,6 +162,19 @@ mod tests {
         assert!(!LlmError { message: "bad ask".into(), status: Some(400) }.is_transient());
         assert!(!LlmError::new("no status").is_transient());
     }
+    #[test]
+    fn requests_that_are_too_long_are_recognized() {
+        let llama = r#"{"error":{"code":400,"message":"request (20391 tokens) exceeds the available context size (16384 tokens), try increasing it","type":"exceed_context_size_error"}}"#;
+        let openai = r#"{"error":{"message":"This model's maximum context length is 131072 tokens. However, your messages resulted in 140000 tokens."}}"#;
+        for (kind, body, images) in [("local", llama, false), ("llamacpp", llama, true), ("nim", openai, false), ("openai", openai, true)] {
+            let e = LlmError { message: super::explain(400, body, kind, images, "m"), status: Some(400) };
+            assert!(e.is_overflow(), "{kind}: {}", e.message);
+        }
+        for body in ["model not found", "invalid api key", "tool_choice is not supported in this context"] {
+            assert!(!LlmError { message: super::explain(400, body, "nim", false, "m"), status: Some(400) }.is_overflow(), "{body}");
+        }
+    }
+
     #[test]
     fn text_tool_calls_parse() {
         let (before, calls) = super::text_tool_calls("Let me look. <tool_call>read_file<arg_key>path</arg_key><arg_value>src/a.rs</arg_value><arg_key>start_line</arg_key><arg_value>3</arg_value></tool_call>");
@@ -983,7 +1009,7 @@ pub fn text_tool_calls(content: &str) -> (String, Vec<ToolCall>) {
 }
 
 pub fn explain(status: u16, body: &str, kind: &str, had_images: bool, model: &str) -> String {
-    if had_images && status == 400 {
+    if had_images && status == 400 && !overflows(body) {
         return "That model can't take images (HTTP 400).".into();
     }
     if had_images && status == 413 {

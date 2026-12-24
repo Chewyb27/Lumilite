@@ -973,7 +973,7 @@ To start a long-running process and hear how it ends, use background: true.)"
             Ok("Remembered.".into())
         }
         "recall" => {
-            let hits = mind_store::recall(need_str(a, "query")?, 8, true);
+            let hits = mind_store::recall(need_str(a, "query")?, 8, true, &Default::default());
             let lines: Vec<String> = hits
                 .iter()
                 .map(|h| {

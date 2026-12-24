@@ -22,9 +22,29 @@ use crate::settings::s;
 use crate::{conversations, events, hermes, mind_store, paths, persona, settings, shots, tools, turns, uploads, vision};
 use regex::Regex;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Instant;
+
+/// What went into a request next to a user's message (what memory search found, the project notes, the to-do list) goes
+/// back in at the same place in later requests, so the provider still finds the start of the request as it read it and
+/// reuses it, up to and including that message. Kept in memory only: it can hold secret memories, which never go to
+/// disk, and a restarted app costs one fresh read.
+#[derive(Clone, Default)]
+struct Beside {
+    /// The time of the user message it stands in front of.
+    t: f64,
+    blocks: Vec<Value>,
+    /// The memories and notes in it (recall nodes): not recalled again while they are in the conversation.
+    nodes: Vec<String>,
+    /// The project text and the to-do list, when this message brought them in (they are sent again only once they have
+    /// changed, or the message they came with has gone).
+    project: Option<String>,
+    todo: Option<String>,
+}
+
+static BESIDE: LazyLock<Mutex<HashMap<(String, String), Vec<Beside>>>> = LazyLock::new(Default::default);
 
 /// At most this many earlier messages go to the model (compaction normally keeps it far below).
 const HISTORY_MAX: usize = 200;
@@ -124,16 +144,89 @@ pub fn cancel(turn: &turns::Turn) {
 /// The recent conversation. Each earlier reply carries a short note of the tools it used, so the model knows what it
 /// actually did last time (without it, models "remember" edits they never made, or redo ones they did).
 /// Messages already compacted (see compact) are replaced by their summary.
-fn past(conv: &str, with_work: bool) -> Vec<Value> {
+/// `full`: with the tool calls and results of earlier turns, and what stood beside the user's messages (Beside).
+fn past(conv: &str, full: bool) -> Vec<Value> {
     let sum = conversations::summary(conv);
     let h = since_summary(conv, &sum);
+    build_past(&h, &sum, full, &if full { beside(conv, &h) } else { vec![] })
+}
+
+/// The part of the conversation that goes to the model.
+fn window_of(h: &[Value]) -> &[Value] {
+    &h[h.len().saturating_sub(HISTORY_MAX)..]
+}
+
+/// What stood beside the user messages that still go to the model, oldest first (see Beside).
+fn beside(conv: &str, h: &[Value]) -> Vec<Beside> {
+    let times: Vec<f64> = window_of(h).iter().filter(|m| m["role"] == "user").filter_map(|m| m["t"].as_f64()).collect();
+    let all = BESIDE.lock().unwrap();
+    all.get(&(paths::active_character(), conv.to_string())).map(|v| v.iter().filter(|b| times.contains(&b.t)).cloned().collect()).unwrap_or_default()
+}
+
+/// Keep what stands beside the newest user message (`earlier`: what is still in the conversation from before).
+fn keep_beside(conv: &str, mut earlier: Vec<Beside>, new: Beside) {
+    earlier.push(new);
+    let mut all = BESIDE.lock().unwrap();
+    if all.len() > 50 {
+        all.clear(); // conversations come and go; losing this only costs a fresh read
+    }
+    all.insert((paths::active_character(), conv.to_string()), earlier);
+}
+
+/// What goes beside a new user message: the project text and the to-do list where they differ from what the
+/// conversation has already, then what was recalled. Returns it and the messages for this request; `replay_recalled`
+/// false keeps the recalled block out of later requests (it is only true for this moment).
+fn beside_new(t: f64, project: &str, todo: &str, recalled: &[Value], earlier: &[Beside], replay_recalled: bool) -> (Beside, Vec<Value>) {
+    let (project, todo) = (project.trim(), todo.trim());
+    let mut b = Beside { t, ..Default::default() };
+    let block = |t: String| json!({"role": "system", "content": t});
+    let old = earlier.iter().rev().find_map(|e| e.project.as_deref()).unwrap_or("");
+    if !project.is_empty() && project != old {
+        let again = if old.is_empty() { "" } else { " (this has changed; it replaces the one before)" };
+        b.blocks.push(block(format!("[THIS PROJECT AND TASK -- what you already know before looking]{again}\n{project}")));
+        b.project = Some(project.to_string());
+    }
+    let old = earlier.iter().rev().find_map(|e| e.todo.as_deref()).unwrap_or("");
+    if todo != old {
+        b.blocks.push(block(if todo.is_empty() {
+            "[Your to-do list for this conversation is empty now.]".to_string()
+        } else {
+            format!("[Your to-do list for this conversation, as it stands now (keep it current with todo)]\n{todo}")
+        }));
+        b.todo = Some(todo.to_string());
+    }
+    let mut now = b.blocks.clone();
+    if let Some(r) = persona::recalled_block(recalled, false) {
+        let r = block(format!("[Background you're recalling for the next message -- not something just said to you.]\n{r}"));
+        now.push(r.clone());
+        if replay_recalled {
+            b.blocks.push(r);
+            b.nodes = recalled.iter().filter_map(|r| r["node"].as_str().map(String::from)).collect();
+        }
+    }
+    (b, now)
+}
+
+/// The project text and the to-do list for a conversation in this workspace ("" for none).
+fn project_and_todo(ws: &str, conv: &str) -> (String, String) {
+    if ws.is_empty() {
+        return Default::default();
+    }
+    let todo = conversations::todo(conv);
+    (tools::project_context(ws).unwrap_or_default(), if todo.is_empty() { String::new() } else { tools::todo_text(&todo) })
+}
+
+fn build_past(h: &[Value], sum: &Value, with_work: bool, beside: &[Beside]) -> Vec<Value> {
     let mut out = vec![];
     if let Some(t) = sum["text"].as_str().filter(|t| !t.trim().is_empty()) {
         out.push(json!({"role": "system", "content": format!("{SUMMARY_MARK}{}]", t.trim())}));
     }
-    let h = &h[h.len().saturating_sub(HISTORY_MAX)..];
+    let h = window_of(h);
     let works = if with_work { choose_work(h) } else { vec![None; h.len()] };
     for (m, work) in h.iter().zip(works) {
+        if m["role"] == "user" && let Some(b) = beside.iter().find(|b| Some(b.t) == m["t"].as_f64()) {
+            out.extend(b.blocks.iter().cloned());
+        }
         let mut content = m["content"].as_str().unwrap_or("").to_string();
         match work {
             Some(w) => out.extend(w),
@@ -338,12 +431,15 @@ pub fn context_window(st: &Value) -> u64 {
     DEFAULT_WINDOW
 }
 
-/// About how many tokens the next message starts with: the system prompt, the tool list and the conversation.
+/// About how many tokens the next message starts with: the system prompt, the tool list, the conversation, and what is
+/// known of the project where that isn't in the conversation yet.
 fn context_used(conv: &str, st: &Value) -> u64 {
     let ws = s(st, &["workspace"]).to_string();
     let system = persona::system_prompt(st, &ws, &[], false, true);
     let tools = if ws.is_empty() { 0 } else { crate::tool_trait::registry().schemas().iter().map(|t| t.to_string().len()).sum::<usize>() / 4 };
-    (system.len() / 4) as u64 + tools as u64 + approx_tokens(&past(conv, true))
+    let (project, todo) = project_and_todo(&ws, conv);
+    let (_, new) = beside_new(0.0, &project, &todo, &[], &beside(conv, &since_summary(conv, &conversations::summary(conv))), true);
+    (system.len() / 4) as u64 + tools as u64 + approx_tokens(&new) + approx_tokens(&past(conv, true))
 }
 
 /// For the chat's context meter: {used, limit, summarized (messages compacted so far), compactable}.
@@ -495,16 +591,16 @@ pub fn run_turn(text: &str, turn: &Arc<turns::Turn>, attachments: &[String]) -> 
     let started = Instant::now();
     let conv = turn.conversation.clone();
     events::emit("hear", json!({"source": "chat"}));
-    let mut recalled = mind_store::recall(text, 6, true);
     // Lumi (lumi_link.rs): her prompt and what she recalls come from her own server
     let linked = crate::lumi_link::is_linked(&st);
     let asked = text.to_string();
+    let mut from_lumi = None;
     if linked {
         match crate::lumi_link::context(&st, text) {
             Ok((system, turn_ctx)) => {
                 st["_lumi"] = json!({"system": system});
                 if !turn_ctx.trim().is_empty() {
-                    recalled.push(json!({"store": "lumi", "title": "from your own mind", "text": turn_ctx}));
+                    from_lumi = Some(json!({"store": "lumi", "title": "from your own mind", "text": turn_ctx}));
                 }
             }
             Err(e) => st["_lumi"] = json!({"system": format!("You are Lumi. Your own server can't be reached right now ({e}), so your memories aren't here this turn; say so if it matters.")}),
@@ -527,6 +623,19 @@ pub fn run_turn(text: &str, turn: &Arc<turns::Turn>, attachments: &[String]) -> 
     if let Err(e) = compact(&conv, &st, Some(&emit), false) {
         sys_log(&format!("agent: compacting the conversation failed: {e}"));
     }
+    // what memory search finds for this message, beyond what the request holds already: the memories in the system
+    // prompt, and what was recalled earlier in the conversation (Hermes gets neither its own history nor those).
+    // Lumi's memories are at home; what this app kept under her name isn't hers to recall.
+    let mut known = if linked {
+        mind_store::memories(false).iter().map(|m| format!("mem:{}", m["id"].as_str().unwrap_or(""))).collect()
+    } else {
+        mind_store::standing_nodes(true)
+    };
+    if s(&st, &["engine"]) != "hermes" {
+        known.extend(beside(&conv, &since_summary(&conv, &conversations::summary(&conv))).into_iter().flat_map(|b| b.nodes));
+    }
+    let mut recalled = mind_store::recall(&asked, 6, true, &known);
+    recalled.extend(from_lumi);
 
     let result = if s(&st, &["engine"]) == "hermes" {
         turn.close_notes(); // Hermes runs the whole turn in one go: there is no step to take a message in at
@@ -740,8 +849,11 @@ const LOOK_STREAK: usize = 15;
 // Earlier turns' work now rides along (see WORK_BUDGET_CHARS), so this is set high: cutting means the model's server
 // has to read everything after the cut again, and the window's own size still caps it (see `budget` in builtin).
 const DEFAULT_CONTEXT_BUDGET: u64 = 100_000;
-/// The newest tool results are never cut.
+/// The newest tool results are cut only when nothing else gets the request into the model's window.
 const KEEP_TOOL_RESULTS: usize = 6;
+/// One tool result may take this share of the room for messages (percent), and one round's results together this much.
+const RESULT_SHARE: usize = 35;
+const ROUND_SHARE: usize = 60;
 const TOOL_NOTE: &str = "[tools used for this reply: ";
 
 static CLAIM: LazyLock<Regex> = LazyLock::new(|| {
@@ -833,28 +945,81 @@ fn may_be_done(t: &str) -> bool {
     t.len() < 12 && "done".starts_with(&x)
 }
 
+/// The most characters one tool result may have, for this much room for messages (tokens) and this many calls at once.
+fn result_max(room: u64, calls: usize) -> usize {
+    let chars = room as usize * 4;
+    (chars * RESULT_SHARE / 100).min(chars * ROUND_SHARE / 100 / calls.max(1)).clamp(2_000, 60_000)
+}
+
 /// Cut older tool results down when the request has grown past the budget, so each round stays quick to read. Done in
 /// one go down to well under the budget, so the provider can keep reusing the start of the request afterwards.
-fn trim_context(messages: &mut [Value], budget: u64) -> bool {
-    if approx_tokens(messages) <= budget {
+/// `room` is what really fits: if the request is still over that, long arguments of finished calls and then the newest
+/// results are shortened as well, oldest first.
+fn trim_context(messages: &mut [Value], budget: u64, room: u64) -> bool {
+    if approx_tokens(messages) <= budget.min(room) {
         return false;
     }
     let tools_at: Vec<usize> = messages.iter().enumerate().filter(|(_, m)| m["role"] == "tool").map(|(i, _)| i).collect();
     let old = tools_at.len().saturating_sub(KEEP_TOOL_RESULTS);
     let mut cut = false;
     for &i in &tools_at[..old] {
-        let Some(text) = messages[i]["content"].as_str() else { continue };
-        let n = text.chars().count();
-        if n > 1200 {
-            // keep both ends: the head shows what the result was, the tail often holds the summary or the error
-            let head: String = text.chars().take(500).collect();
-            let tail: String = text.chars().skip(n - 200).collect();
-            messages[i]["content"] = json!(format!("{head}\n{tail}\n... [cut to save room: {} more characters in the middle -- if you still need this, read just the part you're missing]", n - 700));
-            cut = true;
+        cut |= shorten(&mut messages[i], 700);
+        if approx_tokens(messages) < budget.min(room) * 7 / 10 {
+            return cut;
         }
-        if approx_tokens(messages) < budget * 7 / 10 {
-            break;
+    }
+    if approx_tokens(messages) <= room {
+        return cut;
+    }
+    // every call here has run (this is called between rounds): what a file was written with is in the file
+    for m in messages.iter_mut() {
+        for c in m["tool_calls"].as_array_mut().into_iter().flatten() {
+            let args = c["function"]["arguments"].as_str().unwrap_or("").to_string();
+            if args.len() > WORK_ARG_MAX {
+                c["function"]["arguments"] = json!(short_args(&args));
+                cut = true;
+            }
         }
+    }
+    for max in [8_000, 3_000, 700] {
+        for &i in &tools_at[old..] {
+            if approx_tokens(messages) <= room {
+                return cut;
+            }
+            cut |= shorten(&mut messages[i], max);
+        }
+    }
+    cut
+}
+
+/// Cut a tool result to about `max` characters, keeping both ends: the head shows what the result was, the tail often
+/// holds the summary or the error.
+fn shorten(m: &mut Value, max: usize) -> bool {
+    let Some(text) = m["content"].as_str() else { return false };
+    let n = text.chars().count();
+    if n <= max + 500 {
+        return false;
+    }
+    let (head, tail) = (max * 5 / 7, max * 2 / 7);
+    let (h, t): (String, String) = (text.chars().take(head).collect(), text.chars().skip(n - tail).collect());
+    m["content"] = json!(format!("{h}\n{t}\n... [cut to save room: {} more characters in the middle -- if you still need this, read just the part you're missing]", n - head - tail));
+    true
+}
+
+/// The model said the request is too long: get it down to about `target` tokens. Tool results go first, then the
+/// oldest messages from before this turn (`own` is where this turn's own begin; it moves along). False when nothing
+/// could go.
+fn shrink(messages: &mut Vec<Value>, target: u64, own: &mut usize) -> bool {
+    let mut cut = trim_context(messages, target, target);
+    // the system prompt stays, and the summary of what was compacted
+    let first = if messages.get(1).is_some_and(|m| m["content"].as_str().is_some_and(|c| c.starts_with(SUMMARY_MARK))) { 2 } else { 1 };
+    while approx_tokens(messages) > target && *own > first {
+        // up to where the next exchange starts: a user message, with what stands beside it
+        let starts = |i: usize| messages[i]["role"] == "system" || (messages[i]["role"] == "user" && messages[i - 1]["role"] != "system");
+        let end = (first + 1..*own).find(|&i| starts(i) && !(messages[i - 1]["role"] == "system")).unwrap_or(*own);
+        messages.drain(first..end);
+        *own -= end - first;
+        cut = true;
     }
     cut
 }
@@ -1019,27 +1184,25 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
     }
     system.push_str(&connected.prompt);
     let mut messages = vec![json!({"role": "system", "content": system})];
-    messages.extend(past(conv, true));
+    let h = since_summary(conv, &conversations::summary(conv));
+    // this message was saved just now; what stood beside it on an attempt that failed is worked out afresh
+    let t = h.last().filter(|m| m["role"] == "user" && m["content"].as_str() == Some(text)).and_then(|m| m["t"].as_f64());
+    let earlier: Vec<Beside> = beside(conv, &h).into_iter().filter(|b| Some(b.t) != t).collect();
+    messages.extend(build_past(&h, &conversations::summary(conv), true, &earlier));
     if messages.last().map(|m| m["content"].as_str() != Some(text)).unwrap_or(true) {
         messages.push(json!({"role": "user", "content": text}));
     }
-    if let Some(r) = persona::recalled_block(recalled, false) {
-        let at = messages.len() - 1;
-        messages.insert(at, json!({"role": "system", "content": format!("[Background you're recalling for the next message -- not something just said to you.]\n{r}")}));
+    // What she already knows about this folder, where the task stands and what memory search found go next to the
+    // message, not into the system prompt, so the start of the request stays the same from turn to turn; they stay
+    // there in later requests too (Beside).
+    let (project, todo) = if names.iter().any(|n| n == "todo") { project_and_todo(&ws, conv) } else { Default::default() };
+    let (kept, now) = beside_new(t.unwrap_or(0.0), &project, &todo, recalled, &earlier, !st["_lumi"].is_object());
+    if t.is_some() {
+        keep_beside(conv, earlier, kept);
     }
-    // what she already knows about this folder and where the task stands (next to the message, so the cached start of
-    // the request -- system prompt and history -- stays the same from turn to turn)
-    if names.iter().any(|n| n == "todo") {
-        let mut block = tools::project_context(&ws).unwrap_or_default();
-        let todo = conversations::todo(conv);
-        if !todo.is_empty() {
-            block.push_str(&format!("\n\nYour to-do list for this conversation (keep it current with todo):\n{}", tools::todo_text(&todo)));
-        }
-        if !block.trim().is_empty() {
-            let at = messages.len() - 1;
-            messages.insert(at, json!({"role": "system", "content": format!("[THIS PROJECT AND TASK -- what you already know before looking]\n{block}")}));
-        }
-    }
+    // where this turn's own messages begin
+    let mut own = messages.len() - 1;
+    messages.splice(own..own, now);
     let mut seers: Vec<Client> = vec![];
     if !images.is_empty() {
         let (msg, list) = look(text, st, images, emit);
@@ -1047,7 +1210,7 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
         seers = list;
     }
     // everything after this is this turn's own work (kept with the reply for later turns, see work_of)
-    let turn_start = messages.len();
+    let mut turn_start = messages.len();
     // the conversation's id, so tools can find this conversation's browser pane (Browser tab)
     let browser_conv = st["conversation"].as_str().unwrap_or("").to_string();
     let mut ctx = tools::Ctx { workspace: ws, settings: st.clone(), images: vec![], conversation: browser_conv };
@@ -1066,12 +1229,8 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
     // The system prompt and the tool schemas ride along on every request, so reserve them: the budget is what's left.
     let fixed = (persona::system_prompt(st, &ws_for_budget, &[], false, true).len() / 4) as u64
         + schemas.iter().map(|t| t.to_string().len()).sum::<usize>() as u64 / 4;
-    let budget = st["agent"]["context_budget"]
-        .as_u64()
-        .unwrap_or(DEFAULT_CONTEXT_BUDGET)
-        .max(8_000)
-        .min(context_window(st).saturating_sub(fixed) * 8 / 10)
-        .max(2_048);
+    let mut room = (context_window(st).saturating_sub(fixed) * 8 / 10).max(2_048);
+    let budget = st["agent"]["context_budget"].as_u64().unwrap_or(DEFAULT_CONTEXT_BUDGET).max(8_000);
     // keep going when a reply announces work and stops (only where there are tools to do the work with)
     let auto_continue = settings::b(st, &["agent", "auto_continue"], true) && !ctx.workspace.is_empty();
     let mut nudges = 0usize;
@@ -1102,8 +1261,8 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
                 messages.push(json!({"role": "user", "content": note}));
             }
         }
-        if trim_context(&mut messages, budget) {
-            sys_log(&format!("agent: cut older tool results down (context over {budget} tokens)"));
+        if trim_context(&mut messages, budget, room) {
+            sys_log(&format!("agent: cut tool results down (context over {} tokens)", budget.min(room)));
         }
         // a program set up under Connections that wasn't answering when the turn began (the Unreal editor, started or
         // restarted during the turn): check again, so its tools arrive now instead of on the next message
@@ -1229,7 +1388,19 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
                 }
             }
         } else {
-            match client.stream(&messages, tool_list, &mut on, cancel) {
+            let mut r = client.stream(&messages, tool_list, &mut on, cancel);
+            if let Err(e) = &r && e.is_overflow() {
+                // the estimate was off (code takes more tokens than prose), or the model was started with a smaller
+                // window than the settings say: make it fit with room to spare, and ask once more
+                room = (approx_tokens(&messages).min(room) * 6 / 10).max(1_024);
+                let before = own;
+                if shrink(&mut messages, room, &mut own) {
+                    turn_start -= before - own;
+                    sys_log(&format!("agent: the request didn't fit in the model's window; cut to about {} tokens and asked again", approx_tokens(&messages)));
+                    r = client.stream(&messages, tool_list, &mut on, cancel);
+                }
+            }
+            match r {
                 Ok(o) => o,
                 Err(LlmError { status: Some(400), message }) if llm::has_images(&messages) => {
                     in_words(&mut messages, &message); // this model won't take pictures after all: carry on in words
@@ -1393,6 +1564,8 @@ Write big files in parts: write_file the first part, then add the rest with edit
                     }
                 }
             };
+            // a result takes a share of the model's window, never most of it
+            result = tools::fit(&c.name, args.as_ref().unwrap_or(&Value::Null), &result, result_max(room, out.tool_calls.len()));
             used.push(json!({"name": c.name, "ok": ok, "summary": summary}));
             if ok && (ACTS.contains(&c.name.as_str()) || crate::mcp::is_mcp(&c.name)) {
                 acted = true;
@@ -1476,6 +1649,7 @@ Write big files in parts: write_file the first part, then add the rest with edit
         hear_notes(&mut messages, None, turn.take_notes());
     }
     if hit_limit {
+        trim_context(&mut messages, budget, room);
         // out of steps: one last reply without tools, so the user hears where things stand instead of silence
         messages.push(json!({"role": "user", "content": format!("[Lumilite: that was the last tool step allowed for one message ({max_rounds}). Don't call any more tools. \
 In a few short sentences, tell your user what you did, what you checked, and what is left to do.]")}));
@@ -1518,7 +1692,7 @@ In a few short sentences, tell your user what you did, what you checked, and wha
 
 #[cfg(test)]
 mod tests {
-    use super::{choose_work, near_key, work_of, KEEP_MIN, NIM_WINDOW, Stall, context_window, partial_json_str, split_for_compaction, stalled, strip_think, tool_note, trim_context, DEFAULT_WINDOW};
+    use super::{Beside, approx_tokens, beside_new, build_past, result_max, shrink, SUMMARY_MARK, choose_work, near_key, work_of, KEEP_MIN, NIM_WINDOW, Stall, context_window, partial_json_str, split_for_compaction, stalled, strip_think, tool_note, trim_context, DEFAULT_WINDOW};
 
     #[test]
     fn context_window_sources() {
@@ -1586,11 +1760,113 @@ mod tests {
         for i in 0..10 {
             m.push(json!({"role": "tool", "tool_call_id": format!("c{i}"), "content": big}));
         }
-        assert!(trim_context(&mut m, 60_000));
+        assert!(trim_context(&mut m, 60_000, 100_000));
         assert!(m[1]["content"].as_str().unwrap().len() < 1000, "the oldest result is cut");
         assert_eq!(m[10]["content"].as_str().unwrap().len(), 40_000, "the newest results stay whole");
         let mut small = vec![json!({"role": "tool", "content": "short"})];
-        assert!(!trim_context(&mut small, 60_000));
+        assert!(!trim_context(&mut small, 60_000, 60_000));
+    }
+
+    #[test]
+    fn a_small_window_cuts_the_newest_results_last() {
+        // three files read at once, 20,000 characters each: 15,000 tokens for a window with room for 6,000
+        let call = |i: usize| json!({"role": "assistant", "content": null, "tool_calls": [{"id": format!("c{i}"), "type": "function",
+            "function": {"name": "write_file", "arguments": json!({"path": "a", "content": "w".repeat(3000)}).to_string()}}]});
+        let mut m = vec![json!({"role": "system", "content": "hi"}), json!({"role": "user", "content": "go"})];
+        for i in 0..3 {
+            m.push(call(i));
+            m.push(json!({"role": "tool", "tool_call_id": format!("c{i}"), "content": "r".repeat(20_000)}));
+        }
+        assert!(trim_context(&mut m, 100_000, 6_000));
+        assert!(approx_tokens(&m) <= 6_000, "{}", approx_tokens(&m));
+        let len = |i: usize| m[i]["content"].as_str().unwrap().len();
+        assert!(len(3) <= len(7) && len(7) >= 3_000, "the newest is cut the least: {} {} {}", len(3), len(5), len(7));
+        assert!(m[2]["tool_calls"][0]["function"]["arguments"].as_str().unwrap().len() < 800, "what was written is in the file");
+        assert_eq!(m[1]["content"], "go");
+        // one result's share: about a third of a 16K window's room, everything for a big one, less when several come at once
+        assert_eq!(result_max(8_000, 1), 11_200);
+        assert_eq!(result_max(8_000, 6), 3_200);
+        assert_eq!(result_max(100_000, 1), 60_000);
+    }
+
+    #[test]
+    fn an_overflow_drops_the_oldest_exchanges_whole() {
+        let mut m = vec![json!({"role": "system", "content": "you are"}), json!({"role": "system", "content": format!("{SUMMARY_MARK}notes]")})];
+        for i in 0..6 {
+            m.push(json!({"role": "system", "content": format!("beside {i}")}));
+            m.push(json!({"role": "user", "content": format!("q{i} {}", "x".repeat(2000))}));
+            m.push(json!({"role": "assistant", "content": null, "tool_calls": [{"id": "a", "function": {"name": "f", "arguments": "{}"}}]}));
+            m.push(json!({"role": "tool", "tool_call_id": "a", "content": "short"}));
+            m.push(json!({"role": "assistant", "content": "y".repeat(2000)}));
+        }
+        let mut own = m.len();
+        m.push(json!({"role": "system", "content": "beside now"}));
+        m.push(json!({"role": "user", "content": "now"}));
+        let now_at = own;
+        assert!(shrink(&mut m, 2_500, &mut own));
+        assert!(approx_tokens(&m) <= 2_500);
+        assert!(own < now_at && own > 2, "some of the history is left");
+        assert_eq!(m[own]["content"], "beside now");
+        assert_eq!(m.last().unwrap()["content"], "now");
+        assert!(m[1]["content"].as_str().unwrap().starts_with(SUMMARY_MARK));
+        assert!(m[2]["content"].as_str().unwrap().starts_with("beside ") && m[3]["role"] == "user", "cut where an exchange starts");
+        // nothing left to give
+        let mut bare = vec![json!({"role": "system", "content": "x".repeat(9000)}), json!({"role": "user", "content": "hi"})];
+        assert!(!shrink(&mut bare, 100, &mut 1));
+    }
+
+    #[test]
+    fn the_start_of_a_request_stays_the_same_in_the_next_turn() {
+        let sys = json!({"role": "system", "content": "you are"});
+        let none = Value::Null;
+        let build = |h: &[Value], earlier: &[Beside], b: Vec<Value>| {
+            let mut m = vec![sys.clone()];
+            m.extend(build_past(h, &none, true, earlier));
+            let at = m.len() - 1;
+            m.splice(at..at, b);
+            m
+        };
+        let common = |a: &[Value], b: &[Value]| a.iter().zip(b).take_while(|(x, y)| x == y).count();
+        let count = |m: &[Value], what: &str| m.iter().filter(|x| x["content"].as_str().is_some_and(|c| c.contains(what))).count();
+        let found = |n: &str| json!({"node": format!("kb:{n}"), "store": "kb", "title": n, "text": format!("about {n}")});
+
+        let mut h = vec![json!({"role": "user", "content": "first", "t": 1.0})];
+        let (b1, now) = beside_new(1.0, "PROJECT", "[ ] one", &[found("lenses")], &[], true);
+        let r1 = build(&h, &[], now);
+        assert_eq!(r1.len(), 5, "system, project, to-do, recalled, message");
+        assert_eq!(r1.last().unwrap()["content"], "first");
+
+        h.push(json!({"role": "assistant", "content": "reply", "t": 2.0}));
+        h.push(json!({"role": "user", "content": "second", "t": 3.0}));
+        let earlier = vec![b1];
+        let (b2, now) = beside_new(3.0, "PROJECT", "[x] one", &[found("mirrors")], &earlier, true);
+        let r2 = build(&h, &earlier, now);
+        // everything the first request held is the start of the second; without Beside only the system prompt was
+        assert_eq!(common(&r1, &r2), r1.len());
+        assert_eq!(common(&r1, &build(&h, &[], vec![])), 1);
+        assert_eq!(count(&r2, "PROJECT"), 1, "what hasn't changed isn't sent twice");
+        assert_eq!((count(&r2, "[ ] one"), count(&r2, "[x] one"), count(&r2, "about mirrors")), (1, 1, 1));
+        assert_eq!(r2.last().unwrap()["content"], "second");
+        assert_eq!(earlier[0].nodes, ["kb:lenses"]);
+
+        // the notes changed and the list was cleared: the new ones come after the old, next to the message
+        h.push(json!({"role": "assistant", "content": "reply", "t": 4.0}));
+        h.push(json!({"role": "user", "content": "third", "t": 5.0}));
+        let earlier = vec![earlier[0].clone(), b2];
+        let (_, now) = beside_new(5.0, "PROJECT v2", "", &[], &earlier, true);
+        let r3 = build(&h, &earlier, now);
+        assert_eq!(common(&r2, &r3), r2.len());
+        assert!(r3[r3.len() - 3]["content"].as_str().unwrap().contains("it replaces the one before)\nPROJECT v2"));
+        assert!(r3[r3.len() - 2]["content"].as_str().unwrap().contains("empty now"));
+
+        // compacted: the first exchange is gone, and the project text with it, so it goes in again
+        let (later, left) = (&h[2..], &earlier[1..]);
+        let (_, now) = beside_new(5.0, "PROJECT", "[x] one", &[], left, true);
+        let r4 = build(later, left, now);
+        assert_eq!((count(&r4, "PROJECT"), count(&r4, "[x] one")), (1, 1));
+        // Lumi's own context is only for the moment: in this request, not in later ones
+        let (b, now) = beside_new(5.0, "", "", &[found("x")], &[], false);
+        assert!(now.len() == 1 && b.blocks.is_empty() && b.nodes.is_empty());
     }
 
     #[test]

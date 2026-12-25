@@ -62,6 +62,11 @@ pub struct Model {
     /// Its picture reader (a llama.cpp "mmproj" projector), if it can see: (file in the repo, bytes, sha256). Optional:
     /// downloaded and loaded only when Settings -> This PC's "Let it see images" is on (local.chat.vision).
     pub vision: Option<(&'static str, u64, &'static str)>,
+    /// The repo the picture reader comes from, when the model's own repo has none.
+    pub vision_repo: Option<&'static str>,
+    /// The folder under the models folder its files go in, for a repo that keeps them at its top level. None: the
+    /// path inside the repo is used as it is.
+    pub folder: Option<&'static str>,
 }
 
 pub const CATALOG: &[Model] = &[
@@ -94,6 +99,8 @@ pub const CATALOG: &[Model] = &[
         overrides: &[],
         old_sha256: None,
         vision: None,
+        vision_repo: None,
+        folder: None,
         mtp_mib: 0.0,
         mtp_experts_mib: 0.0,
     },
@@ -126,6 +133,8 @@ pub const CATALOG: &[Model] = &[
         overrides: &[],
         old_sha256: None,
         vision: None,
+        vision_repo: None,
+        folder: None,
         mtp_mib: 0.0,
         mtp_experts_mib: 0.0,
     },
@@ -164,6 +173,8 @@ pub const CATALOG: &[Model] = &[
         old_sha256: Some("5dd9d1b30830d9573649aa1d2d2e5a6533e2f6c8eba27bd6e042c6a2adb50ecb"),
         // Unsloth's BF16 projector, the same bytes Strata pins for this model (it reads it with strata-vision)
         vision: Some(("mmproj-BF16.gguf", 902_822_144, "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e")),
+        vision_repo: None,
+        folder: None,
         mtp_mib: 930.0,       // measured: +930 MiB on the card with 2 drafts
         mtp_experts_mib: 392.0, // +538 once its experts are in memory too
     },
@@ -198,6 +209,8 @@ pub const CATALOG: &[Model] = &[
         old_sha256: None,
         // Unsloth's BF16 projector, the same bytes Strata pins for this model (it reads it with strata-vision)
         vision: Some(("mmproj-BF16.gguf", 902_822_144, "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e")),
+        vision_repo: None,
+        folder: None,
         // The MTP head: measured for the IQ3_XXS file; same head, same cost
         mtp_mib: 930.0,       // measured: +930 MiB on the card with 2 drafts
         mtp_experts_mib: 392.0, // +538 once its experts are in memory too
@@ -235,9 +248,49 @@ pub const CATALOG: &[Model] = &[
         old_sha256: None,
         // Unsloth's BF16 projector, the same bytes Strata pins for this model (it reads it with strata-vision)
         vision: Some(("mmproj-BF16.gguf", 902_822_144, "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e")),
+        vision_repo: None,
+        folder: None,
         // The MTP head: measured for the IQ3_XXS file; same head, same cost
         mtp_mib: 930.0,       // measured: +930 MiB on the card with 2 drafts
         mtp_experts_mib: 392.0, // +538 once its experts are in memory too
+    },
+    Model {
+        id: "qwen4-35b-a3b-uncensored-q5kxl",
+        name: "Qwen4 35B-A3B Uncensored · Q5_K_XL",
+        blurb: "A community edit of Qwen4 35B-A3B that refuses less, at 5 bits with an 8-bit lookup table. The biggest download here (50 GB); wants a 48 GB PC. For Strata and llama.cpp alike.",
+        repo: "DarkKitsune/Qwen4-35B-A3B-Uncensored-UD-Q5_K_XL-PLEQ8_0",
+        file: "qwen4-35b-a3b-UD-Q5_K_XL-00001-of-00002.gguf",
+        bytes: 27_838_636_672,
+        sha256: "4de7184e863b7631d4e130c915339da57e65134a9ed8b03adaf7e27a98135f3c",
+        api_name: "qwen4-35b-a3b-uncensored-q5kxl",
+        // from the file's own tensor sizes: 23024 MiB of experts in 40 layers, 2442 of the rest, 398 of embeddings
+        gpu_mib: 25500.0,
+        host_mib: 525.0,
+        units: 40,
+        moe: true,
+        unit_mib: 575.0,
+        active: 0.034, // 8 of 256 experts + the shared one
+        ctx_fixed_mib: 70.0,
+        kv_kib_f16: 18.0,
+        compute_mib: 520.0,
+        host_compute_mib: 16.0,
+        max_ctx: 262144,
+        default_ctx: 65536,
+        temp: 0.7,
+        top_p: 0.8,
+        top_k: 20,
+        presence: 1.5,
+        extra: Some(("qwen4-35b-a3b-UD-Q5_K_XL-00002-of-00002.gguf", 21_760_487_648, "f1ff5ab69df9530bbb40f7a534550e861a1d7acc10c3358c06c486273bf069c6")),
+        // Same reasoning as the IQ3_XXS entry: the pinned build doesn't know the "qwen4" pre-tokenizer name yet.
+        overrides: &["--override-kv", "tokenizer.ggml.pre=str:qwen35"],
+        old_sha256: None,
+        // The repo has no picture reader; only the text model was edited, so Unsloth's for the original fits
+        vision: Some(("mmproj-BF16.gguf", 902_822_144, "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e")),
+        vision_repo: Some("unsloth/Qwen4-35B-A3B-GGUF"),
+        folder: Some("Qwen4-35B-A3B-Uncensored-UD-Q5_K_XL"),
+        // The IQ3_XXS measurement plus what this file's MTP head is bigger by (630 MiB of experts, not 432)
+        mtp_mib: 1130.0,
+        mtp_experts_mib: 590.0,
     },
     Model {
         id: "qwen35-9b",
@@ -268,6 +321,8 @@ pub const CATALOG: &[Model] = &[
         overrides: &[],
         old_sha256: None,
         vision: None,
+        vision_repo: None,
+        folder: None,
         mtp_mib: 0.0,
         mtp_experts_mib: 0.0,
     },
@@ -300,6 +355,8 @@ pub const CATALOG: &[Model] = &[
         overrides: &[],
         old_sha256: None,
         vision: None,
+        vision_repo: None,
+        folder: None,
         mtp_mib: 0.0,
         mtp_experts_mib: 0.0,
     },

@@ -169,9 +169,51 @@ fn quant_folder(m: &local_plan::Model) -> String {
 /// identical to UD-Q5_K_XL's (same table, same bytes on disk), so it runs under that name.
 fn strata_size(m: &local_plan::Model) -> String {
     match m.id {
-        "qwen4-35b-a3b-q5km" => "UD-Q5_K_XL".into(),
+        "qwen4-35b-a3b-q5km" | "qwen4-35b-a3b-uncensored-q5kxl" => "UD-Q5_K_XL".into(),
         _ => quant_folder(m).to_uppercase(),
     }
+}
+
+/// The name a model that isn't one of Strata's own builds is listed under. With it Strata gives the files a run config
+/// and an expert table of their own, so they never mix with the official build of the same size.
+fn custom_label(m: &local_plan::Model) -> Option<&'static str> {
+    (m.id == "qwen4-35b-a3b-uncensored-q5kxl").then_some("Qwen4 35B-A3B Uncensored Q5_K_XL")
+}
+
+/// What Strata wrote for a model on its first start, under `data` (the llama folder): the prepared copy, which every
+/// model run as the same size shares, and the expert table of its own.
+pub fn prepared_dirs(m: &local_plan::Model, data: &Path) -> Option<(PathBuf, PathBuf)> {
+    if !supports(m.id) {
+        return None;
+    }
+    let size = strata_size(m);
+    // Strata's own naming (strata_control/custom_models.py): a label becomes lower-case words joined by dashes, 40 at most
+    let pack = match custom_label(m) {
+        Some(l) => {
+            let words: Vec<String> = l.to_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect();
+            format!("{FAMILY}-custom-{}", words.join("-").chars().take(40).collect::<String>().trim_matches('-'))
+        }
+        None => format!("{FAMILY}-{}", size.to_lowercase()),
+    };
+    Some((data.join("models").join(FAMILY).join("prepared").join(size), data.join("packs").join(pack)))
+}
+
+/// Whether two models run as the same Strata size, so they share its prepared copy.
+pub fn shares_prepared(a: &local_plan::Model, b: &local_plan::Model) -> bool {
+    supports(a.id) && supports(b.id) && strata_size(a) == strata_size(b)
+}
+
+/// The names a model's files also have for Strata (alias_files), for deleting them with the files.
+pub fn alias_name(m: &local_plan::Model, name: &str) -> Option<String> {
+    let (folder, size) = (quant_folder(m), strata_size(m));
+    (supports(m.id) && !folder.eq_ignore_ascii_case(&size) && name.contains(&format!("-{folder}-")))
+        .then(|| name.replace(&format!("-{folder}-"), &format!("-{size}-")))
+}
+
+/// The model Strata is running or starting.
+pub fn running_model() -> Option<&'static str> {
+    let st = ST.lock().unwrap();
+    matches!(st.phase, "starting" | "ready").then_some(st.model)
 }
 
 /// A quant that runs under another size's name (Q5_K_M as UD-Q5_K_XL) needs its shards under that name too: Strata
@@ -206,6 +248,9 @@ pub fn launch_args(model_dir: &Path, model_id: &str, ctx: u32, port: u16, vision
     let mut a: Vec<String> = vec![];
     let mut push = |xs: &[&str]| a.extend(xs.iter().map(|s| s.to_string()));
     push(&["launch", "--model-path", &model_dir.to_string_lossy(), "--model", &size, "--family", FAMILY]);
+    if let Some(label) = custom_label(m) {
+        push(&["--custom-label", label]);
+    }
     push(&["--context", &ctx_label(ctx), "--vision", vision.unwrap_or("off"), "--tune", "skip", "--access", "local", "--port", &port.to_string()]);
     push(&["--pool-cores", &pool_cores(o.workers, threads), "--set", &format!("vram-reserve-mib={}", o.vram_reserve_mib)]);
     // For Qwen4 "--mtp" is only the sidecar: off still drafts, with the head inside the model file (--spec 2). Strata's
@@ -332,9 +377,9 @@ pub fn install() -> Result<(), String> {
     let total = CONTROL.bytes + e.bytes;
     let free = paths::free_bytes(&paths::components_dir());
     // the downloads, their unpacked copies, and the prepared model Strata writes on its first start
-    // (the biggest Qwen4 variant's two files, so the check passes whatever quant is chosen)
+    // (of the first file only: the lookup table is read where it is. The biggest Qwen4 variant's, whatever is chosen)
     let biggest = local_plan::CATALOG.iter().filter(|m| m.id.starts_with("qwen4-"))
-        .map(|m| m.bytes + m.extra.map(|e| e.1).unwrap_or(0)).max().unwrap_or(30 * 1_073_741_824);
+        .map(|m| m.bytes + 1_073_741_824).max().unwrap_or(30 * 1_073_741_824);
     let need = total * 3 + biggest;
     if free > 0 && free < need {
         return Err(format!("Strata needs about {:.0} GB of free disk space (its download, and a prepared copy of the model it writes on the first start); the drive has {:.1} GB.",
@@ -775,6 +820,11 @@ mod tests {
         assert!(!d.join("mmproj-BF16.gguf").with_file_name("mmproj-BF16.gguf.gguf").exists());
         let _ = std::fs::remove_dir_all(&d);
         assert!(q5.starts_with(r"launch --model-path C:\m\UD-Q5_K_M --model UD-Q5_K_XL --family qwen4-35b-a3b"), "{q5}");
+        // someone else's build of the same size: run as that size, under a name of its own
+        let unc = launch_args(Path::new(r"C:\m\u"), "qwen4-35b-a3b-uncensored-q5kxl", 65536, 1, None, &o, 32);
+        assert!(unc.join(" ").contains("--model UD-Q5_K_XL --family qwen4-35b-a3b --custom-label"), "{unc:?}");
+        assert!(unc.contains(&"Qwen4 35B-A3B Uncensored Q5_K_XL".to_string()), "one argument, spaces and all: {unc:?}");
+        assert!(!a.contains("--custom-label") && !q5.contains("--custom-label"));
         let side = launch_args(Path::new("x"), "qwen4-35b-a3b", 16384, 1, Some("cpu"), &Opts { mtp_sidecar: true, ..o.clone() }, 32).join(" ");
         assert!(side.contains("--context 16k") && side.contains("--mtp on") && side.contains("--vision cpu"), "{side}");
         // the kv settings and the typed line come after Lumilite's own flags
@@ -807,6 +857,24 @@ mod tests {
         assert_eq!(d.workers, default_workers(sys::cpu_threads()).min(physical_cores(sys::cpu_threads()).saturating_sub(1).max(1)));
         assert_eq!(d.vram_reserve_mib, 1024);
         assert!(!d.mtp_sidecar);
+    }
+
+    #[test]
+    fn prepared_files_are_found_by_stratas_names() {
+        let m = |id| local_plan::model(id).unwrap();
+        let (q5, unc, q3) = (m("qwen4-35b-a3b-q5km"), m("qwen4-35b-a3b-uncensored-q5kxl"), m("qwen4-35b-a3b"));
+        let d = Path::new("d");
+        let (prep, pack) = prepared_dirs(q5, d).unwrap();
+        assert_eq!(prep, d.join("models").join(FAMILY).join("prepared").join("UD-Q5_K_XL"));
+        assert_eq!(pack, d.join("packs").join("qwen4-35b-a3b-ud-q5_k_xl"));
+        // the custom build shares the prepared copy, not the expert table (the name Strata's own run_tag gives)
+        let (prep2, pack2) = prepared_dirs(unc, d).unwrap();
+        assert_eq!(prep2, prep);
+        assert_eq!(pack2, d.join("packs").join("qwen4-35b-a3b-custom-qwen4-35b-a3b-uncensored-q5-k-xl"));
+        assert!(shares_prepared(q5, unc) && !shares_prepared(q5, q3));
+        assert!(prepared_dirs(m("bonsai25-27b"), d).is_none());
+        assert_eq!(alias_name(q5, "Qwen4-35B-A3B-UD-Q5_K_M-00001-of-00002.gguf").as_deref(), Some("Qwen4-35B-A3B-UD-Q5_K_XL-00001-of-00002.gguf"));
+        assert_eq!(alias_name(q3, "Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf"), None);
     }
 
     #[test]

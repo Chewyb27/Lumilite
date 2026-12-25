@@ -127,7 +127,9 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
       }).join("");
       return `<div class="level lc-model${cfg.model === o.id ? " on" : ""}${any ? "" : " off"}" data-id="${o.id}">
           <div class="row"><b>${esc(o.name)}</b>${o.installed ? (o.update_gb ? '<span class="lc-tag">update available</span>' : '<span class="lc-tag ok">downloaded</span>') : `<span class="lc-tag">${o.download_gb} GB download</span>`}
-            ${o.moe ? '<span class="lc-tag">mixture of experts</span>' : ""}</div>
+            ${o.moe ? '<span class="lc-tag">mixture of experts</span>' : ""}
+            ${o.disk_gb ? `<button type="button" class="danger lc-del" data-id="${o.id}" ${o.in_use ? "disabled" : ""}
+              title="${o.in_use ? "It is running: stop it first" : `Delete it from this PC (frees about ${o.disk_gb} GB)`}">Delete</button>` : ""}</div>
           <span>${esc(o.blurb)}</span>
           ${why ? `<p class="bad-text lc-why">None of its options fit right now: ${esc(why)}.</p>` : ""}
           <div class="lc-modes">${modes}</div></div>`;
@@ -136,6 +138,13 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
     const pickNone = () => { cfg.model = ""; changed(true); };
     noneCard.addEventListener("click", pickNone);
     noneCard.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pickNone(); } });
+    qa(el, ".lc-del").forEach((b) => b.addEventListener("click", async () => {
+      const o = plan.options.find((x) => x.id === b.dataset.id);
+      if (!confirm(`Delete ${o.name} from this PC?\n\nThis frees about ${o.disk_gb} GB and can't be undone. To use the model again you would have to download it again.`)) return;
+      b.disabled = true;
+      try { await post("/api/local/delete", { model: o.id }); toast(`${o.name} was deleted.`); } catch (e) { toast(e.message, 10000); }
+      refresh();
+    }));
     qa(el, ".lc-mode").forEach((b) => b.addEventListener("click", () => {
       const o = plan.options.find((x) => x.id === b.dataset.id);
       if (cfg.model !== o.id) cfg.ctx = Math.min(cfg.ctx, o.max_ctx) || o.default_ctx;

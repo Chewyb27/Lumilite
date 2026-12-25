@@ -535,6 +535,11 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
             }
             ok(local_server::install_status())
         }
+        (Post, ["local", "delete"]) => {
+            let b = read_json(req)?;
+            local_server::delete_model(b["model"].as_str().unwrap_or("")).map_err(bad)?;
+            ok(json!({"ok": true}))
+        }
         (Get, ["local", "status"]) => ok(json!({"server": local_server::status(), "install": local_server::install_status(), "speech": voice::service_status()})),
         (Post, ["local", "start"]) => {
             let b = read_json(req)?;

@@ -250,6 +250,10 @@ pub fn launch_args(model_dir: &Path, model_id: &str, ctx: u32, port: u16, vision
     push(&["launch", "--model-path", &model_dir.to_string_lossy(), "--model", &size, "--family", FAMILY]);
     if let Some(label) = custom_label(m) {
         push(&["--custom-label", label]);
+        // Strata names a launch after its size and context, so this one and the plain model of the same size would share
+        // a name, and it refuses to start the second ("The saved launch ... belongs to ..."). Its message says "--name",
+        // which `strata launch` doesn't take; --save-preset is what sets the name
+        push(&["--save-preset", &format!("{}-{}", m.id, ctx_label(ctx))]);
     }
     push(&["--context", &ctx_label(ctx), "--vision", vision.unwrap_or("off"), "--tune", "skip", "--access", "local", "--port", &port.to_string()]);
     push(&["--pool-cores", &pool_cores(o.workers, threads), "--set", &format!("vram-reserve-mib={}", o.vram_reserve_mib)]);
@@ -822,6 +826,8 @@ mod tests {
         assert!(q5.starts_with(r"launch --model-path C:\m\UD-Q5_K_M --model UD-Q5_K_XL --family qwen4-35b-a3b"), "{q5}");
         // someone else's build of the same size: run as that size, under a name of its own
         let unc = launch_args(Path::new(r"C:\m\u"), "qwen4-35b-a3b-uncensored-q5kxl", 65536, 1, None, &o, 32);
+        assert!(unc.windows(2).any(|w| w[0] == "--save-preset" && w[1] == "qwen4-35b-a3b-uncensored-q5kxl-64k"), "{unc:?}");
+        assert!(!q5.contains("--save-preset"), "{q5}");
         assert!(unc.join(" ").contains("--model UD-Q5_K_XL --family qwen4-35b-a3b --custom-label"), "{unc:?}");
         assert!(unc.contains(&"Qwen4 35B-A3B Uncensored Q5_K_XL".to_string()), "one argument, spaces and all: {unc:?}");
         assert!(!a.contains("--custom-label") && !q5.contains("--custom-label"));

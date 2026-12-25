@@ -36,8 +36,9 @@ Environment=LUMINITE_LUMI_LINK=1
 Environment=LUMINITE_SECRETS_DIR=/etc/lumilite/secrets
 # the UI files (lumilite-update installs them from each release)
 Environment=LUMINITE_ROOT=/usr/local/lib/lumilite
-# Lumi's server holds the one link socket for the PC's Lumilite; this one is reached through its HTTP API instead
-Environment=LUMINITE_LINK_SOCKET=0
+# Her server keeps the Pi's Lumilite apart from the PC's by this: here it only takes tasks she hands over (Delegate).
+# Needs a Lumi server that knows it (lumilite_link.py PLACES); with an older one, set LUMINITE_LINK_SOCKET=0 instead.
+Environment=LUMINITE_LINK_PLACE=pi
 # This machine's own values, kept out of the repo. For Lumi's Agent mode, e.g.:
 #   LUMINITE_BIND=172.20.0.1:7171                        the Docker bridge: Lumi's container can reach it, the LAN can't
 #   LUMINITE_TOKEN_FILE=/etc/lumilite/secrets/ui_token   a fixed token (root:lumilite 640, 32+ characters)

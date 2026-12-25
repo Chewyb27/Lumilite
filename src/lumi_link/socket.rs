@@ -42,9 +42,7 @@ fn her_id() -> Option<String> {
 
 /// Started once at launch. Without the switch this returns at once and nothing runs.
 ///
-/// LUMINITE_LINK_SOCKET=0 keeps her (prompt, memories, what's said) but never dials the socket: her server holds one
-/// Lumilite link and a new connection replaces the old one, so the Pi's build stays off it and leaves it to the PC's
-/// (Host, the PC's Delegate). Lumi reaches the Pi's build through its HTTP API instead, proxied into her Agent mode.
+/// LUMINITE_LINK_SOCKET=0 keeps her (prompt, memories, what's said) but never dials the socket.
 pub fn start() {
     if !super::enabled() || std::env::var("LUMINITE_LINK_SOCKET").as_deref() == Ok("0") {
         return;
@@ -205,6 +203,12 @@ pub fn share(st: &Value) -> (bool, bool, String) {
     (sh["delegate"].as_bool().unwrap_or(false), sh["host"].as_bool().unwrap_or(false), level)
 }
 
+/// Which machine this is, for her server: "pi" (LUMINITE_LINK_PLACE=pi, lumilite.service) or "pc". Her server keeps
+/// the two apart: the Pi's takes tasks she sends there, and Host is always the PC's.
+fn place(var: Option<&str>) -> &'static str {
+    if var.map(str::trim) == Some("pi") { "pi" } else { "pc" }
+}
+
 /// What this app is doing, for her server (lumilite_link.py's presence).
 pub fn presence() -> Value {
     let st = settings::load();
@@ -220,6 +224,7 @@ pub fn presence() -> Value {
     let recent: Vec<String> = own.last().map(|t| t.steps()).unwrap_or_default();
     let m = local_server::status();
     json!({
+        "place": place(std::env::var("LUMINITE_LINK_PLACE").ok().as_deref()),
         "busy": !own.is_empty(),
         "turn": turn,
         "recent": recent,
@@ -240,4 +245,17 @@ pub fn with_character<T>(character: &str, f: impl FnOnce() -> T) -> T {
     let out = f();
     paths::pin_character(before);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_pi_says_its_the_pi() {
+        assert_eq!(place(Some("pi")), "pi");
+        assert_eq!(place(None), "pc");
+        assert_eq!(place(Some("laptop")), "pc");
+        assert!(matches!(presence()["place"].as_str(), Some("pc" | "pi")));
+    }
 }

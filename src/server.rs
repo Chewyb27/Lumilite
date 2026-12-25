@@ -98,6 +98,35 @@ pub fn start() -> std::io::Result<u16> {
     Ok(port)
 }
 
+/// Start this PC's model the way Settings has it set up: the button there, and Lumi's PC window (lumi_link/socket.rs).
+pub fn start_local(use_for_chat: bool) -> Result<(), String> {
+    let st = settings::load();
+    let cfg = local_plan::Config::from_settings(&st);
+    // what this setup would be with Lumilite's own engines stopped: they are about to be restarted
+    let p = local_server::plan(&cfg);
+    // Strata measures the card and memory and places the model itself; the estimate is llama.cpp's
+    if p["fits"] != true && !crate::strata::wanted(&st, &cfg.model) {
+        return Err("That setup doesn't fit in this PC's memory right now. Lower the context, move speech to the processor, or offload more.".into());
+    }
+    voice::stop_service();
+    if cfg.model.is_empty() {
+        local_server::stop();
+    } else {
+        local_server::start(&cfg)?;
+        if use_for_chat {
+            settings::update(&json!({"provider": {"kind": "local"}}))?;
+        }
+    }
+    // speech after the model, on the device the setup says
+    if s(&st, &["voice", "engine"]) == "chatterbox" && s(&st, &["local", "speech", "device"]) != "off" {
+        std::thread::spawn(|| {
+            local_server::wait_ready(std::time::Duration::from_secs(300));
+            let _ = voice::start_service();
+        });
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------- responses
 enum Out {
     Json(u16, Value),
@@ -509,30 +538,7 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
         (Get, ["local", "status"]) => ok(json!({"server": local_server::status(), "install": local_server::install_status(), "speech": voice::service_status()})),
         (Post, ["local", "start"]) => {
             let b = read_json(req)?;
-            let st = settings::load();
-            let cfg = local_plan::Config::from_settings(&st);
-            // what this setup would be with Lumilite's own engines stopped: they are about to be restarted
-            let p = local_server::plan(&cfg);
-            // Strata measures the card and memory and places the model itself; the estimate is llama.cpp's
-            if p["fits"] != true && !crate::strata::wanted(&st, &cfg.model) {
-                return Err(bad("That setup doesn't fit in this PC's memory right now. Lower the context, move speech to the processor, or offload more."));
-            }
-            voice::stop_service();
-            if cfg.model.is_empty() {
-                local_server::stop();
-            } else {
-                local_server::start(&cfg).map_err(bad)?;
-                if b["use_for_chat"].as_bool().unwrap_or(false) {
-                    settings::update(&json!({"provider": {"kind": "local"}})).map_err(bad)?;
-                }
-            }
-            // speech after the model, on the device the setup says
-            if s(&st, &["voice", "engine"]) == "chatterbox" && s(&st, &["local", "speech", "device"]) != "off" {
-                std::thread::spawn(|| {
-                    local_server::wait_ready(std::time::Duration::from_secs(300));
-                    let _ = voice::start_service();
-                });
-            }
+            start_local(b["use_for_chat"].as_bool().unwrap_or(false)).map_err(bad)?;
             ok(json!({"server": local_server::status()}))
         }
         // Strata, the other engine for Qwen4 (strata.rs): its download, and what the monitor shows

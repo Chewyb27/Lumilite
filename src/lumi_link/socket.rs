@@ -4,7 +4,7 @@
 //! Out: `hello` / `presence` (what this app is doing, every few seconds and on change), `reply` to her server's
 //! requests, `progress` of tasks she handed over, `llm.chunk` / `llm.end` while hosting, and `mode` when the user
 //! takes the model back here.
-//! In: `mode` (the switch she holds), `request` (mode, task.start, task.tell, task.stop, approval), `llm.request`,
+//! In: `mode` (the switch she holds), `request` (mode, model, task.start, task.tell, task.stop, approval), `llm.request`,
 //! `llm.cancel`.
 
 use super::{base, delegate, headers_owned, host, passcode};
@@ -164,12 +164,35 @@ fn request(v: &Value) -> Result<Value, String> {
     let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
     match v["op"].as_str().unwrap_or("") {
         "mode" => host::apply_mode(&s("mode"), &s("when")),
+        "model" => model(&s("action")),
         "task.start" => delegate::start(&s("task_id"), &s("task"), &s("title"), &s("workspace")),
         "task.tell" => delegate::tell(&s("task_id"), &s("message")),
         "task.stop" => delegate::stop(&s("task_id")),
         "approval" => delegate::approval(&s("task_id"), &s("approval"), v["allow"].as_bool().unwrap_or(false), &s("by"), &s("why")),
         op => Err(format!("this Lumilite doesn't know \"{op}\" (is it up to date?)")),
     }
+}
+
+/// This PC's model, started or stopped from Lumi's PC window. Not while a turn here is using it.
+fn model(action: &str) -> Result<Value, String> {
+    let state = local_server::status()["state"].as_str().unwrap_or("").to_string();
+    match action {
+        "start" if state == "ready" || state == "starting" => {}
+        "start" => {
+            if settings::s(&settings::load(), &["local", "chat", "model"]).is_empty() {
+                return Err("no model is chosen in Lumilite's Settings, This PC".into());
+            }
+            crate::server::start_local(false)?;
+        }
+        "stop" => {
+            if turns::all().iter().any(|t| !t.done()) {
+                return Err("Lumilite is in the middle of a turn. Try again when it's done".into());
+            }
+            local_server::stop();
+        }
+        _ => return Err(format!("unknown action \"{action}\"")),
+    }
+    Ok(json!({"model": local_server::status()}))
 }
 
 /// The share settings on the Lumi page: what she may do here.

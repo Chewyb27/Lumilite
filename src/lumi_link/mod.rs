@@ -111,7 +111,7 @@ pub fn said(st: &Value, user: &str, reply: &str, did: &[String], thought: Option
 /// Her real mind map while she's the active character: GET /api/mind/<what> from her server (the same shapes
 /// mindviz.rs serves, so the map draws it as it is). None when the active character isn't her.
 pub fn mind(st: &Value, what: &str, query: &str) -> Option<Result<Value, String>> {
-    if !is_linked(st) || !matches!(what, "nodes" | "graph" | "events") {
+    if !is_linked(st) || !matches!(what, "nodes" | "graph" | "events" | "search") {
         return None;
     }
     let url = base(st)?;

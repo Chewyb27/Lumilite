@@ -19,7 +19,7 @@ Anything that wouldn't fit is greyed out with the reason, and the sliders stop w
 
 | Setting | What it changes |
 | --- | --- |
-| **Model** | Bonsai 2.5 27B (best on an 8 GB card), Qwen4 35B-A3B (the newest: a mixture of experts with a 1M context, whose 10.7 GB lookup table stays on the disk, so it fits in 32 GB of memory), Qwen3.6 35B-A3B (a mixture of experts that can live in system memory), Qwen3.5 9B and 4B (smaller cards, or the processor). |
+| **Model** | Bonsai 2.5 27B (best on an 8 GB card), Qwen4 35B-A3B (the newest: a mixture of experts with a 1M context, whose 10.7 GB lookup table stays on the disk, so it fits in 32 GB of memory), Qwen4 35B-A3B Uncensored at Q5_K_XL (a community edit by DarkKitsune that refuses less; a 50 GB download), Qwen3.6 35B-A3B (a mixture of experts that can live in system memory), Qwen3.5 9B and 4B (smaller cards, or the processor). |
 | **Graphics card / Card + memory / Processor** | Where the model runs. Card + memory keeps part of it in system memory: for Qwen3.6 that is its experts, which costs much less speed than it sounds. |
 | **Context** | How much of the conversation and files the model keeps in mind. 16K is a good start; your AI sends 4-6K with every message. |
 | **Context memory precision** | 4-bit lets the context grow furthest on the same card, at a slight cost in accuracy. |
@@ -44,6 +44,9 @@ The model starts with Lumilite, before the voice, when there is room for both. I
 has taken the room, it isn't started into a spill: Settings → This PC says why. Files go to the voice and models
 folder (Settings → Storage), under `llama`.
 
+**Delete** on a model's card removes it from this PC after asking: its files, a half-finished download of it, and what
+Strata prepared from it (unless another downloaded model uses that too). A model that is running has to be stopped first.
+
 ### Strata, a faster engine for Qwen4
 
 For Qwen4 35B-A3B, Settings → This PC offers a second **Engine**: [Strata](https://github.com/Niko1221/Strata)
@@ -60,6 +63,9 @@ pinned to release v0.2.29 and checked against their SHA-256, into `strata` under
 first **Start** prepares the model (it writes about 16 GB of prepared files next to it, in `llama\models\qwen4-35b-a3b\prepared`
 and `llama\packs`) and takes several minutes; later starts take about a minute. Lumilite then talks to it like any
 other local server, with thinking levels and tools unchanged.
+
+Qwen4 35B-A3B Q5_K_M and the Uncensored Q5_K_XL share Strata's one prepared copy (about 26 GB), because Strata keeps one
+per size: the first start after switching between them prepares it again, which takes a few minutes.
 
 | Setting | What it changes |
 | --- | --- |

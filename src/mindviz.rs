@@ -416,6 +416,63 @@ pub fn nodes() -> Value {
     })
 }
 
+// at most this many, this alike, this close to the best (Lumi's mind_viz.search)
+const MEANING_MAX: usize = 30;
+const MEANING_FLOOR: f32 = 0.42;
+const MEANING_SPREAD: f32 = 0.16;
+
+/// The mind map's search (static/mind_search.js): {"words": ids whose whole text has every word of the query, best
+/// first, "meaning": ids that are about the same thing by the embeddings, best first, or null while those can't be
+/// asked}. The ids are the stars' own (nodes).
+pub fn search(query: &str) -> Value {
+    let q = cut(&query.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" "), 300);
+    if q.is_empty() {
+        return json!({"words": [], "meaning": []});
+    }
+    let raw = collect();
+    // a note's star carries only the start of it (a secret one's stays out of the search)
+    let notes: HashMap<String, String> = mind_store::knowledge(false)
+        .iter()
+        .filter(|k| !k["secret"].as_bool().unwrap_or(false))
+        .map(|k| (format!("kb:{}", k["id"].as_str().unwrap_or("")), k["content"].as_str().unwrap_or("").to_string()))
+        .collect();
+    let terms: Vec<&str> = q.split(' ').collect();
+    let mut hits: Vec<(usize, f64, String)> = vec![];
+    for r in &raw {
+        let id = r.node["id"].as_str().unwrap_or("");
+        let label = r.node["label"].as_str().unwrap_or("").to_lowercase();
+        let text = format!("{label} {} {}", r.text, notes.get(id).map(String::as_str).unwrap_or("")).to_lowercase();
+        if terms.iter().all(|t| text.contains(t)) {
+            let score = 4 * label.contains(&q) as usize + 2 * text.contains(&q) as usize + terms.iter().filter(|t| label.contains(**t)).count();
+            hits.push((score, r.node["t"].as_f64().unwrap_or(0.0), id.to_string()));
+        }
+    }
+    hits.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.total_cmp(&a.1)));
+    json!({"words": hits.into_iter().map(|h| h.2).collect::<Vec<_>>(), "meaning": by_meaning(&q, &raw)})
+}
+
+/// The stars nearest the query, from the vectors the map already has cached. None: embeddings are off or no host is up.
+fn by_meaning(q: &str, raw: &[Raw]) -> Option<Vec<String>> {
+    let cfg = settings::load().get("embedding").cloned().unwrap_or(json!({}));
+    if !cfg.get("enabled").and_then(Value::as_bool).unwrap_or(false) {
+        return None;
+    }
+    let texts: Vec<String> = raw.iter().map(|r| r.text.clone()).collect();
+    let vectors = embeddings::cached(&texts);
+    if vectors.iter().all(Option::is_none) {
+        return None;
+    }
+    let asked = embeddings::embed(&cfg, &[q.to_string()])?.pop()?;
+    let mut scored: Vec<(f32, &str)> = raw
+        .iter()
+        .zip(&vectors)
+        .filter_map(|(r, v)| Some((embeddings::cosine(&asked, v.as_ref()?), r.node["id"].as_str()?)))
+        .collect();
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let best = scored.first()?.0;
+    Some(scored.iter().take(MEANING_MAX).filter(|(s, _)| *s >= MEANING_FLOOR && *s >= best - MEANING_SPREAD).map(|(_, i)| i.to_string()).collect())
+}
+
 pub fn graph() -> Value {
     json!({"activity": {}})
 }

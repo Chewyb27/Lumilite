@@ -68,6 +68,7 @@ are only for Linux builds of wry and are not compiled into the Windows app.
 | Strata v0.2.29: Control 0.1.77 and the q4-lite engine 0.1.77 for CUDA 13 or 12 (github.com/Niko1221/Strata) | MIT | Optional engine for Qwen4 35B-A3B. Pinned release assets, checked against their SHA-256 before use. Control carries its own Python runtime (PSF license); the engine builds include NVIDIA's CUDA runtime libraries, redistributable under NVIDIA's CUDA EULA. Lumilite fetches the release as published and doesn't ship it. |
 | Ternary Bonsai 2.5 27B (prism-ml, from Qwen3.8-27B) | Apache-2.0 | Model weights, from Hugging Face, checksum-checked |
 | Qwen4 35B-A3B (Alibaba Qwen, Qwen/Qwen4-35B-A3B; GGUF files by Unsloth, unsloth/Qwen4-35B-A3B-GGUF, UD-IQ3_XXS) | Apache-2.0 | Model weights, from Hugging Face, checksum-checked. Its files: the model with Qwen's official MTP head, its lookup table, and (only with "Let it see images" on) its picture reader `mmproj-BF16.gguf`. Strata, when chosen, writes prepared copies next to them on the user's PC; those stay under this licence. |
+| Qwen4 35B-A3B Uncensored (DarkKitsune/Qwen4-35B-A3B-Uncensored-UD-Q5_K_XL-PLEQ8_0, from master-is-six/Qwen4-35B-A3B-Uncensored, from Qwen/Qwen4-35B-A3B) | Apache-2.0 | Model weights, from Hugging Face, checksum-checked. Its picture reader is Unsloth's `mmproj-BF16.gguf` for the original |
 | Qwen3.6 35B-A3B, Qwen3.5 9B, Qwen3.5 4B (Alibaba Qwen; GGUF files by Unsloth) | Apache-2.0 | Model weights, from Hugging Face, checksum-checked |
 
 ## Used only if the user opts in, never bundled

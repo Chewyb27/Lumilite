@@ -59,10 +59,16 @@ fn server_exe() -> PathBuf {
 /// The model's files: the paths the repo-relative names of `file` and `extra` land at. The catalog entries keep the
 /// names as repo paths; the download puts them under the model's own folder (the engine looks there too).
 pub fn model_file(m: &local_plan::Model) -> PathBuf {
-    models_dir().join(&m.file)
+    in_models_dir(m, m.file)
+}
+fn in_models_dir(m: &local_plan::Model, name: &str) -> PathBuf {
+    match m.folder {
+        Some(f) => models_dir().join(f).join(name),
+        None => models_dir().join(name),
+    }
 }
 pub fn extra_file(m: &local_plan::Model) -> Option<PathBuf> {
-    m.extra.map(|(name, _, _)| models_dir().join(name))
+    m.extra.map(|(name, _, _)| in_models_dir(m, name))
 }
 fn model_path(m: &local_plan::Model) -> PathBuf {
     model_file(m)
@@ -208,9 +214,13 @@ pub fn plan(cfg: &Config) -> Value {
     let mut p = local_plan::plan(cfg, &hw, ov, or);
     let need_build = installed_build() != format!("{build} {TAG}");
     let build_mb: u64 = assets(&build).iter().map(|a| a.bytes).sum::<u64>() / 1_048_576;
+    let here = downloaded_models();
     if let Some(opts) = p["options"].as_array_mut() {
         for o in opts {
             let m = local_plan::model(o["id"].as_str().unwrap_or("")).unwrap();
+            // what its Delete button frees (0: nothing of it is here), and whether it is in use
+            o["disk_gb"] = json!((disk_bytes(m, &root(), &here) as f64 / 1_073_741_824.0 * 10.0).ceil() / 10.0);
+            o["in_use"] = json!(in_use(m.id));
             // ready to start only when both the model and this PC's server build are here
             // (and its picture reader, when "Let it see images" is on)
             let pictures = vision_missing(m, cfg.vision);
@@ -234,6 +244,108 @@ pub fn plan(cfg: &Config) -> Value {
     p["install"] = install_status();
     p["warning"] = json!(WARNING.lock().unwrap().clone());
     p
+}
+
+// ---------------------------------------------------------------- deleting a downloaded model
+
+/// Everything on disk that belongs to one model, under `data` (the llama folder): its files with their stamps, a
+/// download that stopped halfway, their second names for Strata, and the folders Strata prepared from it. The prepared
+/// copy is left out while another downloaded model (`others`) uses it. Files are named one by one, so anything else
+/// the user keeps in the folder stays.
+fn belongings(m: &local_plan::Model, data: &Path, others: &[&local_plan::Model]) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let at = |name: &str| match m.folder {
+        Some(f) => data.join("models").join(f).join(name),
+        None => data.join("models").join(name),
+    };
+    let main = at(m.file);
+    let mut files = vec![];
+    let mut add = |p: PathBuf| {
+        let name = p.file_name().unwrap().to_string_lossy().to_string();
+        if let Some(alias) = strata::alias_name(m, &name) {
+            files.push(p.with_file_name(alias));
+        }
+        files.push(stamp_path(&p));
+        files.push(p.with_file_name(format!("{name}.part")));
+        files.push(p);
+    };
+    add(main.clone());
+    if let Some((name, _, _)) = m.extra {
+        add(at(name));
+    }
+    if let Some((name, _, _)) = m.vision {
+        add(main.with_file_name(name));
+    }
+    let mut dirs = vec![];
+    if let Some((prepared, pack)) = strata::prepared_dirs(m, data) {
+        if !others.iter().any(|o| o.id != m.id && strata::shares_prepared(m, o)) {
+            dirs.push(prepared);
+        }
+        dirs.push(pack);
+    }
+    (files.into_iter().filter(|p| p.is_file()).collect(), dirs.into_iter().filter(|p| p.is_dir()).collect())
+}
+
+fn downloaded_models() -> Vec<&'static local_plan::Model> {
+    local_plan::CATALOG.iter().filter(|m| model_installed(m)).collect()
+}
+
+fn dir_bytes(d: &Path) -> u64 {
+    std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| match e.metadata() {
+        Ok(x) if x.is_dir() => dir_bytes(&e.path()),
+        Ok(x) => x.len(),
+        _ => 0,
+    }).sum()
+}
+
+/// What deleting a model takes off the disk (a file's second name for Strata is the same bytes: counted once).
+fn disk_bytes(m: &local_plan::Model, data: &Path, others: &[&local_plan::Model]) -> u64 {
+    let (files, dirs) = belongings(m, data, others);
+    let aliases: Vec<PathBuf> = files.iter().filter_map(|p| Some(p.with_file_name(strata::alias_name(m, &p.file_name()?.to_string_lossy())?))).collect();
+    files.iter().filter(|p| !aliases.contains(p)).filter_map(|p| p.metadata().ok()).map(|x| x.len()).sum::<u64>()
+        + dirs.iter().map(|d| dir_bytes(d)).sum::<u64>()
+}
+
+/// Running, starting, or about to be started again: its files are in use.
+fn in_use(id: &str) -> bool {
+    strata::running_model() == Some(id) || alive().is_some_and(|(_, m)| m == id)
+        || RUN.lock().unwrap().as_ref().is_some_and(|r| r.retry_armed && r.model == id)
+}
+
+fn delete_files(m: &local_plan::Model, data: &Path, others: &[&local_plan::Model]) -> Result<(), String> {
+    let (files, dirs) = belongings(m, data, others);
+    for p in &files {
+        std::fs::remove_file(p).map_err(|e| format!("Couldn't delete {}: {e}. Another program may be using it.", p.display()))?;
+    }
+    for d in &dirs {
+        std::fs::remove_dir_all(d).map_err(|e| format!("Couldn't delete {}: {e}. Another program may be using it.", d.display()))?;
+    }
+    // its own folder goes too once nothing else is in it (remove_dir refuses a folder that isn't empty)
+    let models = data.join("models");
+    for p in files.iter().filter_map(|p| p.parent()).filter(|p| *p != models) {
+        let _ = std::fs::remove_dir(p);
+    }
+    Ok(())
+}
+
+/// Delete a downloaded model from this PC, for good.
+pub fn delete_model(id: &str) -> Result<(), String> {
+    let m = local_plan::model(id).ok_or("That model isn't in the list.")?;
+    if in_use(m.id) {
+        return Err(format!("{} is running. Stop it first, then delete it.", m.name));
+    }
+    // held to the end, so a download can't start in the middle
+    let job = JOB.lock().unwrap();
+    if job["state"] == "running" && job["model"] == m.id {
+        return Err(format!("{} is still downloading. Pause it first, then delete it.", m.name));
+    }
+    let others = downloaded_models();
+    let bytes = disk_bytes(m, &root(), &others);
+    if bytes == 0 {
+        return Err(format!("{} isn't on this PC.", m.name));
+    }
+    delete_files(m, &root(), &others)?;
+    log(&format!("deleted {} ({:.1} GB)", m.id, bytes as f64 / 1_073_741_824.0));
+    Ok(())
 }
 
 // ---------------------------------------------------------------- downloading the server and a model
@@ -364,7 +476,7 @@ fn run_install(id: &str, build: &str, need_build: bool, pictures: bool) -> Resul
     }
     if let (true, Some((name, bytes, sha))) = (pictures, m.vision) {
         log(&format!("downloading {name}"));
-        let url = format!("https://huggingface.co/{}/resolve/main/{}", m.repo, name);
+        let url = format!("https://huggingface.co/{}/resolve/main/{}", m.vision_repo.unwrap_or(m.repo), name);
         let info = FileInfo { name: name.into(), size: bytes, sha256: Some(sha.into()) };
         let path = vision_path(m).unwrap();
         model_fetch::fetch(&url, &path, &info, &|n| set_done("vision", n), &|l| log(l), &CANCEL)?;
@@ -1014,6 +1126,62 @@ mod tests {
         watch_low_ram(generation, fake_launch(&l.exe), ready(&l), Duration::from_secs(1));
         assert_eq!(started(&l).len(), 1);
         assert!(RUN.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn deleting_a_model_takes_its_files_and_nothing_else() {
+        let d = std::env::temp_dir().join(format!("ln-delete-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let put = |p: &str| {
+            let p = d.join(p);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, b"1234").unwrap();
+            p
+        };
+        let (q5, unc, bonsai) = (local_plan::model("qwen4-35b-a3b-q5km").unwrap(), local_plan::model("qwen4-35b-a3b-uncensored-q5kxl").unwrap(), local_plan::model("bonsai25-27b").unwrap());
+        let main = put("models/UD-Q5_K_M/Qwen4-35B-A3B-UD-Q5_K_M-00001-of-00002.gguf");
+        std::fs::hard_link(&main, main.with_file_name("Qwen4-35B-A3B-UD-Q5_K_XL-00001-of-00002.gguf")).unwrap();
+        put("models/UD-Q5_K_M/Qwen4-35B-A3B-UD-Q5_K_M-00001-of-00002.gguf.sha256");
+        put("models/UD-Q5_K_M/Qwen4-35B-A3B-UD-Q5_K_M-00002-of-00002.gguf.part");
+        put("models/UD-Q5_K_M/mmproj-BF16.gguf");
+        let notes = put("models/UD-Q5_K_M/my notes.txt");
+        let prepared = put("models/qwen4-35b-a3b/prepared/UD-Q5_K_XL/trunk.gguf");
+        let pack = put("packs/qwen4-35b-a3b-ud-q5_k_xl/dense.bin");
+        let other = put("models/Qwen4-35B-A3B-Uncensored-UD-Q5_K_XL/qwen4-35b-a3b-UD-Q5_K_XL-00001-of-00002.gguf");
+        let flat = put("models/Ternary-Bonsai-2.5-27B-PTQ1_0.gguf");
+
+        // the other Q5 model is here too: the prepared copy they share stays; the second name isn't counted twice
+        assert_eq!(disk_bytes(q5, &d, &[q5, unc]), 4 * 5);
+        delete_files(q5, &d, &[q5, unc]).unwrap();
+        assert!(!main.exists() && !main.with_file_name("Qwen4-35B-A3B-UD-Q5_K_XL-00001-of-00002.gguf").exists() && !pack.exists());
+        assert!(notes.is_file(), "a file that isn't the model's stays, and so does its folder");
+        assert_eq!(std::fs::read_dir(notes.parent().unwrap()).unwrap().count(), 1);
+        assert!(prepared.is_file() && other.is_file() && flat.is_file());
+        assert_eq!(disk_bytes(q5, &d, &[unc]), 0);
+
+        // the last model that uses the prepared copy takes it along, and its own empty folder goes
+        delete_files(unc, &d, &[unc]).unwrap();
+        assert!(!prepared.exists() && !other.parent().unwrap().exists());
+
+        // a model straight in the models folder: the folder itself stays
+        delete_files(bonsai, &d, &[bonsai]).unwrap();
+        assert!(!flat.exists() && d.join("models").is_dir());
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(delete_model("no-such-model").is_err());
+    }
+
+    #[test]
+    fn a_flat_repo_gets_its_own_folder() {
+        let m = local_plan::model("qwen4-35b-a3b-uncensored-q5kxl").unwrap();
+        let dir = models_dir().join("Qwen4-35B-A3B-Uncensored-UD-Q5_K_XL");
+        assert_eq!(model_dir(m), dir);
+        assert_eq!(extra_file(m).unwrap().parent().unwrap(), dir);
+        assert_eq!(vision_path(m).unwrap(), dir.join("mmproj-BF16.gguf"));
+        // a repo with folders keeps its own paths
+        assert_eq!(model_dir(local_plan::model("qwen4-35b-a3b").unwrap()), models_dir().join("UD-IQ3_XXS"));
+        // no two models share a file, so one is never taken for another
+        let files: std::collections::HashSet<_> = local_plan::CATALOG.iter().map(model_file).collect();
+        assert_eq!(files.len(), local_plan::CATALOG.len());
     }
 
     #[test]

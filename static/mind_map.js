@@ -929,6 +929,23 @@ export function createMindMap(host, opts = {}) {
   let fillTex = null;
   let faceMesh = null, faceList = [];   // the constellations' closed ideas: [{ a, b, c, rest, color }]
   let camDir = null;               // unit vector from the centre toward the camera
+  // ---- a search (mind_search.js): the stars found stay lit, everything else steps back
+  let found = null, foundMix = 0;      // found: a Set of node ids, or null when nothing's being searched
+  const FOUND_DIM = 0.07;              // how much of a star that wasn't found is left
+  const isFound = (n) => !!n && !!found && (found.has(n.id));
+  const unfound = (n) => 1 - (1 - FOUND_DIM) * foundMix * (isFound(n) ? 0 : 1);
+  function goTo(id) {                  // bring one star to the middle and show its card
+    const n = nodes.find((x) => x.id === id);
+    if (!n) return false;
+    [orbit.tx, orbit.ty, orbit.tz] = n.pos;
+    orbit.zoomTo = 3.2;
+    orbit.vt = orbit.vp = 0;
+    orbit.lastInput = clock;
+    const r = renderer.domElement.getBoundingClientRect();
+    lastPointer = null;
+    showCard(n, { x: r.left + r.width / 2, y: r.top + r.height / 2 }, true);
+    return true;
+  }
   const orbit = { theta: 0.5, phi: 1.02, radius: HOME_RADIUS, zoomTo: HOME_RADIUS, tx: 0, ty: 0, tz: 0, vt: 0, vp: 0,
                   lastInput: -1e9 };
   const ZOOM_MIN = 1.5, ZOOM_MAX = 18;
@@ -2107,6 +2124,10 @@ export function createMindMap(host, opts = {}) {
     }
     const n = starAt(e);
     if (!n) { hideTip(); return; }
+    showCard(n, e, pin, recheck);
+  }
+
+  function showCard(n, e, pin, recheck = false) {
     tipPinned = !!pin;
     if (!recheck) tipAt = clock;                             // only real input keeps a card up
     if (n === tipStar && !tipEl.hidden && !pin) return;     // same star still under the pointer: leave the card be
@@ -2125,6 +2146,14 @@ export function createMindMap(host, opts = {}) {
       edit.textContent = "open in memories";
       edit.addEventListener("click", (ev) => { ev.stopPropagation(); hideTip(); opts.onOpenEntry(n); });
       tipEl.appendChild(edit);
+    }
+    // only on a card that was clicked, so passing over a star never offers it
+    if (pin && opts.onRemoveEntry && opts.canRemoveEntry?.(n)) {
+      const del = document.createElement("button");
+      del.className = "lb-edit lb-del";
+      del.textContent = "delete";
+      del.addEventListener("click", (ev) => { ev.stopPropagation(); hideTip(); opts.onRemoveEntry(n); });
+      tipEl.appendChild(del);
     }
     tipEl.hidden = false;
     const r = renderer.domElement.getBoundingClientRect();
@@ -2437,6 +2466,7 @@ export function createMindMap(host, opts = {}) {
       const hovered = (!tipEl.hidden && tipStar && tipStar.store !== undefined && tipStar.group) || null;
       focusMix = 0;
       const ease = Math.min(1, dt * FOCUS_EASE);
+      foundMix += ((found ? 1 : 0) - foundMix) * ease;
       for (const g of groups) {
         g.hov += ((g === hovered ? 1 : 0) - g.hov) * ease;
         g.focus += (Math.max(g.hov, Math.min(1, g.heat * 1.4), 0.6 * g.near) - g.focus) * ease;
@@ -2444,7 +2474,7 @@ export function createMindMap(host, opts = {}) {
       }
       for (const [n, sp] of personGlows) {     // each person's glow follows its star and lights with it
         sp.position.set(...nowPos(n));
-        sp.material.opacity = (online ? 1 : 0.4) * (PERSON_GLOW[0] + PERSON_GLOW[1] * Math.min(1, heat[n.i]));
+        sp.material.opacity = unfound(n) * (online ? 1 : 0.4) * (PERSON_GLOW[0] + PERSON_GLOW[1] * Math.min(1, heat[n.i]));
       }
       const glow = starGeo.attributes.aGlow.array, size = starGeo.attributes.aSize.array;
       const k = Math.exp(-dt / 3);
@@ -2463,6 +2493,10 @@ export function createMindMap(host, opts = {}) {
           glow[n.i] *= 1 - (1 - FOCUS_STAR_DIM) * focusMix * (1 - gh) + 0.3 * gh;
         }
         size[n.i] = n.baseSize * (1 + (n.onSphere ? 0.35 : 1.2) * h);
+        if (foundMix > 0.004) {
+          glow[n.i] = glow[n.i] * unfound(n) + (isFound(n) ? 0.35 * foundMix : 0);
+          if (isFound(n)) size[n.i] *= 1 + 0.35 * foundMix;
+        }
         if (n.group && h > n.group.heat) n.group.heat = h;
       }
       starGeo.attributes.aGlow.needsUpdate = true;
@@ -2471,7 +2505,7 @@ export function createMindMap(host, opts = {}) {
         const fc = faceMesh.geometry.attributes.aColor.array, dim = online ? 1 : 0.4;
         faceList.forEach((f, k) => {
           const gf = f.g ? f.g.focus : 0, gh = f.g ? f.g.hov : 0;
-          const v = dim * (f.rest * (FOCUS_REST[3] + (1 - FOCUS_REST[3]) * gf) * (1 - (1 - FOCUS_DIM) * focusMix * (1 - gh))
+          const v = Math.min(unfound(f.a), unfound(f.b), unfound(f.c)) * dim * (f.rest * (FOCUS_REST[3] + (1 - FOCUS_REST[3]) * gf) * (1 - (1 - FOCUS_DIM) * focusMix * (1 - gh))
             + FACE_GLOW[2] * Math.min(1, Math.max(heat[f.a.i], heat[f.b.i], heat[f.c.i])));
           for (let j = 0; j < 3; j++) { const o = k * 9 + j * 3; fc[o] = f.color.r * v; fc[o + 1] = f.color.g * v; fc[o + 2] = f.color.b * v; }
         });
@@ -2482,7 +2516,7 @@ export function createMindMap(host, opts = {}) {
         for (const n of ms) { const k3 = n.i * 3; x += starNow[k3]; y += starNow[k3 + 1]; z += starNow[k3 + 2]; }
         sp.position.set(x / ms.length, y / ms.length, z / ms.length);
         g.near = clamp01(1.4 - sp.position.distanceTo(camera.position) / (orbit.radius * 0.6));   // zoomed in close: it shows more
-        sp.material.opacity = (online ? 1 : 0.4) * g.outward * (REGION_GLOW[0] + REGION_GLOW[1] * g.matters + REGION_GLOW[2] * Math.min(1, g.heat));
+        sp.material.opacity = (1 - 0.85 * foundMix) * (online ? 1 : 0.4) * g.outward * (REGION_GLOW[0] + REGION_GLOW[1] * g.matters + REGION_GLOW[2] * Math.min(1, g.heat));
       }
 
       const lc = lines.geometry.attributes.color.array;
@@ -2496,7 +2530,8 @@ export function createMindMap(host, opts = {}) {
         const f = l.tier === 2 ? Math.max(fa, fb) : fa;
         const rest = FOCUS_REST[Math.min(2, l.tier || 0)];
         const scale = l.b ? (rest + (1 - rest) * f) * (1 - (1 - FOCUS_DIM) * focusMix * (1 - hov)) : 1 - 0.5 * focusMix;
-        const va = l.base * scale * (0.25 + 0.9 * imp) + 0.9 * ha, vb = l.base * scale * (0.25 + 0.9 * imp) + 0.9 * hb;
+        const seen = foundMix > 0.004 ? Math.min(unfound(l.a), l.b ? unfound(l.b) : 1) : 1;
+        const va = seen * (l.base * scale * (0.25 + 0.9 * imp) + 0.9 * ha), vb = seen * (l.base * scale * (0.25 + 0.9 * imp) + 0.9 * hb);
         for (let p = 0; p <= 2 * l.segs - 1; p++) {   // each piece's two ends, lit from a's end to b's
           const t = (Math.floor(p / 2) + (p % 2)) / l.segs, v = va + (vb - va) * t, o = l.o * 6 + p * 3;
           lc[o] = c.r * v; lc[o + 1] = c.g * v; lc[o + 2] = c.b * v;
@@ -2663,6 +2698,10 @@ export function createMindMap(host, opts = {}) {
     close,
     resize: () => resize(),
     // The characters whose minds can be shown, as chips (a single one needs no choosing).
+    // for a host's search panel (mind_search.js): the stars, which ones to keep lit (a Set of ids, null = all), and one to fly to
+    memories: () => nodes,
+    highlight(ids) { found = ids; },
+    goTo,
     setCharacters(list, current) {
       const many = list.length > 1;
       whoEl.hidden = !many;

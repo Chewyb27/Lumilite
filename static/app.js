@@ -6,6 +6,7 @@ import { marked } from "marked";
 import { api, get, post, stream, esc, toast, canTalk } from "./api.js";
 import { createMindMap } from "./mind_map.js";
 import { mindHost } from "./mind_host.js";
+import { createMindSearch } from "./mind_search.js";
 import { createRoom } from "./room.js";
 import { createSpeechQueue } from "./speech_queue.js";
 import { createCodeView } from "./code_view.js";
@@ -193,10 +194,13 @@ export function applyLook(settings) {
   app.room.setActive(roomOpen);
   const key = JSON.stringify(palettes.mindPalette(p));
   if (app.mapKey !== key) {
+    app.mindSearch?.destroy();
     app.map?.destroy();
     app.mapKey = key;
     app.map = createMindMap($(".mind"), { ...mindHost, threeUrl: "three", mode: "overlay", palette: palettes.mindPalette(p),
-      voiceLevel: () => app.room?.voiceLevel() || 0, onClose: () => setFocus(false) });
+      voiceLevel: () => app.room?.voiceLevel() || 0, onClose: () => setFocus(false),
+      canRemoveEntry: removable, onRemoveEntry: removeFromMind });
+    app.mindSearch = createMindSearch($(".mind"), { map: app.map, load: (name) => get(`/api/mind/${name}`), removable, onRemove: removeFromMind });
     // the overlay's close button means "back to the split view" here; the split button would be redundant
     mindPoll.restart();
   }
@@ -237,12 +241,26 @@ async function syncLumiLink(st) {
   if (!lumiLink) return;
   on = !!app.state?.lumi_link?.active;     // the newest state wins if another refresh came in meanwhile
   // her mind map comes from her own server (its own event numbers): start the map's feeds over when that changes
-  if (on !== lumiMapOn) { lumiMapOn = on; if (app.map) mindPoll.restart(); }
+  if (on !== lumiMapOn) { lumiMapOn = on; if (app.map) { app.mindSearch.reset(); mindPoll.restart(); } }
   if (on) lumiLink.start(() => afterSettingsChange());
   else lumiLink.stop();
   app.room?.setMotionWrap(on ? lumiLink.wrap : null);
 }
 app.lumiLink = () => lumiLink;
+
+// ---------------------------------------------------------------- removing from the mind map
+// The stars that are entries of the companion's own store (mind_store.rs's node ids). While Lumi's map is the one
+// shown they are hers, on her server, and aren't removed from here.
+const REMOVABLE = { mem: ["memories", "memory"], kb: ["knowledge", "note"], journal: ["journal", "journal day"], thought: ["thoughts", "thought"] };
+const kindOf = (n) => REMOVABLE[n.id.slice(0, n.id.indexOf(":"))];
+const removable = (n) => !lumiMapOn && !!kindOf(n);
+async function removeFromMind(n) {
+  const [path, noun] = kindOf(n);
+  if (!confirm(`Delete this ${noun}?\n\n${n.label}`)) return;
+  try { await api(`/api/${path}/${encodeURIComponent(n.id.slice(n.id.indexOf(":") + 1))}`, { method: "DELETE" }); }
+  catch (e) { toast(e.message); }
+  mindPoll.nodesNow();
+}
 
 // ---------------------------------------------------------------- the mind map's feeds
 const mindPoll = (() => {
@@ -256,6 +274,7 @@ const mindPoll = (() => {
     try {
       const r = await get("/api/mind/nodes");
       app.map?.feed({ nodes: { online: true, ...r } });
+      app.mindSearch?.refresh();
     } catch (e) { console.warn("mind map nodes:", e); }
   }
   async function evs() {

@@ -232,7 +232,7 @@ pub fn embed_entries(cfg: &Value, entries: &HashMap<String, String>) -> CacheMap
     cached
 }
 
-fn cosine(a: &[f32], b: &[f32]) -> f32 {
+pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
     let mut dot = 0.0f32; let mut na = 0.0f32; let mut nb = 0.0f32;
     for (x, y) in a.iter().zip(b) {
         dot += x * y; na += x * x; nb += y * y;

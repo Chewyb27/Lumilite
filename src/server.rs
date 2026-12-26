@@ -881,6 +881,20 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
                 None => err(404, "not found"),
             }
         }
+        (Get, ["mind", "search"]) => {
+            let words = q.get("q").map(String::as_str).unwrap_or("");
+            let st = settings::load();
+            if crate::lumi_link::is_linked(&st) {
+                let query = format!("q={}", url::form_urlencoded::byte_serialize(words.as_bytes()).collect::<String>());
+                match crate::lumi_link::mind(&st, "search", &query) {
+                    Some(Ok(v)) => ok(v),
+                    Some(Err(e)) => err(502, e),
+                    None => err(404, "not found"),
+                }
+            } else {
+                ok(mindviz::search(words))
+            }
+        }
         (Get, ["mind", "nodes"]) => ok(mindviz::nodes()),
         (Get, ["mind", "graph"]) => ok(mindviz::graph()),
         (Get, ["mind", "events"]) => ok(events::since(q.get("since").and_then(|v| v.parse().ok()).unwrap_or(0), 200)),
@@ -920,6 +934,12 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
         }
         (Delete, ["journal", date]) => {
             mind_store::delete_journal(date);
+            ok(json!({"ok": true}))
+        }
+        (Delete, ["thoughts", id]) => {
+            if !mind_store::delete_thought(id) {
+                return Err(err(404, "no such thought"));
+            }
             ok(json!({"ok": true}))
         }
         (Post, ["thoughts", "clear"]) => {

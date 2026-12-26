@@ -226,6 +226,10 @@ pub fn add_thought(text: &str, source: &str) -> Value {
     entry
 }
 
+pub fn delete_thought(id: &str) -> bool {
+    delete_entry("thoughts.json", id)
+}
+
 pub fn clear_thoughts() {
     let _g = LOCK.lock().unwrap();
     write("thoughts.json", &[]);

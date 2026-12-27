@@ -55,7 +55,9 @@ fn cache_file() -> std::path::PathBuf {
 }
 
 /// (system, turn): her prompt, and what she recalls for this message. Err only if there's nothing at all to go on.
-pub fn context(st: &Value, message: &str) -> Result<(String, String), String> {
+/// `conv`: the conversation it's for. Her prompt opens every request in it, so it has to stay the same from one
+/// message to the next, or the model on this PC reads the whole conversation again (voice_for).
+pub fn context(st: &Value, message: &str, conv: &str) -> Result<(String, String), String> {
     let url = base(st).ok_or("her server's address isn't set")?;
     let code = passcode();
     let fetched = net::post_json(net::Profile::Normal, &format!("{url}/api/nite/context"), &headers(&code), &json!({"message": message}))
@@ -70,10 +72,7 @@ pub fn context(st: &Value, message: &str) -> Result<(String, String), String> {
             let mut system = v["system"].as_str().unwrap_or("").to_string();
             // how she talks at home, so the model answering here sounds like her (her server sends a few replies)
             let voice: Vec<&str> = v["voice"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
-            if !voice.is_empty() {
-                system.push_str("\n\n[How you talk -- a few of your own recent replies at home, for your voice, not to repeat:]\n");
-                system.push_str(&voice.iter().map(|r| format!("- {r}")).collect::<Vec<_>>().join("\n"));
-            }
+            system.push_str(&voice_for(conv, &voice));
             let _ = paths::write_atomic_bytes(&cache_file(), system.as_bytes());
             Ok((system, v["turn"].as_str().unwrap_or("").to_string()))
         }
@@ -86,6 +85,29 @@ pub fn context(st: &Value, message: &str) -> Result<(String, String), String> {
             Ok((cached, format!("(Your server couldn't be reached just now ({e}), so nothing was recalled for this message and your memory tools may fail.)")))
         }
     }
+}
+
+/// The examples of how she talks, as a conversation got them first. Her server sends her latest replies each time;
+/// taking the new ones into the prompt changed its opening whenever she'd said something at home, and everything
+/// after them (the work rules, the whole conversation) was read again. A conversation keeps the ones it started with.
+fn voice_for(conv: &str, latest: &[&str]) -> String {
+    static KEPT: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+    let mut kept = KEPT.lock().unwrap();
+    if let Some((_, v)) = kept.iter().find(|(c, _)| c == conv) {
+        return v.clone();
+    }
+    if latest.is_empty() {
+        return String::new(); // not kept: the next message may bring some
+    }
+    let v = format!(
+        "\n\n[How you talk -- a few of your own recent replies at home, for your voice, not to repeat:]\n{}",
+        latest.iter().map(|r| format!("- {r}")).collect::<Vec<_>>().join("\n")
+    );
+    if kept.len() >= 32 {
+        kept.remove(0);
+    }
+    kept.push((conv.to_string(), v.clone()));
+    v
 }
 
 /// What a turn did, from its steps (turns.rs), as short lines for her stream: the tools, not the thinking.
@@ -404,6 +426,17 @@ mod tests {
         assert!(status(&json!({})).is_null());
         socket::start(); // returns at once: nothing connects without the switch
         assert!(!socket::connected());
+    }
+
+    #[test]
+    fn a_conversation_keeps_the_voice_it_started_with() {
+        let first = voice_for("voice-a", &["Hey you.", "I fixed the lamp."]);
+        assert!(first.contains("- I fixed the lamp."));
+        assert_eq!(voice_for("voice-a", &["Something newer."]), first);
+        assert_eq!(voice_for("voice-a", &[]), first);
+        assert!(voice_for("voice-b", &["Something newer."]).contains("Something newer."));
+        assert_eq!(voice_for("voice-c", &[]), "");
+        assert!(voice_for("voice-c", &["Now there is one."]).contains("Now there is one."));
     }
 
     #[test]

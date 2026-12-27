@@ -42,9 +42,46 @@ struct Beside {
     /// changed, or the message they came with has gone).
     project: Option<String>,
     todo: Option<String>,
+    /// The standing facts this message brought in: saved since the conversation opened, so not in its system prompt.
+    facts: Vec<String>,
 }
 
 static BESIDE: LazyLock<Mutex<HashMap<(String, String), Vec<Beside>>>> = LazyLock::new(Default::default);
+
+/// The standing facts each conversation's system prompt opened with (memory only, like Beside).
+static OPENED: LazyLock<Mutex<HashMap<(String, String), Vec<String>>>> = LazyLock::new(Default::default);
+
+const FACTS_MARK: &str = "[Added to your standing facts since this conversation began";
+
+/// Which standing facts go in the system prompt, and which go beside the new message. The prompt keeps the ones the
+/// conversation opened with: a fact saved half way would change the start of the request, and a local model would read
+/// the whole conversation again. One that was deleted or reworded (it isn't among `all` memories any more) has to go,
+/// so then the prompt is made afresh, and what earlier messages carried is taken out.
+fn split_facts(opened: Option<&Vec<String>>, now: &[String], all: &[String], earlier: &mut [Beside]) -> (Vec<String>, Vec<String>) {
+    let told: Vec<String> = earlier.iter().flat_map(|b| b.facts.clone()).collect();
+    if let Some(base) = opened.filter(|o| o.iter().chain(&told).all(|f| all.contains(f))) {
+        return (base.clone(), now.iter().filter(|f| !base.contains(f) && !told.contains(f)).cloned().collect());
+    }
+    for b in earlier.iter_mut().filter(|b| !b.facts.is_empty()) {
+        b.facts.clear();
+        b.blocks.retain(|x| !x["content"].as_str().unwrap_or("").starts_with(FACTS_MARK));
+    }
+    (now.to_vec(), vec![])
+}
+
+/// split_facts for a conversation, remembering what its prompt opened with.
+fn facts_for(st: &Value, conv: &str, earlier: &mut [Beside]) -> (Vec<String>, Vec<String>) {
+    let now = persona::standing_facts(st, false);
+    let all: Vec<String> = crate::mind_store::memories(true).iter().filter_map(|m| m["text"].as_str().map(String::from)).collect();
+    let key = (paths::active_character(), conv.to_string());
+    let mut opened = OPENED.lock().unwrap();
+    let out = split_facts(opened.get(&key), &now, &all, earlier);
+    if opened.len() > 50 {
+        opened.clear();
+    }
+    opened.insert(key, out.0.clone());
+    out
+}
 
 /// At most this many earlier messages go to the model (compaction normally keeps it far below).
 const HISTORY_MAX: usize = 200;
@@ -176,7 +213,7 @@ fn keep_beside(conv: &str, mut earlier: Vec<Beside>, new: Beside) {
 /// What goes beside a new user message: the project text and the to-do list where they differ from what the
 /// conversation has already, then what was recalled. Returns it and the messages for this request; `replay_recalled`
 /// false keeps the recalled block out of later requests (it is only true for this moment).
-fn beside_new(t: f64, project: &str, todo: &str, recalled: &[Value], earlier: &[Beside], replay_recalled: bool) -> (Beside, Vec<Value>) {
+fn beside_new(t: f64, project: &str, todo: &str, facts: &[String], recalled: &[Value], earlier: &[Beside], replay_recalled: bool) -> (Beside, Vec<Value>) {
     let (project, todo) = (project.trim(), todo.trim());
     let mut b = Beside { t, ..Default::default() };
     let block = |t: String| json!({"role": "system", "content": t});
@@ -194,6 +231,10 @@ fn beside_new(t: f64, project: &str, todo: &str, recalled: &[Value], earlier: &[
             format!("[Your to-do list for this conversation, as it stands now (keep it current with todo)]\n{todo}")
         }));
         b.todo = Some(todo.to_string());
+    }
+    if !facts.is_empty() {
+        b.blocks.push(block(format!("{FACTS_MARK} -- background, not something just said to you.]\n{}", facts.iter().map(|f| format!("- {f}")).collect::<Vec<_>>().join("\n"))));
+        b.facts = facts.to_vec();
     }
     let mut now = b.blocks.clone();
     if let Some(r) = persona::recalled_block(recalled, false) {
@@ -438,7 +479,7 @@ fn context_used(conv: &str, st: &Value) -> u64 {
     let system = persona::system_prompt(st, &ws, &[], false, true);
     let tools = if ws.is_empty() { 0 } else { crate::tool_trait::registry().schemas().iter().map(|t| t.to_string().len()).sum::<usize>() / 4 };
     let (project, todo) = project_and_todo(&ws, conv);
-    let (_, new) = beside_new(0.0, &project, &todo, &[], &beside(conv, &since_summary(conv, &conversations::summary(conv))), true);
+    let (_, new) = beside_new(0.0, &project, &todo, &[], &[], &beside(conv, &since_summary(conv, &conversations::summary(conv))), true);
     (system.len() / 4) as u64 + tools as u64 + approx_tokens(&new) + approx_tokens(&past(conv, true))
 }
 
@@ -596,7 +637,7 @@ pub fn run_turn(text: &str, turn: &Arc<turns::Turn>, attachments: &[String]) -> 
     let asked = text.to_string();
     let mut from_lumi = None;
     if linked {
-        match crate::lumi_link::context(&st, text) {
+        match crate::lumi_link::context(&st, text, &conv) {
             Ok((system, turn_ctx)) => {
                 st["_lumi"] = json!({"system": system});
                 if !turn_ctx.trim().is_empty() {
@@ -1175,7 +1216,12 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
     schemas.extend(connected.schemas);
     // The system prompt and the history are the same from one turn to the next, so the provider can reuse what it
     // already read of them (prefix caching); what memory search found for this message goes just before it instead.
-    let mut system = persona::system_prompt(st, &ws, &[], false, true);
+    let h = since_summary(conv, &conversations::summary(conv));
+    // this message was saved just now; what stood beside it on an attempt that failed is worked out afresh
+    let t = h.last().filter(|m| m["role"] == "user" && m["content"].as_str() == Some(text)).and_then(|m| m["t"].as_f64());
+    let mut earlier: Vec<Beside> = beside(conv, &h).into_iter().filter(|b| Some(b.t) != t).collect();
+    let (facts, new_facts) = facts_for(st, conv, &mut earlier);
+    let mut system = persona::system_prompt_with(st, &ws, &[], false, true, &facts);
     if client.thinks_natively() {
         // these models reason in their own template; a prompted <think> thought breaks them (see llm.rs)
         system = system.replace(persona::THOUGHTS_ADDENDUM, "");
@@ -1185,19 +1231,15 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
     }
     system.push_str(&connected.prompt);
     let mut messages = vec![json!({"role": "system", "content": system})];
-    let h = since_summary(conv, &conversations::summary(conv));
-    // this message was saved just now; what stood beside it on an attempt that failed is worked out afresh
-    let t = h.last().filter(|m| m["role"] == "user" && m["content"].as_str() == Some(text)).and_then(|m| m["t"].as_f64());
-    let earlier: Vec<Beside> = beside(conv, &h).into_iter().filter(|b| Some(b.t) != t).collect();
     messages.extend(build_past(&h, &conversations::summary(conv), true, &earlier));
     if messages.last().map(|m| m["content"].as_str() != Some(text)).unwrap_or(true) {
         messages.push(json!({"role": "user", "content": text}));
     }
-    // What she already knows about this folder, where the task stands and what memory search found go next to the
+    // What she already knows about this folder, where the task stands, new facts and what memory search found go next to the
     // message, not into the system prompt, so the start of the request stays the same from turn to turn; they stay
     // there in later requests too (Beside).
     let (project, todo) = if names.iter().any(|n| n == "todo") { project_and_todo(&ws, conv) } else { Default::default() };
-    let (kept, now) = beside_new(t.unwrap_or(0.0), &project, &todo, recalled, &earlier, !st["_lumi"].is_object());
+    let (kept, now) = beside_new(t.unwrap_or(0.0), &project, &todo, &new_facts, recalled, &earlier, !st["_lumi"].is_object());
     if t.is_some() {
         keep_beside(conv, earlier, kept);
     }
@@ -1693,7 +1735,7 @@ In a few short sentences, tell your user what you did, what you checked, and wha
 
 #[cfg(test)]
 mod tests {
-    use super::{Beside, approx_tokens, beside_new, build_past, result_max, shrink, SUMMARY_MARK, choose_work, near_key, work_of, KEEP_MIN, NIM_WINDOW, Stall, context_window, partial_json_str, split_for_compaction, stalled, strip_think, tool_note, trim_context, DEFAULT_WINDOW};
+    use super::{Beside, approx_tokens, beside_new, split_facts, build_past, result_max, shrink, SUMMARY_MARK, choose_work, near_key, work_of, KEEP_MIN, NIM_WINDOW, Stall, context_window, partial_json_str, split_for_compaction, stalled, strip_think, tool_note, trim_context, DEFAULT_WINDOW};
 
     #[test]
     fn context_window_sources() {
@@ -1791,6 +1833,32 @@ mod tests {
     }
 
     #[test]
+    fn a_fact_saved_half_way_leaves_the_start_of_the_request_alone() {
+        let f = |t: &[&str]| t.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let mut earlier = vec![];
+        let (base, new) = split_facts(None, &f(&["likes tea"]), &f(&["likes tea"]), &mut earlier);
+        assert_eq!((&base, new.len()), (&f(&["likes tea"]), 0), "a conversation opens with what is known");
+        // saved during the first exchange: beside the next message, once, and not in the system prompt
+        let now = f(&["likes tea", "codeword pepper"]);
+        let (base, new) = split_facts(Some(&base), &now, &now, &mut earlier);
+        assert_eq!((&base, &new), (&f(&["likes tea"]), &f(&["codeword pepper"])));
+        let (b, sent) = beside_new(3.0, "", "", &new, &[], &[], true);
+        assert!(sent.len() == 1 && sent[0]["content"].as_str().unwrap().ends_with("- codeword pepper") && b.blocks == sent);
+        earlier.push(b);
+        assert_eq!(split_facts(Some(&base), &now, &now, &mut earlier), (base.clone(), vec![]), "told already");
+        // pushed out of the newest ones but still a memory: the prompt keeps it
+        let newer = f(&["codeword pepper"]);
+        assert_eq!(split_facts(Some(&base), &newer, &now, &mut earlier).0, base);
+        // the message that brought it was dropped from the conversation: told again
+        assert_eq!(split_facts(Some(&base), &now, &now, &mut []).1, f(&["codeword pepper"]));
+        // forgotten, from either place: nothing of it is sent again
+        let left = f(&["likes tea"]);
+        assert_eq!(split_facts(Some(&base), &left, &left, &mut earlier), (left.clone(), vec![]));
+        assert!(earlier[0].blocks.is_empty() && earlier[0].facts.is_empty());
+        assert_eq!(split_facts(Some(&left), &[], &[], &mut []), (vec![], vec![]));
+    }
+
+    #[test]
     fn an_overflow_drops_the_oldest_exchanges_whole() {
         let mut m = vec![json!({"role": "system", "content": "you are"}), json!({"role": "system", "content": format!("{SUMMARY_MARK}notes]")})];
         for i in 0..6 {
@@ -1832,7 +1900,7 @@ mod tests {
         let found = |n: &str| json!({"node": format!("kb:{n}"), "store": "kb", "title": n, "text": format!("about {n}")});
 
         let mut h = vec![json!({"role": "user", "content": "first", "t": 1.0})];
-        let (b1, now) = beside_new(1.0, "PROJECT", "[ ] one", &[found("lenses")], &[], true);
+        let (b1, now) = beside_new(1.0, "PROJECT", "[ ] one", &[], &[found("lenses")], &[], true);
         let r1 = build(&h, &[], now);
         assert_eq!(r1.len(), 5, "system, project, to-do, recalled, message");
         assert_eq!(r1.last().unwrap()["content"], "first");
@@ -1840,7 +1908,7 @@ mod tests {
         h.push(json!({"role": "assistant", "content": "reply", "t": 2.0}));
         h.push(json!({"role": "user", "content": "second", "t": 3.0}));
         let earlier = vec![b1];
-        let (b2, now) = beside_new(3.0, "PROJECT", "[x] one", &[found("mirrors")], &earlier, true);
+        let (b2, now) = beside_new(3.0, "PROJECT", "[x] one", &[], &[found("mirrors")], &earlier, true);
         let r2 = build(&h, &earlier, now);
         // everything the first request held is the start of the second; without Beside only the system prompt was
         assert_eq!(common(&r1, &r2), r1.len());
@@ -1854,7 +1922,7 @@ mod tests {
         h.push(json!({"role": "assistant", "content": "reply", "t": 4.0}));
         h.push(json!({"role": "user", "content": "third", "t": 5.0}));
         let earlier = vec![earlier[0].clone(), b2];
-        let (_, now) = beside_new(5.0, "PROJECT v2", "", &[], &earlier, true);
+        let (_, now) = beside_new(5.0, "PROJECT v2", "", &[], &[], &earlier, true);
         let r3 = build(&h, &earlier, now);
         assert_eq!(common(&r2, &r3), r2.len());
         assert!(r3[r3.len() - 3]["content"].as_str().unwrap().contains("it replaces the one before)\nPROJECT v2"));
@@ -1862,11 +1930,11 @@ mod tests {
 
         // compacted: the first exchange is gone, and the project text with it, so it goes in again
         let (later, left) = (&h[2..], &earlier[1..]);
-        let (_, now) = beside_new(5.0, "PROJECT", "[x] one", &[], left, true);
+        let (_, now) = beside_new(5.0, "PROJECT", "[x] one", &[], &[], left, true);
         let r4 = build(later, left, now);
         assert_eq!((count(&r4, "PROJECT"), count(&r4, "[x] one")), (1, 1));
         // Lumi's own context is only for the moment: in this request, not in later ones
-        let (b, now) = beside_new(5.0, "", "", &[found("x")], &[], false);
+        let (b, now) = beside_new(5.0, "", "", &[], &[found("x")], &[], false);
         assert!(now.len() == 1 && b.blocks.is_empty() && b.nodes.is_empty());
     }
 

@@ -134,6 +134,9 @@ which makes a blank character (removed again if a preset is picked while it is s
 
 ## Updates
 
+There are three editions, public, personal and the Pi's, built from the same source and each updating to its own releases:
+[editions.md](editions.md).
+
 `update.rs` + `.github/workflows/release.yml`: see the module header.
 
 ## The window
@@ -158,7 +161,9 @@ minutes. The request runs on a helper thread so the deadline also covers a provi
 2026-11-24: GLM's first byte took 29-60 s (Python requests saw the same: NIM's queue); with the fallback the first
 word came at 9 s, and 1.4-2 s on the next turns. `Lumilite.exe --bench-llm` prints those timings. Streams ask for
 no compression. The recalled memories go in their own message just before the new one, so the system prompt and
-history stay the same between turns (prefix caching).
+history stay the same between turns (prefix caching). So does a standing fact saved during a conversation: the prompt
+keeps the facts the conversation opened with (`split_facts` in agent.rs), or one `remember` had a local model read the
+whole chat again (12,000 tokens: 10 s). A fact that is deleted or reworded does make the prompt afresh.
 
 The reply is spoken a sentence at a time as it streams in (app.js `speechFeeder`), not after the turn. The queue is
 `speech_queue.js`: a clip that fails is asked for once more, then left out; three in a row and the rest is dropped.

@@ -338,6 +338,20 @@ pub fn work_rules(st: &Value) -> Option<String> {
 
 /// The whole system prompt for one turn. for_discord: nothing secret, no workspace, nothing about who the user is.
 pub fn system_prompt(st: &Value, workspace: &str, recalled: &[Value], for_discord: bool, with_tools: bool) -> String {
+    system_prompt_with(st, workspace, recalled, for_discord, with_tools, &standing_facts(st, for_discord))
+}
+
+/// The memories every system prompt carries, as text (none for Lumi: hers are at home).
+pub fn standing_facts(st: &Value, for_discord: bool) -> Vec<String> {
+    if !for_discord && st["_lumi"]["system"].is_string() {
+        return vec![];
+    }
+    let mems = mind_store::memories(true).into_iter().filter(|m| !(for_discord && m["secret"].as_bool().unwrap_or(false))).collect();
+    mind_store::standing(mems).iter().map(|m| m["text"].as_str().unwrap_or("").to_string()).collect()
+}
+
+/// system_prompt with these standing facts (a conversation keeps the ones it opened with, see agent::split_facts).
+pub fn system_prompt_with(st: &Value, workspace: &str, recalled: &[Value], for_discord: bool, with_tools: bool, facts: &[String]) -> String {
     // Lumi (lumi_link.rs): her own prompt from her server replaces who she is and what she knows; never on Discord
     let linked = if for_discord { None } else { st["_lumi"]["system"].as_str() };
     let mut parts = vec![linked.map(String::from).unwrap_or_else(|| base_prompt(st)), identity(st, for_discord)];
@@ -363,10 +377,8 @@ pub fn system_prompt(st: &Value, workspace: &str, recalled: &[Value], for_discor
     if !sheet.is_empty() {
         known.push(format!("Your personality (stay consistent with it):\n{}", sheet.chars().take(PERSONALITY_MAX_CHARS).collect::<String>()));
     }
-    let mems: Vec<Value> = (if linked.is_some() { vec![] } else { mind_store::memories(true) }).into_iter().filter(|m| !(for_discord && m["secret"].as_bool().unwrap_or(false))).collect();
-    let mems = mind_store::standing(mems);
-    if !mems.is_empty() {
-        known.push(format!("Standing facts:\n{}", mems.iter().map(|m| format!("- {}", m["text"].as_str().unwrap_or(""))).collect::<Vec<_>>().join("\n")));
+    if !facts.is_empty() {
+        known.push(format!("Standing facts:\n{}", facts.iter().map(|f| format!("- {f}")).collect::<Vec<_>>().join("\n")));
     }
     if let Some(r) = recalled_block(recalled, for_discord) {
         known.push(r);

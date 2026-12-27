@@ -115,6 +115,17 @@ fn migrate(mut raw: Value) -> Value {
             done.insert(0, json!("storage"));
         }
     }
+    // 1 GB of graphics memory kept free was what Strata's settings started with until there was a choice of drafter, and
+    // it was saved with any other change; it now starts at strata::DEFAULT_RESERVE_MIB
+    if let Some(s) = raw.pointer_mut("/local/strata").and_then(Value::as_object_mut)
+        && !s.contains_key("drafter") && s.get("vram_reserve_mib").and_then(Value::as_u64) == Some(1024)
+    {
+        s.remove("vram_reserve_mib");
+    }
+    // a model this edition doesn't have (docs/editions.md): none is chosen, and its files stay where they are
+    if raw.pointer("/local/chat/model").and_then(Value::as_str).is_some_and(|m| !m.is_empty() && crate::local_plan::model(m).is_none()) {
+        raw["local"]["chat"]["model"] = json!("");
+    }
     raw
 }
 
@@ -219,6 +230,15 @@ fn validate(st: &Value) -> Result<(), String> {
     if !(sw.is_null() || sw.as_u64().is_some_and(|w| (1..=256).contains(&w))) || !(sv.is_null() || sv.as_u64().is_some_and(|v| (512..=4096).contains(&v))) {
         return Err("local.strata.workers must be 1-256 and local.strata.vram_reserve_mib 512-4096".into());
     }
+    if let Some(d) = l["strata"]["drafter"].as_str() {
+        one_of(d, crate::strata::DRAFTERS, "local.strata.drafter")?;
+    } else if !l["strata"]["drafter"].is_null() {
+        return Err("local.strata.drafter must be a string".into());
+    }
+    // which build of Strata's engine (strata_lumi.rs): "" is this edition's own choice
+    if !l["strata"]["build"].is_null() {
+        one_of(l["strata"]["build"].as_str().unwrap_or("?"), &["", "lumi", "official"], "local.strata.build")?;
+    }
     // Strata's kv settings and typed launch line (strata.rs): an empty kv_mode is "Strata's default"
     match l["strata"]["kv_mode"].as_str() {
         None | Some("") => {}
@@ -307,6 +327,24 @@ pub fn setup_complete(st: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_old_default_reserve_is_let_go_and_a_chosen_one_kept() {
+        let st = |s: Value| migrate(json!({"local": {"strata": s}}))["local"]["strata"].clone();
+        assert_eq!(st(json!({"vram_reserve_mib": 1024, "workers": 8})), json!({"workers": 8}));
+        assert_eq!(st(json!({"vram_reserve_mib": 1536})), json!({"vram_reserve_mib": 1536}));
+        assert_eq!(st(json!({"vram_reserve_mib": 1024, "drafter": "dflash2"}))["vram_reserve_mib"], 1024, "picked since");
+    }
+
+    #[test]
+    fn a_model_this_edition_lacks_is_no_longer_chosen() {
+        let st = |m: &str| migrate(json!({"local": {"chat": {"model": m, "ctx": 65536}}}));
+        assert_eq!(st("gone-model")["local"]["chat"], json!({"model": "", "ctx": 65536}));
+        assert_eq!(st("qwen4-35b-a3b")["local"]["chat"]["model"], "qwen4-35b-a3b");
+        // the public edition doesn't offer the uncensored one
+        assert_eq!(st("qwen4-35b-a3b-uncensored-q5kxl")["local"]["chat"]["model"] == "", !cfg!(feature = "lumi"));
+        assert_eq!(crate::local_plan::CATALOG.iter().any(|m| m.name.contains("Uncensored")), cfg!(feature = "lumi"));
+    }
 
     #[test]
     fn merge_replaces_lists_and_merges_objects() {

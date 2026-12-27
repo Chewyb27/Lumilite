@@ -477,6 +477,8 @@ impl Client {
     }
 
     fn post(&self, body: &Value) -> Result<net::Response, LlmError> {
+        let marked = crate::strata::mark_start(&self.base_url, body);
+        let body = marked.as_ref().unwrap_or(body);
         let mut h = self.headers();
         if body["stream"] == true {
             // no compression on a stream: a gzipped event stream can arrive in big lumps (or all at the end)

@@ -234,20 +234,71 @@ pub fn parse_gpus(text: &str) -> Vec<Gpu> {
         .collect()
 }
 
-/// NVIDIA cards (all nvidia-smi can see); empty when there is none or no driver.
-pub fn gpus() -> Vec<Gpu> {
-    let exe = which("nvidia-smi").or_else(|| {
+fn nvidia_smi() -> Option<std::path::PathBuf> {
+    which("nvidia-smi").or_else(|| {
         let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
         let p = Path::new(&root).join("System32").join("nvidia-smi.exe");
         p.is_file().then_some(p)
-    });
-    let Some(exe) = exe else { return vec![] };
+    })
+}
+
+/// NVIDIA cards (all nvidia-smi can see); empty when there is none or no driver.
+pub fn gpus() -> Vec<Gpu> {
+    let Some(exe) = nvidia_smi() else { return vec![] };
     let mut c = command(exe);
     c.args(["--query-gpu=name,memory.total,memory.free,memory.used,driver_version", "--format=csv,noheader,nounits"]);
     match run_capture(c, Duration::from_secs(15)) {
         Ok(o) if o.code == Some(0) => parse_gpus(&o.stdout),
         _ => vec![],
     }
+}
+
+/// The first NVIDIA card's compute capability ("8.6" for an RTX 30), or "" when there's none.
+#[cfg(feature = "lumi")]
+pub fn compute_capability() -> String {
+    let Some(exe) = nvidia_smi() else { return String::new() };
+    let mut c = command(exe);
+    c.args(["--query-gpu=compute_cap", "--format=csv,noheader"]);
+    match run_capture(c, Duration::from_secs(15)) {
+        Ok(o) if o.code == Some(0) => o.stdout.lines().next().unwrap_or("").trim().to_string(),
+        _ => String::new(),
+    }
+}
+
+/// Graphics memory free on the first NVIDIA card right now, in MiB, whatever program holds the rest (None: no card or
+/// driver). Asked of the driver's own library: it takes microseconds, where starting nvidia-smi takes 50 ms.
+#[cfg(windows)]
+pub fn card_free_mb() -> Option<u64> {
+    use std::ffi::c_void;
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExA};
+    #[repr(C)]
+    struct Memory {
+        total: u64,
+        free: u64,
+        used: u64,
+    }
+    type Init = unsafe extern "C" fn() -> i32;
+    type ByIndex = unsafe extern "C" fn(u32, *mut *mut c_void) -> i32;
+    type MemoryInfo = unsafe extern "C" fn(*mut c_void, *mut Memory) -> i32;
+    // the card's handle (an address in the library) and the call that reads it, found once
+    static NVML: std::sync::OnceLock<Option<(usize, MemoryInfo)>> = std::sync::OnceLock::new();
+    let (card, read) = (*NVML.get_or_init(|| unsafe {
+        let lib = LoadLibraryExA(c"nvml.dll".as_ptr().cast(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if lib.is_null() {
+            return None;
+        }
+        let init: Init = std::mem::transmute(GetProcAddress(lib, c"nvmlInit_v2".as_ptr().cast())?);
+        let by_index: ByIndex = std::mem::transmute(GetProcAddress(lib, c"nvmlDeviceGetHandleByIndex_v2".as_ptr().cast())?);
+        let read: MemoryInfo = std::mem::transmute(GetProcAddress(lib, c"nvmlDeviceGetMemoryInfo".as_ptr().cast())?);
+        let mut card: *mut c_void = std::ptr::null_mut();
+        (init() == 0 && by_index(0, &mut card) == 0).then_some((card as usize, read))
+    }))?;
+    let mut m = Memory { total: 0, free: 0, used: 0 };
+    (unsafe { read(card as *mut c_void, &mut m) } == 0 && m.total > 0 && m.used <= m.total).then_some(m.free >> 20)
+}
+#[cfg(not(windows))]
+pub fn card_free_mb() -> Option<u64> {
+    gpus().first().map(|g| g.free_mb)
 }
 
 pub fn ram_gb() -> f64 {

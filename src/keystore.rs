@@ -29,7 +29,10 @@ fn fake() -> bool {
 
 fn check(name: &str) -> Result<(), String> {
     // the link's own: its passcode, and the PC's model shared with the Pi (model_share.rs)
+    #[cfg(feature = "lumi")]
     let link = [crate::lumi_link::SECRET, crate::model_share::SECRET, crate::model_share::PI_SECRET];
+    #[cfg(not(feature = "lumi"))]
+    let link: [&str; 0] = [];
     if NAMES.contains(&name) || (name.starts_with(MEMORY_PREFIX) && name.len() < 64) || (link.contains(&name) && crate::lumi_link::enabled()) {
         Ok(())
     } else {
@@ -212,7 +215,7 @@ mod win {
     pub fn delete(_: &str) {}
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "lumi"))]
 mod tests {
     use super::*;
 

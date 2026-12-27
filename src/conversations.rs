@@ -199,6 +199,7 @@ pub fn get_item(id: &str) -> Option<Value> {
     read_index()["items"].as_array()?.iter().find(|i| i["id"] == id).cloned()
 }
 
+#[cfg(feature = "lumi")]
 /// A conversation started by a delegation: it lives in the delegating character's list (so it shows in their
 /// sidebar, nested under the parent), marked with who delegated it and which character it was delegated to.
 pub fn create_delegated(title: &str, parent: &str, by: &str, character: &str) -> Value {

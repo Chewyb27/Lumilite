@@ -22,7 +22,7 @@ tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
 ureq = { version = "3.5.2", features = ["json"] }
 url = "2.5.9"
 walkdir = "2.5.1"
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Credentials", "Win32_System_SystemInformation", "Win32_Storage_FileSystem", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_System_Threading", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Performance", "Win32_System_Diagnostics_ToolHelp"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Credentials", "Win32_System_SystemInformation", "Win32_Storage_FileSystem", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_System_Threading", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Performance", "Win32_System_Diagnostics_ToolHelp", "Win32_System_LibraryLoader"] }
 
 # the desktop window (tao) and its native panes (wry); the file picker (rfd). The "headless" build has no window at all
 tao = { version = "0.37.3", optional = true }
@@ -40,6 +40,9 @@ default = ["ui"]
 # process driven over its debug port, so screenshots and browser_page keep working (src/browser.rs headless_pane)
 ui = ["dep:tao", "dep:wry", "dep:rfd"]
 headless = []
+# the personal editions (the user's own PCs and the Pi): the link to Lumi's server, sharing this PC's model with the Pi,
+# and Lumi's own build of Strata. Left out, none of it is in the program: that is the public edition (docs/editions.md)
+lumi = []
 
 [build-dependencies]
 winresource = "0.1.34"

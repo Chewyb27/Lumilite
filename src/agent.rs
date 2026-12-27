@@ -1157,6 +1157,7 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
     if names.iter().any(|n| n == "screenshot") && shots::find_browser().is_none() {
         names.retain(|n| n != "screenshot");
     }
+    #[cfg(feature = "lumi")]
     if !crate::pi::available(st) {
         names.retain(|n| n != crate::pi::NAME);
     }

@@ -14,6 +14,9 @@
 //! new binary, swaps it in and restarts this service). This service may only start that unit (a sudo rule); the page
 //! reloads when the new build answers.
 //!
+//! Each edition follows its own releases (docs/editions.md): the public one the latest `build-<n>`, the personal one
+//! `lumi-<n>`, the Pi's `pi-<n>`, so none is ever replaced by another.
+//!
 //! GitHub is asked without signing in first, which is all a public repository needs. Only when that answers 404 (what
 //! GitHub says for a private repository to someone who can't see it) is it asked again with the sign-in git already
 //! keeps on this PC (Git Credential Manager, `git credential fill`, never prompting), and the download that follows
@@ -35,6 +38,10 @@ pub const COMMIT: &str = match option_env!("LUMINITE_COMMIT") {
     Some(c) => c,
     None => "",
 };
+/// Which edition this is.
+pub const EDITION: &str = if cfg!(unix) { "pi" } else if cfg!(feature = "lumi") { "lumi" } else { "public" };
+/// The releases it follows are tagged with this and a number.
+const TAG: &str = if cfg!(unix) { "pi-" } else if cfg!(feature = "lumi") { "lumi-" } else { "build-" };
 const DEFAULT_REPO: &str = "Chewyb27/Lumilite";
 const MAX_INSTALLER: u64 = 512 << 20; // the preset avatars made the installer ~150 MB
 
@@ -50,6 +57,16 @@ fn repo() -> String {
 
 fn build_number() -> u64 {
     BUILD.parse().unwrap_or(0)
+}
+
+/// The build number in a release's tag, if it is one of this edition's.
+fn number_in(tag: &str, prefix: &str) -> Option<u64> {
+    tag.strip_prefix(prefix)?.parse().ok()
+}
+
+/// The newest release with this kind of tag in GitHub's list of them.
+fn newest<'a>(list: &'a Value, prefix: &str) -> Option<(u64, &'a Value)> {
+    list.as_array()?.iter().filter_map(|r| Some((number_in(r["tag_name"].as_str()?, prefix)?, r))).max_by_key(|(n, _)| *n)
 }
 
 /// The GitHub sign-in git keeps for github.com, if there is one (never asks).
@@ -103,7 +120,9 @@ pub fn check(force: bool) -> Value {
         }
     }
     let current = json!({"version": env!("CARGO_PKG_VERSION"), "build": build_number(), "commit": COMMIT.chars().take(7).collect::<String>()});
-    let path = format!("/repos/{}/releases/latest", repo());
+    // "latest" is always a public build; the personal ones are found in the list
+    let listed = EDITION != "public";
+    let path = if listed { format!("/repos/{}/releases?per_page=60", repo()) } else { format!("/repos/{}/releases/latest", repo()) };
     let accept = "application/vnd.github+json";
     let mut token = None;
     let mut first = gh_get(&path, &None, accept);
@@ -129,9 +148,12 @@ pub fn check(force: bool) -> Value {
                 json!({"current": current, "available": false, "error": why})
             } else if st >= 400 {
                 json!({"current": current, "available": false, "error": format!("GitHub answered HTTP {st}.")})
+            } else if listed && newest(&body, TAG).is_none() {
+                json!({"current": current, "available": false, "error": "No build of this edition has been published yet."})
             } else {
+                let body = if listed { newest(&body, TAG).map(|(_, r)| r.clone()).unwrap_or(Value::Null) } else { body };
                 let tag = body["tag_name"].as_str().unwrap_or("");
-                let n: u64 = tag.trim_start_matches("build-").parse().unwrap_or(0);
+                let n = number_in(tag, TAG).unwrap_or(0);
                 let notes = body["body"].as_str().unwrap_or("").to_string();
                 let asset = body["assets"].as_array().into_iter().flatten().find(|a| a["name"].as_str().is_some_and(|n| n.to_lowercase().ends_with(".exe")));
                 let available = n > build_number() && asset.is_some();
@@ -245,15 +267,12 @@ fn pi_check(force: bool) -> Value {
         }
     }
     let current = json!({"version": env!("CARGO_PKG_VERSION"), "build": build_number(), "commit": COMMIT.chars().take(7).collect::<String>()});
-    let v = match gh_get(&format!("/repos/{}/releases?per_page=30", repo()), &None, "application/vnd.github+json") {
+    let v = match gh_get(&format!("/repos/{}/releases?per_page=60", repo()), &None, "application/vnd.github+json") {
         Err(e) => json!({"current": current, "available": false, "error": e}),
         Ok(r) if net::status(&r) >= 400 => json!({"current": current, "available": false, "error": format!("GitHub answered HTTP {}.", net::status(&r))}),
         Ok(mut r) => {
             let list: Value = net::json(&mut r).unwrap_or(Value::Null);
-            let newest = list.as_array().into_iter().flatten()
-                .filter_map(|x| Some((x["tag_name"].as_str()?.strip_prefix("pi-")?.parse::<u64>().ok()?, x)))
-                .max_by_key(|(n, _)| *n);
-            match newest {
+            match newest(&list, TAG) {
                 None => json!({"current": current, "available": false, "error": "No Pi build has been published yet."}),
                 Some((n, body)) => {
                     let notes = body["body"].as_str().unwrap_or("").to_string();
@@ -297,4 +316,21 @@ fn pi_install() -> Result<Value, String> {
     sys::log("update: asked lumilite-update.service to install the newest Pi build");
     set_progress(json!({"state": "installing"}));
     Ok(progress())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_edition_finds_its_own_releases() {
+        let list = json!([{"tag_name": "pi-1090"}, {"tag_name": "lumi-88"}, {"tag_name": "build-89"}, {"tag_name": "lumi-87"}, {"tag_name": "strata-lumi-1"}, {"tag_name": "v2"}]);
+        let found = |p: &str| newest(&list, p).map(|(n, r)| (n, r["tag_name"].as_str().unwrap().to_string()));
+        assert_eq!(found("lumi-"), Some((88, "lumi-88".into())));
+        assert_eq!(found("build-"), Some((89, "build-89".into())));
+        assert_eq!(found("pi-"), Some((1090, "pi-1090".into())));
+        assert_eq!(newest(&json!({"message": "Not Found"}), "lumi-").map(|x| x.0), None);
+        assert_eq!(number_in("lumi-88", "build-"), None, "a personal build is never offered to the public edition");
+        assert!(TAG.starts_with(if EDITION == "public" { "build" } else { EDITION }));
+    }
 }

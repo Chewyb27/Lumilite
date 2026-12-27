@@ -26,7 +26,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
-const RELEASE: &str = "v0.2.29";
+const RELEASE: &str = "v0.2.42";
+/// The version of the engine package in that release: its folder is named after it.
+const ENGINE_VERSION: &str = "0.1.94";
 
 struct Asset {
     name: &'static str,
@@ -34,13 +36,13 @@ struct Asset {
     sha256: &'static str,
 }
 
-const CONTROL: Asset = Asset { name: "strata-control-0.1.77-windows-x86_64.zip", bytes: 63_651_130,
-                               sha256: "3326137c8e8a575a9fba5e82ba214d36337b2c662e208d807297f619120aab12" };
+const CONTROL: Asset = Asset { name: "strata-control-0.1.94-windows-x86_64.zip", bytes: 65_528_637,
+                               sha256: "2563b53eba1749e26c483614ba6e139c57328044668b54806899ec9eb6886bcd" };
 /// CUDA 13 needs an NVIDIA driver of 580.65 or newer (the package's own minimum); older ones get the CUDA 12 build.
-const ENGINE_CUDA13: Asset = Asset { name: "strata-q4-lite-0.1.77-windows-x86_64-cuda-cuda13.tar.gz", bytes: 694_765_674,
-                                     sha256: "01fadbf3d2e33d00c9a1be936c80a99563525a59e82b1d6fd6141341fc52b808" };
-const ENGINE_CUDA12: Asset = Asset { name: "strata-q4-lite-0.1.77-windows-x86_64-cuda-cuda12.tar.gz", bytes: 1_165_028_368,
-                                     sha256: "7960a610a567d6cc3c3c14e5ca88edac75b2de9f51f4d9be1f95165d7638db8a" };
+const ENGINE_CUDA13: Asset = Asset { name: "strata-q4-lite-0.1.94-windows-x86_64-cuda-cuda13.tar.gz", bytes: 562_298_760,
+                                     sha256: "1ddfdc56695495cb02139b012265db36c18d21075e40e9cc6b4ca95b60034451" };
+const ENGINE_CUDA12: Asset = Asset { name: "strata-q4-lite-0.1.94-windows-x86_64-cuda-cuda12.tar.gz", bytes: 897_530_248,
+                                     sha256: "4200544aaef46b9e4d78bda8d009ee45d5b27ef7a0c440228ad6e711e1bb5e3d" };
 /// The folder Control looks in for the q4-lite engine package (strata_control/shape_engine.py).
 const ENGINE_DIR: &str = "shapes/q4_lite/engine";
 
@@ -78,7 +80,50 @@ fn engine_asset(build: &str) -> &'static Asset {
 }
 fn engine_folder(build: &str) -> PathBuf {
     let variant = if build == "cuda12" { "cuda12" } else { "cuda13" };
-    components().join(ENGINE_DIR).join(format!("0.1.77-windows-x86_64-cuda-{variant}"))
+    components().join(ENGINE_DIR).join(format!("{ENGINE_VERSION}-windows-x86_64-cuda-{variant}"))
+}
+/// Whether Lumi's own build of the engine is the one in use (strata_lumi.rs; personal editions only).
+fn own_engine() -> bool {
+    #[cfg(feature = "lumi")]
+    return crate::strata_lumi::is_chosen(&components().join(ENGINE_DIR));
+    #[cfg(not(feature = "lumi"))]
+    false
+}
+/// The engine folder chosen by name among those in `engines`, if any: "strata components use" writes it, in the folder
+/// above (shapes/q4_lite/.updates). With none Strata takes the newest released one.
+pub fn chosen_engine(engines: &Path) -> Option<String> {
+    let t = std::fs::read_to_string(engines.parent()?.join(".updates").join("state.json")).ok()?;
+    let v: Value = serde_json::from_str(t.trim_start_matches('\u{feff}')).ok()?;
+    v["engine"]["pinned"].as_str().map(str::to_string)
+}
+/// Before a start: have Strata use Lumi's own build where there is one for this PC (personal editions), else the
+/// released one, also where the other edition or an earlier start had chosen hers. Whatever goes wrong with hers leaves
+/// the released engine in use.
+fn choose_engine() {
+    let (engines, b) = (components().join(ENGINE_DIR), build());
+    let official = engine_folder(&b).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let pick = |name: &str| -> Result<(), String> {
+        let args = ["components", "use", "--family", "shape:q4_lite", name].map(String::from);
+        let o = sys::run_capture(command(&args), Duration::from_secs(60)).map_err(|e| e.to_string())?;
+        if o.code == Some(0) { Ok(()) } else { Err(last_line(&o.stderr).or_else(|| last_line(&o.stdout)).unwrap_or_default()) }
+    };
+    #[cfg(feature = "lumi")]
+    if crate::strata_lumi::use_now(&settings::load(), ENGINE_VERSION, &b) {
+        let r = crate::strata_lumi::add(&engines, &official).and_then(|name| if chosen_engine(&engines).as_deref() == Some(&name) { Ok(()) } else { pick(&name) });
+        match r {
+            Ok(()) => return log("using Lumi's own build of the engine"),
+            Err(e) => log(&format!("Lumi's own build can't be used: {e}")),
+        }
+    }
+    let hers = || chosen_engine(&engines).is_some_and(|f| f.ends_with("-lumi"));
+    if hers() {
+        // by its name: "newest" goes by the folder's name between two of one version, and that is hers
+        match pick(&official) {
+            Ok(()) if !hers() => log("back to the released engine"),
+            Ok(()) => log("couldn't go back to the released engine: the other one is still chosen"),
+            Err(e) => log(&format!("couldn't go back to the released engine: {e}")),
+        }
+    }
 }
 fn stamp() -> PathBuf {
     root().join(".build")
@@ -107,10 +152,8 @@ pub struct Opts {
     pub workers: u32,
     /// Graphics memory Strata leaves free for Windows, the display and other programs.
     pub vram_reserve_mib: u32,
-    /// Draft with Strata's separate MTP sidecar (3 tokens ahead, about 1 GB of graphics memory) instead of the MTP head
-    /// inside the model file (2 ahead, next to no graphics memory). Off by default: on an 8 GB card the sidecar pushed
-    /// 1.1 GB of experts off the card and replies fell from 81 to 60 tokens/s.
-    pub mtp_sidecar: bool,
+    /// What guesses the next tokens for the model to check (DRAFTERS).
+    pub drafter: &'static str,
     /// The conversation memory format (`strata launch --kv`): "" means Strata's own default.
     pub kv_mode: String,
     /// Allocate the conversation memory as it grows (`--kv-grow`, a flag with no value).
@@ -128,6 +171,40 @@ pub fn default_workers(threads: usize) -> u32 {
     (physical_cores(threads) / 2).clamp(2, 8)
 }
 
+/// "dflash2": the DFlash2 drafter, a file of its own (0.4 GB of graphics memory, up to 6 tokens ahead); used once it is
+/// downloaded, the model's own head until then. "builtin": the MTP head inside the model file (2 ahead, next to no
+/// graphics memory). "sidecar": Strata's separate MTP file (3 ahead, about 1 GB: on an 8 GB card it pushed 1.1 GB of
+/// experts off the card and replies fell from 81 to 60 tokens/s).
+pub const DRAFTERS: &[&str] = &["dflash2", "builtin", "sidecar"];
+
+/// The drafter a saved setup asks for. Settings from before there was a choice only say whether the sidecar was on.
+fn drafter_of(s: &Value) -> &'static str {
+    match s["drafter"].as_str() {
+        Some(d) => DRAFTERS.iter().find(|k| **k == d).copied().unwrap_or("dflash2"),
+        None if s["mtp_sidecar"].as_bool() == Some(true) => "sidecar",
+        None => "dflash2",
+    }
+}
+
+/// Where the DFlash2 drafter is, under `data` (the llama folder): Strata looks for it beside the prepared models.
+fn drafter_dir(data: &Path) -> PathBuf {
+    data.join("dflash2")
+}
+/// Strata writes `<pack>.ok` once it has checked a pack, and only uses one that has it.
+pub fn drafter_ready(data: &Path) -> bool {
+    std::fs::read_dir(drafter_dir(data)).is_ok_and(|d| {
+        d.flatten().any(|e| {
+            let n = e.file_name().to_string_lossy().to_string();
+            n.starts_with("qwen4-35b-a3b-dflash2") && n.ends_with(".pack") && e.path().with_file_name(format!("{n}.ok")).is_file()
+        })
+    })
+}
+/// Graphics memory left free unless another amount was chosen. 640 MiB held about 150 more experts on an 8 GB card than
+/// 1 GB did, and replies were about a fifth faster.
+pub const DEFAULT_RESERVE_MIB: u32 = 640;
+/// What the drafter is to download (RadixArk/Qwen4-35B-A3B-Dflash2, Apache-2.0; pinned and checked by Strata itself).
+const DRAFTER_BYTES: u64 = 790_000_000;
+
 impl Opts {
     pub fn from_settings(st: &Value) -> Opts {
         let s = &st["local"]["strata"];
@@ -135,8 +212,8 @@ impl Opts {
         let max = physical_cores(threads).saturating_sub(1).max(1);
         Opts {
             workers: s["workers"].as_u64().map(|w| w as u32).unwrap_or_else(|| default_workers(threads)).clamp(1, max),
-            vram_reserve_mib: s["vram_reserve_mib"].as_u64().map(|v| v as u32).unwrap_or(1024).clamp(512, 4096),
-            mtp_sidecar: s["mtp_sidecar"].as_bool().unwrap_or(false),
+            vram_reserve_mib: s["vram_reserve_mib"].as_u64().map(|v| v as u32).unwrap_or(DEFAULT_RESERVE_MIB).clamp(512, 4096),
+            drafter: drafter_of(s),
             kv_mode: s["kv_mode"].as_str().unwrap_or("").trim().to_string(),
             kv_grow: s["kv_grow"].as_bool().unwrap_or(false),
             extra_args: s["extra_args"].as_str().unwrap_or("").trim().to_string(),
@@ -169,7 +246,9 @@ fn quant_folder(m: &local_plan::Model) -> String {
 /// identical to UD-Q5_K_XL's (same table, same bytes on disk), so it runs under that name.
 fn strata_size(m: &local_plan::Model) -> String {
     match m.id {
-        "qwen4-35b-a3b-q5km" | "qwen4-35b-a3b-uncensored-q5kxl" => "UD-Q5_K_XL".into(),
+        "qwen4-35b-a3b-q5km" => "UD-Q5_K_XL".into(),
+        #[cfg(feature = "lumi")]
+        "qwen4-35b-a3b-uncensored-q5kxl" => "UD-Q5_K_XL".into(),
         _ => quant_folder(m).to_uppercase(),
     }
 }
@@ -177,30 +256,121 @@ fn strata_size(m: &local_plan::Model) -> String {
 /// The name a model that isn't one of Strata's own builds is listed under. With it Strata gives the files a run config
 /// and an expert table of their own, so they never mix with the official build of the same size.
 fn custom_label(m: &local_plan::Model) -> Option<&'static str> {
-    (m.id == "qwen4-35b-a3b-uncensored-q5kxl").then_some("Qwen4 35B-A3B Uncensored Q5_K_XL")
+    match m.id {
+        #[cfg(feature = "lumi")]
+        "qwen4-35b-a3b-uncensored-q5kxl" => Some("Qwen4 35B-A3B Uncensored Q5_K_XL"),
+        _ => None,
+    }
 }
 
-/// What Strata wrote for a model on its first start, under `data` (the llama folder): the prepared copy, which every
-/// model run as the same size shares, and the expert table of its own.
+/// What Strata writes for a model on its first start, under `data` (the llama folder): the prepared copy and the expert
+/// table. A model that isn't one of Strata's own builds has its copy in a folder of its own inside the size's (since
+/// v0.2.42; before that it took the size's own place, see tidy_prepared).
 pub fn prepared_dirs(m: &local_plan::Model, data: &Path) -> Option<(PathBuf, PathBuf)> {
     if !supports(m.id) {
         return None;
     }
     let size = strata_size(m);
+    let by_size = data.join("models").join(FAMILY).join("prepared").join(&size);
     // Strata's own naming (strata_control/custom_models.py): a label becomes lower-case words joined by dashes, 40 at most
-    let pack = match custom_label(m) {
+    let (prepared, pack) = match custom_label(m) {
         Some(l) => {
             let words: Vec<String> = l.to_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect();
-            format!("{FAMILY}-custom-{}", words.join("-").chars().take(40).collect::<String>().trim_matches('-'))
+            let tag = format!("{FAMILY}-custom-{}", words.join("-").chars().take(40).collect::<String>().trim_matches('-'));
+            (by_size.join(&tag), tag)
         }
-        None => format!("{FAMILY}-{}", size.to_lowercase()),
+        None => (by_size, format!("{FAMILY}-{}", size.to_lowercase())),
     };
-    Some((data.join("models").join(FAMILY).join("prepared").join(size), data.join("packs").join(pack)))
+    Some((prepared, data.join("packs").join(pack)))
 }
 
-/// Whether two models run as the same Strata size, so they share its prepared copy.
-pub fn shares_prepared(a: &local_plan::Model, b: &local_plan::Model) -> bool {
-    supports(a.id) && supports(b.id) && strata_size(a) == strata_size(b)
+/// The prepared copy's file name for a model, and the stamp Strata puts beside it when the copy is done.
+fn trunk_names(m: &local_plan::Model) -> (String, String) {
+    let t = format!("trunk40-{}.gguf", strata_size(m));
+    let s = format!("{t}.prepared.json");
+    (t, s)
+}
+
+/// The size of the file a prepared copy was made from, by its stamp.
+fn made_from(stamp: &Path) -> Option<(u64, String)> {
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(stamp).ok()?).ok()?;
+    Some((v["source"]["size"].as_u64()?, v["source"]["digest"].as_str()?.to_string()))
+}
+
+/// How Strata tells one model file from another (strata_control/prepared_files.py source_identity): its size, and a
+/// SHA-256 of that and its first and last MiB.
+fn identity(file: &Path) -> std::io::Result<(u64, String)> {
+    use sha2::Digest;
+    use std::io::{Read, Seek, SeekFrom};
+    const MIB: u64 = 1 << 20;
+    let mut f = std::fs::File::open(file)?;
+    let size = f.metadata()?.len();
+    let mut h = sha2::Sha256::new();
+    h.update(size.to_string().as_bytes());
+    let mut buf = Vec::new();
+    f.by_ref().take(MIB).read_to_end(&mut buf)?;
+    h.update(&buf);
+    if size > 2 * MIB {
+        buf.clear();
+        f.seek(SeekFrom::Start(size - MIB))?;
+        f.take(MIB).read_to_end(&mut buf)?;
+        h.update(&buf);
+    }
+    Ok((size, h.finalize().iter().map(|b| format!("{b:02x}")).collect()))
+}
+
+/// Before a start: put the prepared copy in order, so Strata neither trips over it nor makes another 26 GB for nothing.
+///
+/// A copy that was being written when the start was stopped is a piece of one. Strata takes it for whole and then can't
+/// read it, on every start from then on, so a piece is removed. Strata's stamp says "version 1" or later beside a copy
+/// it finished. Without that (a piece, or a copy from before there were stamps) the size tells: a whole one is the model
+/// file without its draft layer, 97% of it here. And the copy an earlier Strata made of this very model in the size's folder is moved
+/// to where Strata looks for it now.
+fn tidy_prepared(m: &local_plan::Model, model_file: &Path, data: &Path) -> std::io::Result<()> {
+    let Some((dir, _)) = prepared_dirs(m, data) else { return Ok(()) };
+    let (trunk, stamp) = trunk_names(m);
+    let whole = std::fs::metadata(model_file)?.len();
+    let here = dir.join(&trunk);
+    let finished = |stamp: &Path| std::fs::read_to_string(stamp).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .is_some_and(|v| v["version"].as_u64().unwrap_or(0) >= 1);
+    if !finished(&dir.join(&stamp)) && here.metadata().is_ok_and(|x| x.len() < whole / 10 * 9) {
+        log("removing a prepared copy that was never finished");
+        let _ = std::fs::remove_file(dir.join(&stamp));
+        std::fs::remove_file(&here)?;
+    }
+    let before = dir.parent().map(Path::to_path_buf).unwrap_or_default();
+    if custom_label(m).is_some() && !here.exists() && before.join(&trunk).metadata().is_ok_and(|x| x.len() >= whole / 10 * 9)
+        && made_from(&before.join(&stamp)) == Some(identity(model_file)?)
+    {
+        std::fs::create_dir_all(&dir)?;
+        std::fs::rename(before.join(&trunk), &here)?;
+        std::fs::rename(before.join(&stamp), dir.join(&stamp))?;
+        log("moved the prepared copy to where this Strata looks for it");
+    }
+    Ok(())
+}
+
+/// The prepared files to delete with a model: its folder, or only the files in it when another downloaded model
+/// (`others`) has its own inside, or nothing when one uses the same folder.
+pub fn prepared_to_delete(m: &local_plan::Model, data: &Path, others: &[&local_plan::Model]) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let Some((prepared, pack)) = prepared_dirs(m, data) else { return (vec![], vec![]) };
+    let theirs: Vec<PathBuf> = others.iter().filter(|o| o.id != m.id).filter_map(|o| Some(prepared_dirs(o, data)?.0)).collect();
+    let (mut files, mut dirs) = (vec![], vec![pack]);
+    if theirs.contains(&prepared) {
+        return (files, dirs);
+    }
+    if theirs.iter().any(|t| t.starts_with(&prepared)) {
+        files.extend(std::fs::read_dir(&prepared).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_file()));
+    } else {
+        dirs.push(prepared.clone());
+    }
+    // one an earlier Strata made of this model, not moved yet (tidy_prepared)
+    let (trunk, stamp) = trunk_names(m);
+    let before = prepared.parent().map(Path::to_path_buf).unwrap_or_default();
+    if custom_label(m).is_some() && made_from(&before.join(&stamp)).is_some_and(|(size, _)| size == m.bytes) {
+        files.extend([before.join(trunk), before.join(stamp)]);
+    }
+    (files, dirs)
 }
 
 /// The names a model's files also have for Strata (alias_files), for deleting them with the files.
@@ -257,22 +427,58 @@ pub fn launch_args(model_dir: &Path, model_id: &str, ctx: u32, port: u16, vision
     }
     push(&["--context", &ctx_label(ctx), "--vision", vision.unwrap_or("off"), "--tune", "skip", "--access", "local", "--port", &port.to_string()]);
     push(&["--pool-cores", &pool_cores(o.workers, threads), "--set", &format!("vram-reserve-mib={}", o.vram_reserve_mib)]);
-    // For Qwen4 "--mtp" is only the sidecar: off still drafts, with the head inside the model file (--spec 2). Strata's
-    // own default is the sidecar once it has made one, so it is always said.
-    push(&["--mtp", if o.mtp_sidecar { "on" } else { "off" }]);
+    match o.drafter {
+        // never beside "--mtp off": Strata takes that as no drafter at all and says nothing
+        // 0.5: how sure the drafter has to be to go on guessing (measured on a 3060 Ti; Strata's own is 0.35)
+        "dflash2" => push(&["--drafting", "dflash2", "--set", "draft-conf=0.5"]),
+        // For Qwen4 "--mtp" is only the sidecar: off still drafts, with the head inside the model file (--spec 2). Strata's
+        // own default is the sidecar once it has made one, so it is always said.
+        d => push(&["--mtp", if d == "sidecar" { "on" } else { "off" }]),
+    }
     if !o.kv_mode.is_empty() {
         push(&["--kv", &o.kv_mode]);
     }
     if o.kv_grow {
         push(&["--kv-grow"]);
     }
+    if !o.kv_grow && !o.extra_args.contains("vram-elastic") { // Strata can only do one of the two
+        push(&["--set", "vram-elastic=on"]);
+    }
     push(&["--restart", "--yes", "--no-tui"]);
+    a.extend(memory_sets(&o.extra_args));
     // Whatever else was typed in Settings -> This PC, after Lumilite's own flags so it can be checked against them
     if !o.extra_args.is_empty() {
         a.extend(shell_words(&o.extra_args));
     }
     a
 }
+
+/// How Strata shares this PC's memory (docs/local_models.md, "Memory and conversations").
+///
+/// Left alone, Strata keeps 8 GB of memory free on Windows and applies that to two things at once: whether its copy of
+/// the experts is loaded (without it, words come at 7-37 tokens/s instead of 60), and whether a conversation is kept
+/// when another one comes in. With Q5 on a 48 GB PC the second almost never happened: one 600-token side job (a title,
+/// an approval check) dropped a 45K-token conversation, and the next step read all of it again (34 s, 79 times in one
+/// session's log). So: a smaller floor, a fixed budget for kept conversations, and side jobs that don't take a place.
+pub fn memory_sets(extra_args: &str) -> Vec<String> {
+    [("ram-keep-gib", RAM_KEEP_GIB), ("conversation-cache-mib", KEPT_CONVERSATIONS_MIB), ("conversation-cache-min-free-mib", 2048),
+     ("conversation-cache-slots", 8), ("conversation-cache-min-tokens", SIDE_JOB_TOKENS),
+     // Strata writes the conversations that no longer fit in memory to the disk unless told not to. Chats stay in memory.
+     ("conversation-spill-mib", 0),
+     // the experts on the card in pieces of 128 MB, so the guard can hand some back
+     ("vram-segment-mib", 128)]
+        .iter()
+        // what was typed in Settings -> This PC wins
+        .filter(|(k, _)| !extra_args.contains(k))
+        .flat_map(|(k, v)| ["--set".to_string(), format!("{k}={v}")])
+        .collect()
+}
+/// Memory (GiB) left for Windows and other programs once the experts are loaded.
+const RAM_KEEP_GIB: u32 = 4;
+/// Memory for conversations kept while another one runs. A 45K-token one is about 0.5 GB plus its checkpoints.
+const KEPT_CONVERSATIONS_MIB: u32 = 3072;
+/// A conversation shorter than this isn't kept: reading it again takes about a second.
+const SIDE_JOB_TOKENS: u32 = 1000;
 
 /// Splits a typed argument line the way `strata launch` would have been typed in a shell: runs of whitespace
 /// separate arguments, and `"` or `'` group one (with `\` in front of one of them to keep it literal).
@@ -378,7 +584,7 @@ pub fn install() -> Result<(), String> {
         return Err("Strata is already downloading.".into());
     }
     let e = engine_asset(&b);
-    let total = CONTROL.bytes + e.bytes;
+    let total = download_bytes(e);
     let free = paths::free_bytes(&paths::components_dir());
     // the downloads, their unpacked copies, and the prepared model Strata writes on its first start
     // (of the first file only: the lookup table is read where it is. The biggest Qwen4 variant's, whatever is chosen)
@@ -404,6 +610,41 @@ pub fn install() -> Result<(), String> {
             }
         }
     });
+    Ok(())
+}
+
+/// Everything "Download Strata" fetches: Control, the engine, and the drafter when it isn't here yet.
+fn download_bytes(engine: &Asset) -> u64 {
+    CONTROL.bytes + engine.bytes + if drafter_ready(&crate::local_server::root()) { 0 } else { DRAFTER_BYTES }
+}
+
+/// Fetch the DFlash2 drafter with Strata's own command, which knows the revision and checksums and packs it.
+fn fetch_drafter(on_bytes: &dyn Fn(u64)) -> Result<(), String> {
+    let data = crate::local_server::root();
+    if drafter_ready(&data) {
+        return Ok(());
+    }
+    log("downloading the DFlash2 drafter");
+    let size = local_plan::CATALOG.iter().find(|m| supports(m.id)).map(strata_size).unwrap_or_default();
+    let args: Vec<String> = ["drafting", "fetch", "--family", FAMILY, "--model", &size, "--mode", "dflash2", "--data-dir",
+                             &data.to_string_lossy(), "--output", "jsonl"].iter().map(|s| s.to_string()).collect();
+    let mut c = command(&args);
+    c.env_remove("STRATA_NO_ACQUIRE"); // the one command that may download: the person asked for it
+    let on_out = |t: &str| {
+        for v in t.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
+            if v["event"] == "progress" && v["total"].as_u64().unwrap_or(0) > 1_000_000 {
+                on_bytes(v["done"].as_u64().unwrap_or(0).min(DRAFTER_BYTES));
+            }
+        }
+    };
+    let o = sys::run_capture_live(c, Duration::from_secs(3600), &CANCEL_DL, Some(&on_out)).map_err(|e| e.to_string())?;
+    if o.cancelled {
+        return Err("paused".into());
+    }
+    if o.code != Some(0) || !drafter_ready(&data) {
+        let said = o.stdout.lines().rev().find_map(|l| serde_json::from_str::<Value>(l).ok()?["error"]["message"].as_str().map(str::to_string));
+        return Err(said.or_else(|| last_line(&o.stderr)).unwrap_or_else(|| "the drafter didn't arrive".into()));
+    }
     Ok(())
 }
 
@@ -435,6 +676,12 @@ fn run_install(b: &str) -> Result<(), String> {
     std::fs::write(stamp(), format!("{b} {RELEASE}")).map_err(|e| e.to_string())?;
     let _ = std::fs::remove_dir_all(&dl);
     log(&format!("Strata {RELEASE} ({b}) installed"));
+    // Strata works without it, only slower, so a drafter that can't be had is no failed install
+    match fetch_drafter(&|n| set(base + n)) {
+        Err(e) if e == "paused" => return Err(e),
+        Err(e) => log(&format!("no DFlash2 drafter: {e}")),
+        Ok(()) => {}
+    }
     Ok(())
 }
 
@@ -506,7 +753,11 @@ pub fn start(model_id: &str, ctx: u32, vision: Option<&str>) -> Result<(), Strin
         return Err(format!("{} isn't downloaded yet. Choose llama.cpp as the engine and press \"Download\" first.", m.name));
     }
     let model_dir = crate::local_server::model_dir(m);
-    let o = Opts::from_settings(&settings::load());
+    let mut o = Opts::from_settings(&settings::load());
+    if o.drafter == "dflash2" && !drafter_ready(&crate::local_server::root()) {
+        log("the DFlash2 drafter isn't here: drafting with the model's own head");
+        o.drafter = "builtin";
+    }
     let threads = sys::cpu_threads();
     // the same port as last time when it is free (an app that was pointed at Strata keeps working), else a new one
     let saved = std::fs::read_to_string(run_file()).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok())
@@ -517,6 +768,9 @@ pub fn start(model_id: &str, ctx: u32, vision: Option<&str>) -> Result<(), Strin
         std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map(|a| a.port()).map_err(|e| e.to_string())?
     };
     alias_files(&model_dir, &quant_folder(m), &strata_size(m))?;
+    if let Err(e) = tidy_prepared(m, &crate::local_server::model_file(m), &crate::local_server::root()) {
+        log(&format!("couldn't put the prepared copy in order: {e}"));
+    }
     let args = launch_args(&model_dir, m.id, ctx, port, vision, &o, threads);
     let generation = GEN.fetch_add(1, Ordering::SeqCst) + 1;
     CANCEL_START.store(false, Ordering::Relaxed);
@@ -544,10 +798,23 @@ fn run_launch(generation: u64, args: Vec<String>, port: u16) {
             ST.lock().unwrap().progress = l;
         }
     };
+    choose_engine();
     // the first start prepares a 16 GB copy of the model: give it time
-    let r = sys::run_capture_live(command(&args), Duration::from_secs(1800), &CANCEL_START, Some(&on_out));
+    let launch = || sys::run_capture_live(command(&args), Duration::from_secs(1800), &CANCEL_START, Some(&on_out));
+    #[allow(unused_mut)]
+    let mut r = launch();
     if !current() {
         return;
+    }
+    #[cfg(feature = "lumi")]
+    if own_engine() && !r.as_ref().is_ok_and(|o| o.cancelled || (o.code == Some(0) && loaded(port))) {
+        log(&format!("Lumi's own build didn't start ({}): starting the released engine", r.as_ref().map(|o| last_line(&o.stderr).unwrap_or_default()).unwrap_or_else(|e| e.to_string())));
+        crate::strata_lumi::failed();
+        choose_engine();
+        r = launch();
+        if !current() {
+            return;
+        }
     }
     let mut st = ST.lock().unwrap();
     match r {
@@ -556,6 +823,7 @@ fn run_launch(generation: u64, args: Vec<String>, port: u16) {
             st.phase = "ready";
             st.progress.clear();
             log(&format!("ready on port {port}"));
+            std::thread::spawn(move || guard(generation, port));
         }
         Ok(o) => {
             let said = last_line(&o.stderr).or_else(|| last_line(&o.stdout)).unwrap_or_default();
@@ -600,7 +868,196 @@ pub fn adopt() -> bool {
     }
     *ST.lock().unwrap() = State { phase: "ready", port, model, progress: String::new(), error: String::new(), vision: v["vision"] == true };
     log(&format!("found Strata serving on port {port}"));
+    let generation = GEN.load(Ordering::SeqCst);
+    std::thread::spawn(move || guard(generation, port));
     true
+}
+
+// ---------------------------------------------------------------- making room for other programs
+
+/// What the guard knows of Strata's cache, as its last answer said.
+#[derive(Debug, Default)]
+struct Room {
+    /// Graphics memory free as Strata's own process sees it (Windows gives each program its own figure).
+    own: i64,
+    slots: i64,
+    full: i64,
+    /// Looks in a row at which there was room to grow.
+    wide: u8,
+    /// What was free when Strata had nothing left to give: not asked again until that changes.
+    spent: Option<i64>,
+}
+
+impl Room {
+    /// The `reserve_mib` to ask Strata for so that `keep` MiB of the card stay free, now that `card` are; None: leave it.
+    fn ask(&mut self, card: i64, keep: i64) -> Option<i64> {
+        if self.spent.is_some_and(|c| (card - c).abs() < 128) {
+            return None;
+        }
+        self.spent = None;
+        if card < keep - 64 {
+            self.wide = 0;
+            return Some(self.own + keep - card);
+        }
+        if self.slots < self.full && card > keep + 256 {
+            self.wide += 1;
+            if self.wide >= 3 {
+                self.wide = 0; // whatever left has been gone for three looks
+                return Some((self.own - (card - keep)).max(0));
+            }
+        } else {
+            self.wide = 0;
+        }
+        None
+    }
+
+    /// Strata's answer to it. Returns whether the number of experts on the card changed.
+    fn answered(&mut self, r: &Value, card: i64, keep: i64) -> bool {
+        let was = self.slots;
+        let n = |k: &str| r[k].as_i64().unwrap_or(0);
+        (self.own, self.slots, self.full) = (n("vram_free_mib"), n("expert_slots"), n("expert_slots_full"));
+        if self.slots == was && card < keep - 64 {
+            self.spent = Some(card);
+        }
+        self.slots != was
+    }
+}
+
+/// While Strata runs: look at the card once a second and have Strata hand experts back when a game, Blender or a voice
+/// takes graphics memory, and take them again once it's gone. Strata can resize (POST /v1/vram) but never does so by
+/// itself, and when the card overflows Windows moves its memory out from under it: measured on a 3060 Ti with another
+/// program taking 1.2 GB, 3-9 tokens/s instead of 60, and once the engine stopped altogether. With this, 44-48.
+fn guard(generation: u64, port: u16) {
+    if own_engine() {
+        return; // it looks after this itself, before every request
+    }
+    let keep = Opts::from_settings(&settings::load()).vram_reserve_mib as i64;
+    let ask = |reserve: i64| -> Option<Value> {
+        // waits its turn behind a reply that is being written
+        let mut r = net::post_json(Profile::Model, &format!("http://127.0.0.1:{port}/v1/vram"), &[], &json!({"reserve_mib": reserve})).ok()?;
+        let v: Value = serde_json::from_str(&net::text(&mut r)).ok()?;
+        v["expert_slots"].is_number().then_some(v)
+    };
+    let mut room = Room::default();
+    let mut first = true;
+    while GEN.load(Ordering::SeqCst) == generation {
+        std::thread::sleep(Duration::from_secs(1));
+        let Some(card) = sys::card_free_mb().map(|m| m as i64) else { return };
+        let Some(reserve) = (if first { Some(keep) } else { room.ask(card, keep) }) else { continue };
+        if GEN.load(Ordering::SeqCst) != generation {
+            return;
+        }
+        let was = room.slots;
+        match ask(reserve) {
+            Some(v) => {
+                if room.answered(&v, card, keep) && !first {
+                    log(&format!("{card} MiB of graphics memory were free, keeping {keep}: experts on the card {was} -> {} of {}", room.slots, room.full));
+                }
+                first = false;
+            }
+            // stopping, or an engine that can't resize: try again now and then
+            None => std::thread::sleep(Duration::from_secs(20)),
+        }
+    }
+}
+
+// ---------------------------------------------------------------- the part of a prompt that stays the same
+
+/// The openings of recent requests: what their tools and thinking level were (a hash), and their leading system
+/// messages. Only in memory, never logged or saved: private chats pass through here too.
+struct Opening {
+    kind: u64,
+    system: Vec<String>,
+}
+const OPENINGS_KEPT: usize = 24;
+
+#[derive(Default)]
+struct Seen {
+    openings: Vec<Opening>,
+    /// The last request: its messages after the opening (hashes), and how many characters they were.
+    last: Vec<u64>,
+    last_size: usize,
+}
+static SEEN: LazyLock<Mutex<Seen>> = LazyLock::new(Mutex::default);
+/// A conversation longer than this after its opening (about 3,000 tokens) is worth keeping when another one comes in.
+const LONG: usize = 12_000;
+
+/// How far two openings are the same: every message (None), or up to this many characters of message `i`.
+fn shared(a: &[String], b: &[String]) -> Option<(usize, usize)> {
+    for (i, m) in a.iter().enumerate() {
+        match b.get(i) {
+            Some(n) if n == m => {}
+            Some(n) => return Some((i, m.chars().zip(n.chars()).take_while(|(x, y)| x == y).count())),
+            None => return Some((i, 0)),
+        }
+    }
+    None
+}
+
+/// The request with the end of its fixed part marked (`strata_prefix`) when Strata answers at this address, else None.
+///
+/// Strata can go on from any point it kept, but by itself it keeps one after the tools and one after the newest
+/// message. Lumi's newest message carries background that is gone from it the next time, so nothing after her tools
+/// matched, and every message read her whole prompt again (1.6 s instead of 0.7 for 6,000 tokens). Marked, the
+/// tools and system prompt are read once for each kind of request: her web chat, Discord, this app's own, each apart.
+/// Where only the end differs from an earlier one (Discord, somebody else talking), the mark goes where they part.
+///
+/// One request goes unmarked: the one that leaves a long conversation for another. Strata takes a marked one that goes
+/// on from the shared start for one of many short questions about the same text, and drops what is open: coming back to
+/// 24,000 tokens then took 14-16 s. Unmarked it still goes on from that start, but puts the open conversation aside.
+///
+/// Not for Lumi's own build, which finds these points and keeps the conversation by itself.
+pub fn mark_start(base_url: &str, body: &Value) -> Option<Value> {
+    {
+        let st = ST.lock().unwrap();
+        if st.phase != "ready" || !base_url.contains(&format!(":{}/", st.port)) {
+            return None;
+        }
+    }
+    if body.get("strata_prefix").is_some() || own_engine() {
+        return None;
+    }
+    let mark = start_of(body, &mut SEEN.lock().unwrap())?;
+    let mut marked = body.clone();
+    marked["strata_prefix"] = mark;
+    Some(marked)
+}
+
+fn start_of(body: &Value, seen: &mut Seen) -> Option<Value> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let messages = body["messages"].as_array()?;
+    let system: Vec<String> = messages.iter().take_while(|m| m["role"] == "system").map_while(|m| m["content"].as_str().map(str::to_string)).collect();
+    if system.is_empty() || system.len() >= messages.len() {
+        return None;
+    }
+    // whose request it is: a conversation goes on from messages the last request had (its oldest may have been dropped)
+    let said: Vec<String> = messages[system.len()..].iter().map(|m| m["content"].to_string()).collect();
+    let hashes: Vec<u64> = said.iter().map(|m| {
+        let mut h = DefaultHasher::new();
+        m.hash(&mut h);
+        h.finish()
+    }).collect();
+    let leaves_a_long_one = seen.last_size > LONG && !seen.last.contains(&hashes[0]);
+    (seen.last, seen.last_size) = (hashes, said.iter().map(|m| m.chars().count()).sum());
+    let mut h = DefaultHasher::new();
+    body["tools"].to_string().hash(&mut h);
+    body["chat_template_kwargs"].to_string().hash(&mut h);
+    let kind = h.finish();
+    let size: usize = system.iter().map(|m| m.chars().count()).sum();
+    // the longest start it has in common with another opening of its kind, if that is most of it
+    let part = seen.openings.iter().filter(|o| o.kind == kind).filter_map(|o| shared(&system, &o.system))
+        .max().filter(|(i, n)| *n > 0 && (system[..*i].iter().map(|m| m.chars().count()).sum::<usize>() + n) * 2 > size);
+    let mark = match part {
+        Some((i, n)) => json!({"message": i, "chars": n}),
+        None => json!({"messages": system.len()}),
+    };
+    if !seen.openings.iter().any(|o| o.kind == kind && o.system == system) {
+        if seen.openings.len() >= OPENINGS_KEPT {
+            seen.openings.remove(0);
+        }
+        seen.openings.push(Opening { kind, system });
+    }
+    (!leaves_a_long_one).then_some(mark)
 }
 
 /// The same shape as local_server::status(), plus "engine": "strata" and what it is doing while it starts.
@@ -750,6 +1207,15 @@ pub fn logs() -> Value {
 }
 
 /// For Settings -> This PC: whether Strata can be offered, its settings and limits on this PC.
+#[cfg(feature = "lumi")]
+fn own_build(st: &Value, b: &str) -> Value {
+    if crate::strata_lumi::available(ENGINE_VERSION, b) { json!({"picked": crate::strata_lumi::picked(st), "in_use": own_engine()}) } else { Value::Null }
+}
+#[cfg(not(feature = "lumi"))]
+fn own_build(_: &Value, _: &str) -> Value {
+    Value::Null
+}
+
 pub fn info() -> Value {
     let st = settings::load();
     let o = Opts::from_settings(&st);
@@ -760,13 +1226,17 @@ pub fn info() -> Value {
         "models": local_plan::CATALOG.iter().filter(|m| supports(&m.id)).map(|m| m.id).collect::<Vec<_>>(),
         "engine": settings::s(&st, &["local", "chat", "engine"]),
         "installed": installed(),
-        "download_mb": if b.is_empty() { 0 } else { (CONTROL.bytes + engine_asset(&b).bytes) / 1_048_576 },
+        "download_mb": if b.is_empty() { 0 } else { download_bytes(engine_asset(&b)) / 1_048_576 },
         "install": install_status(),
-        "opts": {"workers": o.workers, "vram_reserve_mib": o.vram_reserve_mib, "mtp_sidecar": o.mtp_sidecar,
+        "opts": {"workers": o.workers, "vram_reserve_mib": o.vram_reserve_mib, "drafter": o.drafter,
                  "kv_mode": o.kv_mode, "kv_grow": o.kv_grow, "extra_args": o.extra_args},
+        "drafter_ready": drafter_ready(&crate::local_server::root()),
+        "default_reserve_mib": DEFAULT_RESERVE_MIB,
         "cores": physical_cores(threads),
         "default_workers": default_workers(threads),
         "release": RELEASE,
+        // Lumi's own build of the engine: null where there's none to choose (always so in the public edition)
+        "own_build": own_build(&st, &b),
     })
 }
 
@@ -801,12 +1271,12 @@ mod tests {
 
     #[test]
     fn launch_arguments() {
-        let o = Opts { workers: 8, vram_reserve_mib: 1024, mtp_sidecar: false, kv_mode: String::new(), kv_grow: false, extra_args: String::new() };
+        let o = Opts { workers: 8, vram_reserve_mib: 1024, drafter: "builtin", kv_mode: String::new(), kv_grow: false, extra_args: String::new() };
         let a = launch_args(Path::new(r"C:\m\UD-IQ3_XXS"), "qwen4-35b-a3b", 131072, 8095, None, &o, 32).join(" ");
         assert!(a.starts_with(r"launch --model-path C:\m\UD-IQ3_XXS --model UD-IQ3_XXS --family qwen4-35b-a3b"), "{a}");
         assert!(a.contains("--context 128k") && a.contains("--port 8095") && a.contains("--access local"), "{a}");
         assert!(a.contains("--pool-cores 2-16:2") && a.contains("--set vram-reserve-mib=1024") && a.contains("--mtp off"), "{a}");
-        assert!(a.ends_with("--restart --yes --no-tui") && a.contains("--vision off"), "{a}");
+        assert!(a.contains("--restart --yes --no-tui") && a.contains("--vision off"), "{a}");
         assert!(!a.contains("--kv"), "{a}");
         // another quant of the same model runs under its own folder name; Q5_K_M under the XL name (its PLE shard
         // is byte-identical, so the engine reads it with the same table)
@@ -824,19 +1294,125 @@ mod tests {
         assert!(!d.join("mmproj-BF16.gguf").with_file_name("mmproj-BF16.gguf.gguf").exists());
         let _ = std::fs::remove_dir_all(&d);
         assert!(q5.starts_with(r"launch --model-path C:\m\UD-Q5_K_M --model UD-Q5_K_XL --family qwen4-35b-a3b"), "{q5}");
-        // someone else's build of the same size: run as that size, under a name of its own
-        let unc = launch_args(Path::new(r"C:\m\u"), "qwen4-35b-a3b-uncensored-q5kxl", 65536, 1, None, &o, 32);
-        assert!(unc.windows(2).any(|w| w[0] == "--save-preset" && w[1] == "qwen4-35b-a3b-uncensored-q5kxl-64k"), "{unc:?}");
+        #[cfg(feature = "lumi")]
+        {
+            // someone else's build of the same size: run as that size, under a name of its own
+            let unc = launch_args(Path::new(r"C:\m\u"), "qwen4-35b-a3b-uncensored-q5kxl", 65536, 1, None, &o, 32);
+            assert!(unc.windows(2).any(|w| w[0] == "--save-preset" && w[1] == "qwen4-35b-a3b-uncensored-q5kxl-64k"), "{unc:?}");
+            assert!(unc.join(" ").contains("--model UD-Q5_K_XL --family qwen4-35b-a3b --custom-label"), "{unc:?}");
+            assert!(unc.contains(&"Qwen4 35B-A3B Uncensored Q5_K_XL".to_string()), "one argument, spaces and all: {unc:?}");
+        }
         assert!(!q5.contains("--save-preset"), "{q5}");
-        assert!(unc.join(" ").contains("--model UD-Q5_K_XL --family qwen4-35b-a3b --custom-label"), "{unc:?}");
-        assert!(unc.contains(&"Qwen4 35B-A3B Uncensored Q5_K_XL".to_string()), "one argument, spaces and all: {unc:?}");
         assert!(!a.contains("--custom-label") && !q5.contains("--custom-label"));
-        let side = launch_args(Path::new("x"), "qwen4-35b-a3b", 16384, 1, Some("cpu"), &Opts { mtp_sidecar: true, ..o.clone() }, 32).join(" ");
+        let side = launch_args(Path::new("x"), "qwen4-35b-a3b", 16384, 1, Some("cpu"), &Opts { drafter: "sidecar", ..o.clone() }, 32).join(" ");
+        let df2 = launch_args(Path::new("x"), "qwen4-35b-a3b", 16384, 1, None, &Opts { drafter: "dflash2", ..o.clone() }, 32).join(" ");
+        assert!(df2.contains("--drafting dflash2 --set draft-conf=0.5") && !df2.contains("--mtp"), "{df2}");
         assert!(side.contains("--context 16k") && side.contains("--mtp on") && side.contains("--vision cpu"), "{side}");
         // the kv settings and the typed line come after Lumilite's own flags
         let kv = Opts { kv_mode: "k8v4".into(), kv_grow: true, extra_args: "--parallel 4".into(), ..o };
         let s2 = launch_args(Path::new("x"), "qwen4-35b-a3b", 16384, 1, None, &kv, 32).join(" ");
-        assert!(s2.contains("--kv k8v4 --kv-grow --restart --yes --no-tui --parallel 4"), "{s2}");
+        assert!(s2.contains("--kv k8v4 --kv-grow --restart --yes --no-tui") && s2.ends_with("--parallel 4"), "{s2}");
+    }
+
+    #[test]
+    fn a_drafter_counts_once_strata_checked_it() {
+        let d = std::env::temp_dir().join(format!("ln-drafter-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(!drafter_ready(&d));
+        std::fs::create_dir_all(d.join("dflash2")).unwrap();
+        let pack = d.join("dflash2").join("qwen4-35b-a3b-dflash2.q4_0-selq4.pack");
+        std::fs::write(&pack, b"x").unwrap();
+        assert!(!drafter_ready(&d), "half a download, or one nobody checked");
+        std::fs::write(pack.with_file_name("qwen4-35b-a3b-dflash2.q4_0-selq4.pack.ok"), b"x").unwrap();
+        assert!(drafter_ready(&d));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_fixed_part_of_a_prompt_is_marked() {
+        let ask = |system: &str, tools: &str, said: &str| json!({"tools": [tools], "messages": [{"role": "system", "content": system}, {"role": "user", "content": said}]});
+        let mut seen = Seen::default();
+        let long = "You are Lumi. ".repeat(40);
+        // the same opening again and again: all of it
+        for said in ["hi", "how are you?"] {
+            assert_eq!(start_of(&ask(&long, "web", said), &mut seen), Some(json!({"messages": 1})));
+        }
+        assert_eq!(seen.openings.len(), 1);
+        // somebody else in the last line: where they part, for both from then on
+        let (ann, bo) = (format!("{long}Talking to Ann"), format!("{long}Talking to Bo"));
+        assert_eq!(start_of(&ask(&ann, "discord", "hi"), &mut seen), Some(json!({"messages": 1})), "another kind of request starts afresh");
+        let both = Some(json!({"message": 0, "chars": long.chars().count() + 11}));
+        assert_eq!(start_of(&ask(&bo, "discord", "hi"), &mut seen), both);
+        assert_eq!(start_of(&ask(&ann, "discord", "again"), &mut seen), both);
+        // two prompts that only begin alike aren't cut there
+        assert_eq!(start_of(&ask(&format!("You are{}", " a cook".repeat(80)), "web", "hi"), &mut seen), Some(json!({"messages": 1})));
+        // characters, not bytes; nothing to mark without a system message or without anything after it
+        assert_eq!(shared(&["Whakat\u{101}ne x".into()], &["Whakat\u{101}ne y".into()]), Some((0, 10)));
+        assert_eq!(start_of(&json!({"messages": [{"role": "user", "content": "hi"}]}), &mut seen), None);
+        assert_eq!(start_of(&json!({"messages": [{"role": "system", "content": "x"}]}), &mut seen), None);
+        for i in 0..60 {
+            start_of(&ask(&format!("{i} {long}"), "web", "hi"), &mut seen);
+        }
+        assert!(seen.openings.len() <= OPENINGS_KEPT);
+    }
+
+    #[test]
+    fn leaving_a_long_conversation_goes_unmarked() {
+        let ask = |said: &[&str]| {
+            let mut m = vec![json!({"role": "system", "content": "You are Lumi."})];
+            m.extend(said.iter().enumerate().map(|(i, t)| json!({"role": if i % 2 == 0 { "user" } else { "assistant" }, "content": t})));
+            json!({"messages": m})
+        };
+        let mut seen = Seen::default();
+        let mark = Some(json!({"messages": 1}));
+        let book = "a long story ".repeat(2000);
+        assert_eq!(start_of(&ask(&["hi"]), &mut seen), mark);
+        assert_eq!(start_of(&ask(&[&book]), &mut seen), mark, "nothing is lost by leaving a short one");
+        assert_eq!(start_of(&ask(&[&book, "I read it", "and?"]), &mut seen), mark, "the same conversation goes on");
+        assert_eq!(start_of(&ask(&["I read it", "and?", "well", "more"]), &mut seen), mark, "its oldest message dropped");
+        start_of(&ask(&[&book]), &mut seen);
+        assert_eq!(start_of(&ask(&["hello"]), &mut seen), None, "the long one is put aside first");
+        assert_eq!(start_of(&ask(&["hello", "hey", "what's new?"]), &mut seen), mark);
+        assert_eq!(start_of(&ask(&[&book, "I read it", "and?"]), &mut seen), mark);
+    }
+
+    #[test]
+    fn only_requests_to_strata_are_marked() {
+        let body = json!({"messages": [{"role": "system", "content": "x"}, {"role": "user", "content": "hi"}]});
+        assert_eq!(mark_start("https://integrate.api.nvidia.com/v1", &body), None);
+        assert_eq!(mark_start("http://127.0.0.1:11434/v1", &body), None);
+    }
+
+    #[test]
+    fn the_guard_makes_room_and_takes_it_back() {
+        let answer = |own: i64, slots: i64| json!({"vram_free_mib": own, "expert_slots": slots, "expert_slots_full": 600});
+        let mut r = Room::default();
+        r.answered(&answer(700, 600), 1500, 640);
+        assert_eq!(r.ask(1500, 640), None, "every expert it has is there already");
+        assert_eq!(r.ask(600, 640), None, "a little under is no reason");
+        // a game takes a gigabyte: what is missing on the card, on top of what Strata itself sees free
+        assert_eq!(r.ask(200, 640), Some(700 + 440));
+        assert!(r.answered(&answer(1140, 420), 200, 640));
+        // it leaves: grown back at the third look in a row, not the first
+        assert_eq!((r.ask(1700, 640), r.ask(1700, 640)), (None, None));
+        assert_eq!(r.ask(1700, 640), Some(1140 - 1060));
+        assert!(r.answered(&answer(640, 600), 1700, 640));
+        // nothing left to give: not asked every second
+        assert!(r.ask(0, 640).is_some());
+        assert!(r.answered(&answer(300, 300), 0, 640));
+        assert!(r.ask(100, 640).is_some());
+        assert!(!r.answered(&answer(300, 300), 100, 640));
+        assert_eq!((r.ask(100, 640), r.ask(150, 640)), (None, None));
+        assert!(r.ask(400, 640).is_some());
+    }
+
+    #[test]
+    fn conversations_are_kept_and_typed_settings_win() {
+        let all = memory_sets("").join(" ");
+        assert!(all.contains("--set ram-keep-gib=4") && all.contains("--set conversation-cache-mib=3072"), "{all}");
+        assert!(all.contains("--set conversation-spill-mib=0"), "chats stay off the disk: {all}");
+        let mine = memory_sets("--set ram-keep-gib=10").join(" ");
+        assert!(!mine.contains("ram-keep-gib") && mine.contains("conversation-cache-mib"), "{mine}");
     }
 
     #[test]
@@ -855,32 +1431,84 @@ mod tests {
         let o = Opts::from_settings(&json!({"local": {"strata": {"workers": 999, "vram_reserve_mib": 1, "mtp_sidecar": true}}}));
         assert!(o.workers < 999 && o.workers >= 1);
         assert_eq!(o.vram_reserve_mib, 512);
-        assert!(o.mtp_sidecar);
+        assert_eq!(o.drafter, "sidecar"); // a setup from before there was a choice
         assert_eq!(o.kv_mode, "");
         assert!(!o.kv_grow);
         assert_eq!(o.extra_args, "");
         let d = Opts::from_settings(&json!({}));
         assert_eq!(d.workers, default_workers(sys::cpu_threads()).min(physical_cores(sys::cpu_threads()).saturating_sub(1).max(1)));
-        assert_eq!(d.vram_reserve_mib, 1024);
-        assert!(!d.mtp_sidecar);
+        assert_eq!(d.vram_reserve_mib, DEFAULT_RESERVE_MIB);
+        assert_eq!(d.drafter, "dflash2");
+        assert_eq!(drafter_of(&json!({"drafter": "builtin", "mtp_sidecar": true})), "builtin");
     }
 
     #[test]
     fn prepared_files_are_found_by_stratas_names() {
         let m = |id| local_plan::model(id).unwrap();
-        let (q5, unc, q3) = (m("qwen4-35b-a3b-q5km"), m("qwen4-35b-a3b-uncensored-q5kxl"), m("qwen4-35b-a3b"));
+        let (q5, q3) = (m("qwen4-35b-a3b-q5km"), m("qwen4-35b-a3b"));
         let d = Path::new("d");
         let (prep, pack) = prepared_dirs(q5, d).unwrap();
         assert_eq!(prep, d.join("models").join(FAMILY).join("prepared").join("UD-Q5_K_XL"));
         assert_eq!(pack, d.join("packs").join("qwen4-35b-a3b-ud-q5_k_xl"));
         // the custom build shares the prepared copy, not the expert table (the name Strata's own run_tag gives)
-        let (prep2, pack2) = prepared_dirs(unc, d).unwrap();
-        assert_eq!(prep2, prep);
-        assert_eq!(pack2, d.join("packs").join("qwen4-35b-a3b-custom-qwen4-35b-a3b-uncensored-q5-k-xl"));
-        assert!(shares_prepared(q5, unc) && !shares_prepared(q5, q3));
+        #[cfg(feature = "lumi")]
+        {
+            let unc = m("qwen4-35b-a3b-uncensored-q5kxl");
+            let (prep2, pack2) = prepared_dirs(unc, d).unwrap();
+            assert_eq!(prep2, prep.join("qwen4-35b-a3b-custom-qwen4-35b-a3b-uncensored-q5-k-xl"), "its own copy, inside the size's folder");
+            assert_eq!(pack2, d.join("packs").join("qwen4-35b-a3b-custom-qwen4-35b-a3b-uncensored-q5-k-xl"));
+        }
         assert!(prepared_dirs(m("bonsai25-27b"), d).is_none());
         assert_eq!(alias_name(q5, "Qwen4-35B-A3B-UD-Q5_K_M-00001-of-00002.gguf").as_deref(), Some("Qwen4-35B-A3B-UD-Q5_K_XL-00001-of-00002.gguf"));
         assert_eq!(alias_name(q3, "Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf"), None);
+    }
+
+    #[test]
+    fn a_prepared_copy_is_put_in_order_before_a_start() {
+        // Strata's own figure for a file (tools: source_identity), worked out with its Python
+        let d = std::env::temp_dir().join(format!("ln-tidy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let file = d.join("model.gguf");
+        std::fs::write(&file, b"abc").unwrap();
+        assert_eq!(identity(&file).unwrap(), (3, "7b0393befdc28ff2a7c5e08fa8a38a4c845da5c600476eb01ae7b865fa344f18".to_string()));
+        std::fs::write(&file, (0..3u32 << 20).map(|i| (i % 251) as u8).collect::<Vec<_>>()).unwrap();
+        assert_eq!(identity(&file).unwrap(), (3 << 20, "f2446c712dab6b39f805c93a6e5e1ee369829f5297ee14a59740bb42bd13f008".to_string()));
+        let whole = 3usize << 20;
+        let q3 = local_plan::model("qwen4-35b-a3b").unwrap();
+        let (dir, _) = prepared_dirs(q3, &d).unwrap();
+        let (trunk, stamp) = trunk_names(q3);
+        std::fs::create_dir_all(&dir).unwrap();
+        // whole: left alone; a piece of one: gone, with the stamp a later start gave it
+        std::fs::write(dir.join(&trunk), vec![1; whole / 100 * 97]).unwrap();
+        tidy_prepared(q3, &file, &d).unwrap();
+        assert!(dir.join(&trunk).is_file());
+        std::fs::write(dir.join(&trunk), vec![1; whole / 3]).unwrap();
+        std::fs::write(dir.join(&stamp), r#"{"tool": "qwen4_split_gguf", "version": 1}"#).unwrap();
+        tidy_prepared(q3, &file, &d).unwrap();
+        assert!(dir.join(&trunk).is_file(), "Strata says it finished this one, however small it is");
+        std::fs::write(dir.join(&stamp), r#"{"tool": "qwen4_split_gguf", "version": 0}"#).unwrap();
+        tidy_prepared(q3, &file, &d).unwrap();
+        assert!(!dir.join(&trunk).exists() && !dir.join(&stamp).exists());
+        #[cfg(feature = "lumi")]
+        {
+            let unc = local_plan::model("qwen4-35b-a3b-uncensored-q5kxl").unwrap();
+            let (dir, _) = prepared_dirs(unc, &d).unwrap();
+            let before = dir.parent().unwrap().to_path_buf();
+            let (trunk, stamp) = trunk_names(unc);
+            std::fs::create_dir_all(&before).unwrap();
+            let put = |digest: &str| {
+                std::fs::write(before.join(&trunk), vec![1; whole / 100 * 97]).unwrap();
+                std::fs::write(before.join(&stamp), json!({"source": {"size": whole, "digest": digest}}).to_string()).unwrap();
+            };
+            put("another model's");
+            tidy_prepared(unc, &file, &d).unwrap();
+            assert!(before.join(&trunk).is_file() && !dir.exists(), "made from another model: not its copy");
+            put(&identity(&file).unwrap().1);
+            tidy_prepared(unc, &file, &d).unwrap();
+            assert!(dir.join(&trunk).is_file() && dir.join(&stamp).is_file() && !before.join(&trunk).exists());
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

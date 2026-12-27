@@ -35,7 +35,7 @@ jobs:
         with:
           key: pi-headless-2204
       - name: Build
-        run: cargo build --release --no-default-features --features headless
+        run: cargo build --release --no-default-features --features headless,lumi
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -61,9 +61,9 @@ jobs:
             printf 'sha256-%s: %s\n' "$d" "$(sha256sum "lumilite-$d.tar.gz" | cut -d' ' -f1)" >> notes.md
             files+=("lumilite-$d.tar.gz")
           done
-          gh release create "pi-$n" "${files[@]}" --title "Lumilite pi build $n" --notes-file notes.md --target "${{ github.sha }}" || {
+          gh release create "pi-$n" "${files[@]}" --title "Lumilite pi build $n" --notes-file notes.md --target "${{ github.sha }}" --latest=false || {
             echo "publish failed (exit $?) -- retrying with set -x for a readable log:"
             set -x
-            gh release create "pi-$n" "${files[@]}" --title "Lumilite pi build $n" --notes-file notes.md --target "${{ github.sha }}"
+            gh release create "pi-$n" "${files[@]}" --title "Lumilite pi build $n" --notes-file notes.md --target "${{ github.sha }}" --latest=false
           }
           # Pi updater: download lumilite from pi-$n, verify the sha256 in the notes, swap it into place, restart the service

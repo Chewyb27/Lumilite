@@ -5,10 +5,12 @@
 # time (scripts/build_zonos3.ps1, about 10 minutes) and reused after that. Run:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build_windows.ps1      (or double-click build.bat)
 # ASCII + CRLF on purpose: Windows PowerShell 5.1 misreads UTF-8 punctuation.
+#   -Lumi            the personal edition (docs/editions.md): dist\Lumilite-Lumi-Setup-<version>.exe
+#                    without it the public edition is built, and checked to have nothing of the personal one in it
 #   -SkipTests       build without running the tests (only for a quick local look)
 #   -SkipInstaller   stop after the app folder
 
-param([switch]$SkipTests, [switch]$SkipInstaller)
+param([switch]$Lumi, [switch]$SkipTests, [switch]$SkipInstaller)
 
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
@@ -22,10 +24,14 @@ $UvVersion = "0.13.7"
 $UvZip = "uv-x86_64-pc-windows-msvc.zip"
 $UvUrl = "https://github.com/astral-sh/uv/releases/download/$UvVersion/$UvZip"
 
+$features = @()
+if ($Lumi) { $features = @("--features", "lumi") }
+Write-Host "==> Edition: $(if ($Lumi) { 'personal (Lumi)' } else { 'public' })"
+
 if (-not $SkipTests) {
     Write-Host "==> Tests first - no build on a red suite"
     $env:LUMINITE_FAKE_KEYRING = "1"
-    & $cargo test --quiet
+    & $cargo test --quiet @features
     if ($LASTEXITCODE -ne 0) { throw "tests failed" }
 }
 
@@ -41,7 +47,7 @@ if ($py) {
 # the exe keeps source paths for crash messages: show the home folder as ~ so no Windows user name is in it
 $env:RUSTFLAGS = "--remap-path-prefix=$($env:USERPROFILE)=~ --remap-path-prefix=$((Get-Location).Path)=."
 Write-Host "==> Building (release)"
-& $cargo build --release
+& $cargo build --release @features
 if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 
 Write-Host "==> uv $UvVersion (bundled as bin\uv.exe)"
@@ -81,6 +87,19 @@ Copy-Item $uvExe "$app\bin\uv.exe"
 New-Item -ItemType Directory -Force "$app\bin\zonos3" | Out-Null
 Copy-Item vendor\zonos3\bin\* "$app\bin\zonos3" -Exclude stamp.txt
 Copy-Item LICENSE, THIRD_PARTY.md, THIRD_PARTY_LICENSES.txt $app
+if ($Lumi) {
+    # her own build of Strata's engine, if it has been published (or made on this PC): without it Strata's own is used
+    & powershell -NoProfile -ExecutionPolicy Bypass -File scripts\strata_lumi.ps1
+    if (Test-Path vendor\strata-lumi\build.json) { Copy-Item -Recurse vendor\strata-lumi "$app\bin\strata-lumi" }
+    Get-Content THIRD_PARTY.lumi.md -Encoding UTF8 | Add-Content "$app\THIRD_PARTY.md" -Encoding UTF8
+} else {
+    Remove-Item "$app\static\lumi_link.js"
+    # nothing of the personal edition may be in the public one: its switch, its server's header, its model
+    $exe = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes((Resolve-Path "$app\Lumilite.exe")))
+    foreach ($mark in "LUMINITE_LUMI_LINK", "X-Lumi-Passcode", "lumi-link", "strata-lumi", "Uncensored") {
+        if ($exe.Contains($mark)) { throw "the public edition has '$mark' in it" }
+    }
+}
 Get-ChildItem -Recurse "$app\engines" -Filter "__pycache__" | Remove-Item -Recurse -Force
 $mb = [math]::Round(((Get-ChildItem -Recurse $app | Measure-Object Length -Sum).Sum / 1MB), 1)
 $exeMb = [math]::Round((Get-Item "$app\Lumilite.exe").Length / 1MB, 1)
@@ -99,7 +118,8 @@ if (-not $iscc) {
 $version = ((Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value)
 # a CI build carries its build number (LUMINITE_BUILD): 0.1.0.42, so each published installer is newer than the last
 if ($env:LUMINITE_BUILD) { $version = "$version.$($env:LUMINITE_BUILD)" }
-& $iscc "/DAppVersion=$version" /Qp installer\Lumilite.iss
+$out = if ($Lumi) { "Lumilite-Lumi-Setup" } else { "Lumilite-Setup" }
+& $iscc "/DAppVersion=$version" "/DOutName=$out" /Qp installer\Lumilite.iss
 if ($LASTEXITCODE -ne 0) { throw "installer failed" }
-Write-Host "==> Done: dist\Lumilite-Setup-$version.exe  (this one file is what people download)"
+Write-Host "==> Done: dist\$out-$version.exe  (this one file is what people download)"
 Write-Host "    Unsigned builds make SmartScreen ask on first run (More info -> Run anyway)."

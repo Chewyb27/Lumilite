@@ -135,6 +135,7 @@ enum Out {
     /// A turn's events from this index on, as server-sent events (turn_stream).
     Turn(std::sync::Arc<turns::Turn>, usize),
     /// Lumi's body as it moves (lumi_link.rs)
+    #[cfg(feature = "lumi")]
     LumiPose,
 }
 
@@ -232,6 +233,7 @@ fn respond(req: Request, path: &str, out: Out) {
             turn_stream(req, &turn, from);
             Ok(())
         }
+        #[cfg(feature = "lumi")]
         Out::LumiPose => {
             crate::lumi_link::pose_stream(req, &security_headers(path));
             Ok(())
@@ -363,10 +365,14 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
         }
         (Post, ["provider", "test"]) => ok(provider_test()),
         // ------------------------------------------------ Lumi (lumi_link.rs; dormant without its switch)
+        #[cfg(feature = "lumi")]
         (_, ["lumi-link", ..]) if !crate::lumi_link::enabled() => return Err(err(404, "not found")),
+        #[cfg(feature = "lumi")]
         (Get, ["lumi-link"]) => ok(crate::lumi_link::status(&settings::load())),
         // this PC's model for the Pi (model_share.rs): on/off, and the token to copy (only when asked for)
+        #[cfg(feature = "lumi")]
         (Get, ["model-share"]) => ok(crate::model_share::status(false)),
+        #[cfg(feature = "lumi")]
         (Post, ["model-share"]) => {
             let b = read_json(req)?;
             if let Some(on) = b["enabled"].as_bool() {
@@ -379,7 +385,9 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
             ok(crate::model_share::status(b["reveal"].as_bool().unwrap_or(false)))
         }
         // the Pi: where the PC's model is, and whether it's in use now
+        #[cfg(feature = "lumi")]
         (Get, ["pc-model"]) => ok(crate::model_share::pc_status(&settings::load())),
+        #[cfg(feature = "lumi")]
         (Post, ["pc-model"]) => {
             let b = read_json(req)?;
             let url = b["url"].as_str().unwrap_or("").trim().trim_end_matches('/').to_string();
@@ -389,18 +397,22 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
             settings::update(&json!({"pc_model": {"url": url}})).map_err(bad)?;
             ok(crate::model_share::pc_status(&settings::load()))
         }
+        #[cfg(feature = "lumi")]
         (Post, ["lumi-link"]) => {
             let b = read_json(req)?;
             let id = crate::lumi_link::setup(b["url"].as_str().unwrap_or(""), b["passcode"].as_str().unwrap_or("")).map_err(bad)?;
             let fetched = crate::lumi_link::refresh_avatar(&id);
             ok(json!({"character": id, "avatar": fetched.as_ref().map(|_| "ok").unwrap_or_else(|e| e.as_str()), "list": characters::list()}))
         }
+        #[cfg(feature = "lumi")]
         (Post, ["lumi-link", "avatar"]) => {
             let id = paths::active_character();
             ok(json!({"changed": crate::lumi_link::refresh_avatar(&id).map_err(bad)?}))
         }
+        #[cfg(feature = "lumi")]
         (Get, ["lumi-link", "pose"]) => Out::LumiPose,
         // what she may do here (Delegate, Host, what tasks may do); turning Host off here also takes the model back
+        #[cfg(feature = "lumi")]
         (Post, ["lumi-link", "share"]) => {
             let b = read_json(req)?;
             let level = match b["task_level"].as_str() {
@@ -415,6 +427,7 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
             }
             ok(crate::lumi_link::status(&settings::load()))
         }
+        #[cfg(feature = "lumi")]
         (Post, ["lumi-link", "take-back"]) => {
             crate::lumi_link::host::take_back();
             ok(crate::lumi_link::status(&settings::load()))
@@ -873,6 +886,7 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
         }
         // ------------------------------------------------ the mind map
         // Lumi's own map comes from her server while she's the active character (lumi_link.rs)
+        #[cfg(feature = "lumi")]
         (Get, ["mind", what @ ("nodes" | "graph" | "events")]) if crate::lumi_link::is_linked(&settings::load()) => {
             let since = q.get("since").map(|v| format!("since={}", v.parse::<u64>().unwrap_or(0))).unwrap_or_default();
             match crate::lumi_link::mind(&settings::load(), what, &since) {
@@ -881,20 +895,17 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
                 None => err(404, "not found"),
             }
         }
-        (Get, ["mind", "search"]) => {
+        #[cfg(feature = "lumi")]
+        (Get, ["mind", "search"]) if crate::lumi_link::is_linked(&settings::load()) => {
             let words = q.get("q").map(String::as_str).unwrap_or("");
-            let st = settings::load();
-            if crate::lumi_link::is_linked(&st) {
-                let query = format!("q={}", url::form_urlencoded::byte_serialize(words.as_bytes()).collect::<String>());
-                match crate::lumi_link::mind(&st, "search", &query) {
-                    Some(Ok(v)) => ok(v),
-                    Some(Err(e)) => err(502, e),
-                    None => err(404, "not found"),
-                }
-            } else {
-                ok(mindviz::search(words))
+            let query = format!("q={}", url::form_urlencoded::byte_serialize(words.as_bytes()).collect::<String>());
+            match crate::lumi_link::mind(&settings::load(), "search", &query) {
+                Some(Ok(v)) => ok(v),
+                Some(Err(e)) => err(502, e),
+                None => err(404, "not found"),
             }
         }
+        (Get, ["mind", "search"]) => ok(mindviz::search(q.get("q").map(String::as_str).unwrap_or(""))),
         (Get, ["mind", "nodes"]) => ok(mindviz::nodes()),
         (Get, ["mind", "graph"]) => ok(mindviz::graph()),
         (Get, ["mind", "events"]) => ok(events::since(q.get("since").and_then(|v| v.parse().ok()).unwrap_or(0), 200)),
@@ -1220,6 +1231,7 @@ pub fn state() -> Value {
         // where keys live: "windows" (Credential Manager) or "files" (the Pi: root-placed, read-only to the app)
         "key_store": if cfg!(windows) { "windows" } else { "files" },
         "lumi_link": crate::lumi_link::status(&st),
+        "edition": crate::update::EDITION,
         "think": llm::think_choices(&st),
         // the model Lumilite runs itself (Settings -> This PC): provider.model stays empty for it, so the top bar
         // names it from here

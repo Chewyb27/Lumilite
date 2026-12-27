@@ -38,7 +38,7 @@ const TABS = [
   ["storage", "Storage", (el, st) => f.storageForm(el, st)],
   ["about", "About", (el, st) => {
     el.innerHTML = `
-      <h3>Lumilite ${esc(st.version)}${+st.build ? ` · build ${esc(st.build)}` : " · built on this PC"}</h3>
+      <h3>Lumilite ${st.edition === "lumi" ? "for Lumi " : ""}${esc(st.version)}${+st.build ? ` · build ${esc(st.build)}` : " · built on this PC"}</h3>
       <div class="update-box local">
         <div class="row"><b>Updates</b><div class="spacer"></div><button class="primary u-check">Check for updates</button></div>
         <div class="u-status hint">Each push to main is built and published; this checks for a newer build.</div>

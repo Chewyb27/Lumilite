@@ -10,6 +10,10 @@
 #ifndef AppVersion
   #define AppVersion "0.0.0"
 #endif
+; the personal edition is Lumilite-Lumi-Setup; both install to the same place, so one can replace the other
+#ifndef OutName
+  #define OutName "Lumilite-Setup"
+#endif
 
 [Setup]
 AppId={{6B0C1B0E-3A5C-4E0B-9C55-1D0F7C2E9A41}
@@ -27,7 +31,7 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\dist
-OutputBaseFilename=Lumilite-Setup-{#AppVersion}
+OutputBaseFilename={#OutName}-{#AppVersion}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
@@ -52,6 +56,9 @@ Source: "..\dist\Lumilite\*"; DestDir: "{app}"; Flags: recursesubdirs createalls
 [InstallDelete]
 ; upgrading an install from before the rename (Lumi-Nite): its exe and shortcuts give way to Lumilite's
 Type: files; Name: "{app}\Lumi-Nite.exe"
+; what only the personal edition has, when the public one goes over it (the personal one puts them back)
+Type: files; Name: "{app}\static\lumi_link.js"
+Type: filesandordirs; Name: "{app}\bin\strata-lumi"
 Type: files; Name: "{group}\Lumi-Nite.lnk"
 Type: files; Name: "{group}\Uninstall Lumi-Nite.lnk"
 Type: files; Name: "{userdesktop}\Lumi-Nite.lnk"

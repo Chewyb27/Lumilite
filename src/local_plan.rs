@@ -254,6 +254,8 @@ pub const CATALOG: &[Model] = &[
         mtp_mib: 930.0,       // measured: +930 MiB on the card with 2 drafts
         mtp_experts_mib: 392.0, // +538 once its experts are in memory too
     },
+    // personal editions only: the public one doesn't offer it (docs/editions.md)
+    #[cfg(feature = "lumi")]
     Model {
         id: "qwen4-35b-a3b-uncensored-q5kxl",
         name: "Qwen4 35B-A3B Uncensored · Q5_K_XL",

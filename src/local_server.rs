@@ -276,12 +276,9 @@ fn belongings(m: &local_plan::Model, data: &Path, others: &[&local_plan::Model])
         add(main.with_file_name(name));
     }
     let mut dirs = vec![];
-    if let Some((prepared, pack)) = strata::prepared_dirs(m, data) {
-        if !others.iter().any(|o| o.id != m.id && strata::shares_prepared(m, o)) {
-            dirs.push(prepared);
-        }
-        dirs.push(pack);
-    }
+    let (made, made_dirs) = strata::prepared_to_delete(m, data, others);
+    files.extend(made);
+    dirs.extend(made_dirs);
     (files.into_iter().filter(|p| p.is_file()).collect(), dirs.into_iter().filter(|p| p.is_dir()).collect())
 }
 
@@ -887,7 +884,7 @@ pub fn autostart() {
         let cfg = Config::from_settings(&st);
         // A cloud brain loads nothing here, even if a model is still named in the setup.
         let wanted = if cfg.local_chat {
-            local_plan::model(&cfg.model).filter(|m| model_installed(m) && server_exe().is_file())
+            local_plan::model(&cfg.model).filter(|m| model_installed(m) && (server_exe().is_file() || strata::wanted(&st, m.id)))
         } else {
             None
         };
@@ -1128,6 +1125,7 @@ mod tests {
         assert!(RUN.lock().unwrap().is_none());
     }
 
+    #[cfg(feature = "lumi")] // needs two models that share a prepared copy
     #[test]
     fn deleting_a_model_takes_its_files_and_nothing_else() {
         let d = std::env::temp_dir().join(format!("ln-delete-{}", std::process::id()));
@@ -1148,20 +1146,24 @@ mod tests {
         let prepared = put("models/qwen4-35b-a3b/prepared/UD-Q5_K_XL/trunk.gguf");
         let pack = put("packs/qwen4-35b-a3b-ud-q5_k_xl/dense.bin");
         let other = put("models/Qwen4-35B-A3B-Uncensored-UD-Q5_K_XL/qwen4-35b-a3b-UD-Q5_K_XL-00001-of-00002.gguf");
+        let others_own = put("models/qwen4-35b-a3b/prepared/UD-Q5_K_XL/qwen4-35b-a3b-custom-qwen4-35b-a3b-uncensored-q5-k-xl/trunk.gguf");
         let flat = put("models/Ternary-Bonsai-2.5-27B-PTQ1_0.gguf");
 
-        // the other Q5 model is here too: the prepared copy they share stays; the second name isn't counted twice
-        assert_eq!(disk_bytes(q5, &d, &[q5, unc]), 4 * 5);
+        // the other Q5 model is here too: its prepared copy, inside this one's folder, stays; the second name isn't
+        // counted twice
+        assert_eq!(disk_bytes(q5, &d, &[q5, unc]), 4 * 6);
         delete_files(q5, &d, &[q5, unc]).unwrap();
         assert!(!main.exists() && !main.with_file_name("Qwen4-35B-A3B-UD-Q5_K_XL-00001-of-00002.gguf").exists() && !pack.exists());
         assert!(notes.is_file(), "a file that isn't the model's stays, and so does its folder");
         assert_eq!(std::fs::read_dir(notes.parent().unwrap()).unwrap().count(), 1);
-        assert!(prepared.is_file() && other.is_file() && flat.is_file());
+        assert!(!prepared.exists() && others_own.is_file() && other.is_file() && flat.is_file());
         assert_eq!(disk_bytes(q5, &d, &[unc]), 0);
 
-        // the last model that uses the prepared copy takes it along, and its own empty folder goes
+        // a copy of it that an earlier Strata left in the size's folder goes too, and so does its own empty folder
+        let earlier = put("models/qwen4-35b-a3b/prepared/UD-Q5_K_XL/trunk40-UD-Q5_K_XL.gguf");
+        std::fs::write(earlier.with_file_name("trunk40-UD-Q5_K_XL.gguf.prepared.json"), json!({"source": {"size": unc.bytes, "digest": "d"}}).to_string()).unwrap();
         delete_files(unc, &d, &[unc]).unwrap();
-        assert!(!prepared.exists() && !other.parent().unwrap().exists());
+        assert!(!others_own.exists() && !earlier.exists() && !other.parent().unwrap().exists());
 
         // a model straight in the models folder: the folder itself stays
         delete_files(bonsai, &d, &[bonsai]).unwrap();
@@ -1172,11 +1174,14 @@ mod tests {
 
     #[test]
     fn a_flat_repo_gets_its_own_folder() {
-        let m = local_plan::model("qwen4-35b-a3b-uncensored-q5kxl").unwrap();
-        let dir = models_dir().join("Qwen4-35B-A3B-Uncensored-UD-Q5_K_XL");
-        assert_eq!(model_dir(m), dir);
-        assert_eq!(extra_file(m).unwrap().parent().unwrap(), dir);
-        assert_eq!(vision_path(m).unwrap(), dir.join("mmproj-BF16.gguf"));
+        #[cfg(feature = "lumi")]
+        {
+            let m = local_plan::model("qwen4-35b-a3b-uncensored-q5kxl").unwrap();
+            let dir = models_dir().join("Qwen4-35B-A3B-Uncensored-UD-Q5_K_XL");
+            assert_eq!(model_dir(m), dir);
+            assert_eq!(extra_file(m).unwrap().parent().unwrap(), dir);
+            assert_eq!(vision_path(m).unwrap(), dir.join("mmproj-BF16.gguf"));
+        }
         // a repo with folders keeps its own paths
         assert_eq!(model_dir(local_plan::model("qwen4-35b-a3b").unwrap()), models_dir().join("UD-IQ3_XXS"));
         // no two models share a file, so one is never taken for another

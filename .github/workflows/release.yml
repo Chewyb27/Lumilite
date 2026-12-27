@@ -1,4 +1,5 @@
-# Every push to main: tests, the installer, and a release "build-<n>" that Lumilite's in-app updater finds
+# Every push to main: tests, the installers of both Windows editions (docs/editions.md), and their releases:
+# "build-<n>", the public one, and "lumi-<n>", the personal one, each found by its own edition's in-app updater
 # (Settings -> About -> Check for updates; src/update.rs). The notes carry the installer's SHA-256, which the app
 # checks before running it, and the commits since the last build.
 name: Build and release
@@ -43,17 +44,26 @@ jobs:
           if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup --no-progress -y }
       - name: Test and build
         shell: pwsh
-        run: ./scripts/build_windows.ps1
+        run: |
+          ./scripts/build_windows.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./scripts/build_windows.ps1 -Lumi
       - name: Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $setup = Get-ChildItem dist\Lumilite-Setup-*.exe | Select-Object -First 1
-          $sha = (Get-FileHash $setup.FullName -Algorithm SHA256).Hash.ToLower()
           $prev = git tag --list "build-*" --sort=-v:refname | Select-Object -First 1
           $range = if ($prev) { "$prev..HEAD" } else { "HEAD~20..HEAD" }
           $commits = git log $range --no-merges --format="- %s (%h)"
-          $notes = @("Build $env:LUMINITE_BUILD from $($env:GITHUB_SHA.Substring(0,7)).", "", "What's new:") + $commits + @("", "sha256: $sha")
-          $notes -join "`n" | Out-File -Encoding utf8 notes.md
-          gh release create "build-$env:LUMINITE_BUILD" $setup.FullName --title "Lumilite build $env:LUMINITE_BUILD" --notes-file notes.md --target $env:GITHUB_SHA --latest
+          function Publish-Edition($tag, $title, $file, $flag) {
+            $setup = Get-ChildItem $file | Select-Object -First 1
+            $sha = (Get-FileHash $setup.FullName -Algorithm SHA256).Hash.ToLower()
+            $notes = @("Build $env:LUMINITE_BUILD from $($env:GITHUB_SHA.Substring(0,7)).", "", "What's new:") + $commits + @("", "sha256: $sha")
+            $notes -join "`n" | Out-File -Encoding utf8 notes.md
+            gh release create $tag $setup.FullName --title $title --notes-file notes.md --target $env:GITHUB_SHA $flag
+            if ($LASTEXITCODE) { throw "couldn't publish $tag" }
+          }
+          # the public one last and marked latest: that is what the public edition's updater and the download page show
+          Publish-Edition "lumi-$env:LUMINITE_BUILD" "Lumilite personal build $env:LUMINITE_BUILD" "dist\Lumilite-Lumi-Setup-*.exe" "--prerelease"
+          Publish-Edition "build-$env:LUMINITE_BUILD" "Lumilite build $env:LUMINITE_BUILD" "dist\Lumilite-Setup-*.exe" "--latest"

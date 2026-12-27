@@ -142,6 +142,9 @@ pub fn serve(id: String, body: Value) {
         // her thinking level, asked in plain words, in the shape this model takes (its reasoning streams back as
         // reasoning_content, with everything else, chunk by chunk)
         crate::llm::Client::new("local", &url, &model, "").shape_thinking(&mut body);
+        if let Some(marked) = crate::strata::mark_start(&url, &body) {
+            body = marked;
+        }
         let streaming = body["stream"].as_bool().unwrap_or(false);
         let r = match net::post_json(net::Profile::Model, &format!("{url}/chat/completions"), &[], &body) {
             Ok(r) => r,

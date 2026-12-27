@@ -24,7 +24,9 @@ const SPEECH = [["auto", "Automatic", "On the card when there's room left, else 
 const LOADS = [["auto", "Auto"], ["low_ram", "Low RAM"], ["mmap", "Memory-mapped"]];
 const ENGINES = [["llama", "llama.cpp", "Lumilite's usual engine. Uses the settings above (where it runs, how much stays in memory)."],
   ["strata", "Strata", "Keeps the experts read most on the card and runs the rest on the processor with its own kernels: about 3× faster on a mid-range card. It places the model itself."]];
-const RESERVES = [[512, "0.5 GB"], [1024, "1 GB (recommended)"], [1536, "1.5 GB"], [2048, "2 GB"]];
+const RESERVES = [[512, "0.5 GB"], [640, "0.6 GB (recommended)"], [1024, "1 GB"], [1536, "1.5 GB"], [2048, "2 GB"]];
+// what guesses the next words for the model to check (strata.rs DRAFTERS)
+const DRAFTERS = [["dflash2", "DFlash2 (recommended)"], ["builtin", "The model's own"], ["sidecar", "Strata's MTP sidecar"]];
 // Strata's conversation-memory formats (strata launch --kv); "" is Strata's own choice (int8 today)
 const KVS = [["", "Strata's default (int8)"], ["int8", "int8"], ["q4_0", "q4_0 — half the memory"], ["k8v4", "k8v4"], ["fp16", "fp16"]];
 
@@ -34,8 +36,8 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
     model: saved.chat?.model || "", device: saved.chat?.device || "gpu", ctx: saved.chat?.ctx || 16384,
     cache: saved.chat?.cache || "q4_0", offload: saved.chat?.offload ?? 0, speech: saved.speech?.device || "auto",
     load: saved.chat?.load || "auto", engine: saved.chat?.engine || "llama", vision: saved.chat?.vision ?? false, stopOnExit: saved.stop_on_exit ?? true,
-    strata: { workers: saved.strata?.workers ?? null, vram_reserve_mib: saved.strata?.vram_reserve_mib ?? 1024, mtp_sidecar: saved.strata?.mtp_sidecar ?? false,
-      kv_mode: saved.strata?.kv_mode || "", kv_grow: saved.strata?.kv_grow ?? false, extra_args: saved.strata?.extra_args || "" },
+    strata: { workers: saved.strata?.workers ?? null, vram_reserve_mib: saved.strata?.vram_reserve_mib ?? 640, drafter: saved.strata?.drafter || (saved.strata?.mtp_sidecar ? "sidecar" : "dflash2"),
+      kv_mode: saved.strata?.kv_mode || "", kv_grow: saved.strata?.kv_grow ?? false, extra_args: saved.strata?.extra_args || "", build: saved.strata?.build || "" },
   };
   const voiceOn = st.settings.voice?.engine === "chatterbox";
   let plan = null, alt = {}, seq = 0, timer = null, poll = null, dirty = false, fitOffload = false, monTimer = null, showLog = false;
@@ -182,13 +184,20 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
           <span class="hint">The experts not on the card are worked on by this many cores, one a core. More is a little faster but
             loads the processor's power circuits (VRMs) hard: with all ${S.cores} working, one PC froze outright. ${S.default_workers} is the
             default here and was as fast in practice.</span></label>
+        ${S.own_build ? `<label class="field"><span>Engine build</span><select class="lc-build">
+          <option value="" ${cfg.strata.build !== "official" ? "selected" : ""}>Lumi's own build (recommended)</option>
+          <option value="official" ${cfg.strata.build === "official" ? "selected" : ""}>The released Strata</option></select>
+          <span class="hint">Lumi's build is Strata made for this card and for how she and Lumilite use it: going back to a long
+            conversation takes about a second. If it ever fails to start, the released one is used.</span></label>` : ""}
         <label class="field"><span>Graphics memory kept free</span><select class="lc-reserve">
           ${RESERVES.map(([v, t]) => `<option value="${v}" ${+so.vram_reserve_mib === v ? "selected" : ""}>${t}</option>`).join("")}</select>
           <span class="hint">Left for Windows, the display and other programs. Less leaves more of the experts on the card (faster);
-            below 1 GB Windows may start moving graphics memory to RAM.</span></label>
-        <label class="row hint"><input type="checkbox" class="lc-mtp" ${so.mtp_sidecar ? "checked" : ""}> Draft with Strata's MTP sidecar
-          instead of the model's own MTP head (3 words ahead instead of 2, but about 1 GB more graphics memory: on an 8 GB card
-          that pushed experts off the card and was slower)</label>
+            if games or Blender run beside it, 1 GB or more keeps Windows from moving graphics memory to RAM.</span></label>
+        <label class="field"><span>Guessing ahead</span><select class="lc-drafter">
+          ${DRAFTERS.map(([v, t]) => `<option value="${v}" ${so.drafter === v ? "selected" : ""}>${t}</option>`).join("")}</select>
+          <span class="hint">Something small guesses the next words and the model checks them, so replies come faster and stay the
+            model's own. DFlash2 guesses up to 6 ahead for 0.4 GB of graphics memory${S.drafter_ready ? "" : " (0.8 GB to download with Strata; until it's here the model's own is used)"}.
+            The model's own guesses 2 ahead for next to nothing; the sidecar 3 ahead for about 1 GB.</span></label>
         <label class="field"><span>Conversation memory format</span><select class="lc-kv">
           ${KVS.map(([v, t]) => `<option value="${v}" ${(so.kv_mode || "") === v ? "selected" : ""}>${t}</option>`).join("")}</select>
           <span class="hint">How the conversation it keeps is stored (<code>--kv</code>). q4_0 uses less memory than the
@@ -246,7 +255,8 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
     const w = q(box, ".lc-workers");
     w?.addEventListener("input", () => { cfg.strata.workers = +w.value; q(box, ".lc-w").textContent = `${w.value} of ${S.cores} cores`; dirty = true; });
     q(box, ".lc-reserve")?.addEventListener("change", (e) => { cfg.strata.vram_reserve_mib = +e.target.value; dirty = true; });
-    q(box, ".lc-mtp")?.addEventListener("change", (e) => { cfg.strata.mtp_sidecar = e.target.checked; dirty = true; });
+    q(box, ".lc-build")?.addEventListener("change", (e) => { cfg.strata.build = e.target.value; dirty = true; });
+    q(box, ".lc-drafter")?.addEventListener("change", (e) => { cfg.strata.drafter = e.target.value; dirty = true; });
     q(box, ".lc-kv")?.addEventListener("change", (e) => { cfg.strata.kv_mode = e.target.value; dirty = true; });
     q(box, ".lc-kvgrow")?.addEventListener("change", (e) => { cfg.strata.kv_grow = e.target.checked; dirty = true; });
     q(box, ".lc-args")?.addEventListener("input", (e) => { cfg.strata.extra_args = e.target.value; dirty = true; });

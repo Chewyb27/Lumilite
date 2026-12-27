@@ -30,23 +30,28 @@ mod local_models;
 mod local_plan;
 mod local_server;
 mod lsp;
+#[cfg_attr(not(feature = "lumi"), path = "off/lumi_link.rs")]
 mod lumi_link;
 mod mcp;
 mod mind_store;
 mod mind_layout;
 mod mindviz;
 mod model_fetch;
+#[cfg_attr(not(feature = "lumi"), path = "off/model_share.rs")]
 mod model_share;
 mod net;
 mod paths;
 mod persona;
 mod reflect;
+#[cfg(feature = "lumi")]
 mod pi;
 mod server;
 mod settings;
 mod shots;
 mod storage;
 mod strata;
+#[cfg(feature = "lumi")]
+mod strata_lumi;
 mod sys;
 mod sysmon;
 mod think;
@@ -96,6 +101,7 @@ fn main() {
         }
     };
     let _ = port;
+    #[cfg(feature = "lumi")]
     model_share::apply();   // this PC's model for the Pi, if sharing is on
     let url = format!("http://{}/#t={}", server::host(), *server::TOKEN);
     let st = settings::load();
@@ -105,6 +111,7 @@ fn main() {
     // the model on this PC first (if one is set up and there's room for it), then the speech engine, both in the
     // background, so the first reply isn't kept waiting and speech never takes the card the model needs
     local_server::autostart();
+    #[cfg(feature = "lumi")]
     lumi_link::socket::start(); // her link (dormant without LUMINITE_LUMI_LINK=1)
 
     // the headless build (the Pi) never opens a window: the server is the whole app

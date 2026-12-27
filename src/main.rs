@@ -151,6 +151,12 @@ fn main() {
             ));
         }
     }
+    close_down();
+}
+
+/// Ends everything this app started. Called while the window is closing: the window's event loop never returns
+/// (it ends the process itself), so nothing after `window::run` happens when it did open.
+fn close_down() {
     discord::stop();
     voice::shutdown();
     local_server::shutdown();
@@ -240,10 +246,11 @@ mod window {
             match event {
                 Event::UserEvent(Some(title)) => window.set_title(&title),
                 Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
+                    // out of sight first: stopping the model can take some seconds
+                    window.set_visible(false);
                     browser::shutdown();
                     webview.take();
-                    crate::discord::stop();
-                    crate::voice::shutdown();
+                    crate::close_down();
                     *control_flow = ControlFlow::Exit;
                 }
                 _ => {}

@@ -122,7 +122,10 @@ fn pump<S: std::io::Read + std::io::Write>(sock: &mut tungstenite::WebSocket<S>,
         while let Ok(frame) = rx.try_recv() {
             sock.send(tungstenite::Message::Text(frame.into())).map_err(|e| e.to_string())?;
         }
-        let p = presence();
+        let mut p = presence();
+        if host::catch_up(p["model"]["running"] == true, p["allow"]["host"] == true) {
+            p = presence();
+        }
         let key = p.to_string();
         if key != last_presence || last_sent.elapsed() >= PRESENCE_EVERY {
             let mut p = p;
@@ -161,7 +164,11 @@ fn handle(v: Value) {
 fn request(v: &Value) -> Result<Value, String> {
     let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
     match v["op"].as_str().unwrap_or("") {
-        "mode" => host::apply_mode(&s("mode"), &s("when")),
+        "mode" => {
+            let before = mode();
+            // when it can't be done she leaves the switch where it was, so what's remembered here stays too
+            host::apply_mode(&s("mode"), &s("when")).inspect_err(|_| *MODE.lock().unwrap() = before)
+        }
         "model" => model(&s("action")),
         "task.start" => delegate::start(&s("task_id"), &s("task"), &s("title"), &s("workspace")),
         "task.tell" => delegate::tell(&s("task_id"), &s("message")),

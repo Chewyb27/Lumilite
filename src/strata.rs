@@ -838,6 +838,9 @@ fn run_launch(generation: u64, args: Vec<String>, port: u16) {
     }
 }
 
+/// How long stopping it may take.
+const STOP_SECS: u64 = 90;
+
 /// Stop Strata if Lumilite started it (or found it running). Waits until it has stopped.
 pub fn stop() {
     let was = ST.lock().unwrap().phase;
@@ -846,8 +849,13 @@ pub fn stop() {
     }
     GEN.fetch_add(1, Ordering::SeqCst);
     CANCEL_START.store(true, Ordering::Relaxed);
+    // a Lumilite opened meanwhile waits for this (adopt) instead of using an engine that is about to go
+    if let Some(mut v) = read_run() {
+        v["stopping"] = json!(now_secs());
+        let _ = std::fs::write(run_file(), v.to_string());
+    }
     if installed() {
-        let o = sys::run_capture(command(&["launch".into(), "--stop".into()]), Duration::from_secs(90));
+        let o = sys::run_capture(command(&["launch".into(), "--stop".into()]), Duration::from_secs(STOP_SECS));
         log(&format!("stopped: {}", o.map(|o| last_line(&o.stdout).unwrap_or_default()).unwrap_or_else(|e| e.to_string())));
     }
     let _ = std::fs::remove_file(run_file());
@@ -857,9 +865,30 @@ pub fn stop() {
     st.error.clear();
 }
 
-/// At launch: a Strata still serving from the last session (Lumilite closed without stopping it) is used again.
+fn read_run() -> Option<Value> {
+    serde_json::from_str(&std::fs::read_to_string(run_file()).ok()?).ok()
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// Whether the Strata in run.json is being stopped right now. The mark counts for as long as a stop may take, so one
+/// left behind by an app that was ended halfway holds nobody up for good.
+fn being_stopped(run: &Value, now: u64) -> bool {
+    run["stopping"].as_u64().is_some_and(|t| now < t + STOP_SECS + 5)
+}
+
+/// At launch: a Strata still serving from the last session (Lumilite closed without stopping it) is used again. One
+/// that the closing app is still stopping isn't: this waits until it's gone.
 pub fn adopt() -> bool {
-    let Some(v) = std::fs::read_to_string(run_file()).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { return false };
+    let v = loop {
+        let Some(v) = read_run() else { return false };
+        if !being_stopped(&v, now_secs()) {
+            break v;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    };
     let port = v["port"].as_u64().unwrap_or(0) as u16;
     let model = local_plan::CATALOG.iter().find(|m| m.id == v["model"].as_str().unwrap_or("")).map(|m| m.id).unwrap_or("qwen4-35b-a3b");
     if !loaded(port) {
@@ -1248,6 +1277,15 @@ pub fn shutdown() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_engine_on_its_way_out_is_waited_for() {
+        let run = json!({"port": 1, "model": "qwen4-35b-a3b"});
+        assert!(!being_stopped(&run, 1000));
+        let run = json!({"port": 1, "stopping": 1000});
+        assert!(being_stopped(&run, 1000) && being_stopped(&run, 1000 + STOP_SECS));
+        assert!(!being_stopped(&run, 1000 + STOP_SECS + 5)); // the app that was stopping it never finished
+    }
 
     #[test]
     fn workers_default_to_half_the_cores_and_at_most_eight() {

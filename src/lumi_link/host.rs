@@ -60,8 +60,8 @@ pub fn apply_mode(mode: &str, when: &str) -> Result<Value, String> {
         set("off");
         return Err("Lending this PC's model to Lumi is switched off in Lumilite's settings (Lumi page).".into());
     }
-    if local_server::endpoint().is_none() {
-        set("off");
+    if local_server::status()["state"] != "ready" {
+        set("off"); // catch_up lends it once it's there, if the switch says so
         return Err("The model on this PC isn't running.".into());
     }
     let busy = own_running();
@@ -91,10 +91,20 @@ pub fn apply_mode(mode: &str, when: &str) -> Result<Value, String> {
     Ok(json!({"hosting": "waiting"}))
 }
 
+/// Her server says where the switch stands once, on connecting. After a start that is before the model has loaded, so
+/// "host" can't be done yet: this does it as soon as it can. True when that changed something.
+pub fn catch_up(model_ready: bool, shared: bool) -> bool {
+    due(&socket::mode(), &state(), model_ready, shared) && apply_mode("host", "now").is_ok()
+}
+
+fn due(mode: &str, hosting: &str, model_ready: bool, shared: bool) -> bool {
+    mode == "host" && hosting == "off" && model_ready && shared
+}
+
 /// The user takes the model back here (the banner's button): her server moves the switch to Side by side.
 pub fn take_back() {
+    *socket::MODE.lock().unwrap() = "side_by_side".into(); // first, or catch_up would lend it straight out again
     set("off");
-    *socket::MODE.lock().unwrap() = "side_by_side".into();
     send(json!({"type": "mode", "mode": "side_by_side"}));
 }
 
@@ -173,4 +183,29 @@ pub fn serve(id: String, body: Value) {
         }
         end(None)
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_model_is_lent_once_it_has_loaded_and_only_if_the_switch_says_so() {
+        assert!(!due("host", "off", false, true)); // still loading
+        assert!(due("host", "off", true, true)); // there it is
+        assert!(!due("host", "active", true, true));
+        assert!(!due("host", "waiting", true, true)); // an own turn is finishing first
+        assert!(!due("side_by_side", "off", true, true));
+        assert!(!due("host", "off", true, false)); // sharing is off here
+    }
+
+    #[test]
+    fn a_switch_that_comes_too_early_is_remembered_and_taking_it_back_forgets_it() {
+        // no model runs in a test
+        assert!(apply_mode("host", "now").is_err());
+        assert_eq!((socket::mode().as_str(), state().as_str()), ("host", "off"));
+        take_back();
+        assert_eq!(socket::mode(), "side_by_side");
+        assert!(!catch_up(true, true));
+    }
 }

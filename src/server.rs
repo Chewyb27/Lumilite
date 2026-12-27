@@ -487,7 +487,8 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
             sys::command(&un).spawn().map_err(|e| err(500, e.to_string()))?;
             std::thread::spawn(|| {
                 std::thread::sleep(std::time::Duration::from_millis(500));
-                voice::shutdown();
+                crate::strata::shutdown(); // even when it's set to outlive the app: its files are going
+                crate::close_down();
                 std::process::exit(0);
             });
             ok(json!({"ok": true}))

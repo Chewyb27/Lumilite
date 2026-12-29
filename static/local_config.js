@@ -37,7 +37,7 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
     cache: saved.chat?.cache || "q4_0", offload: saved.chat?.offload ?? 0, speech: saved.speech?.device || "auto",
     load: saved.chat?.load || "auto", engine: saved.chat?.engine || "llama", vision: saved.chat?.vision ?? false, stopOnExit: saved.stop_on_exit ?? true,
     strata: { workers: saved.strata?.workers ?? null, vram_reserve_mib: saved.strata?.vram_reserve_mib ?? 640, drafter: saved.strata?.drafter || (saved.strata?.mtp_sidecar ? "sidecar" : "dflash2"),
-      kv_mode: saved.strata?.kv_mode || "", kv_grow: saved.strata?.kv_grow ?? false, extra_args: saved.strata?.extra_args || "", build: saved.strata?.build || "" },
+      kv_mode: saved.strata?.kv_mode || "", kv_grow: saved.strata?.kv_grow ?? false, one_pass: saved.strata?.one_pass ?? false, extra_args: saved.strata?.extra_args || "", build: saved.strata?.build || "" },
   };
   const voiceOn = st.settings.voice?.engine === "chatterbox";
   let plan = null, alt = {}, seq = 0, timer = null, poll = null, dirty = false, fitOffload = false, monTimer = null, showLog = false;
@@ -188,7 +188,10 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
           <option value="" ${cfg.strata.build !== "official" ? "selected" : ""}>Lumi's own build (recommended)</option>
           <option value="official" ${cfg.strata.build === "official" ? "selected" : ""}>The released Strata</option></select>
           <span class="hint">Lumi's build is Strata made for this card and for how she and Lumilite use it: going back to a long
-            conversation takes about a second. If it ever fails to start, the released one is used.</span></label>` : ""}
+            conversation takes about a second. If it ever fails to start, the released one is used.</span></label>
+        <label class="row hint lc-onepass-row" ${cfg.strata.build === "official" ? "hidden" : ""}><input type="checkbox" class="lc-onepass" ${so.one_pass ? "checked" : ""}> Read
+          shorter prompts faster: 1,000 to 4,000 tokens are read about 20 to 70% faster. Answers can be worded differently than
+          with this off; a test on 160 texts found no loss of quality</label>` : ""}
         <label class="field"><span>Graphics memory kept free</span><select class="lc-reserve">
           ${RESERVES.map(([v, t]) => `<option value="${v}" ${+so.vram_reserve_mib === v ? "selected" : ""}>${t}</option>`).join("")}</select>
           <span class="hint">Left for Windows, the display and other programs. Less leaves more of the experts on the card (faster);
@@ -255,9 +258,10 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
     const w = q(box, ".lc-workers");
     w?.addEventListener("input", () => { cfg.strata.workers = +w.value; q(box, ".lc-w").textContent = `${w.value} of ${S.cores} cores`; dirty = true; });
     q(box, ".lc-reserve")?.addEventListener("change", (e) => { cfg.strata.vram_reserve_mib = +e.target.value; dirty = true; });
-    q(box, ".lc-build")?.addEventListener("change", (e) => { cfg.strata.build = e.target.value; dirty = true; });
+    q(box, ".lc-build")?.addEventListener("change", (e) => { cfg.strata.build = e.target.value; q(box, ".lc-onepass-row").hidden = cfg.strata.build === "official"; dirty = true; });
     q(box, ".lc-drafter")?.addEventListener("change", (e) => { cfg.strata.drafter = e.target.value; dirty = true; });
     q(box, ".lc-kv")?.addEventListener("change", (e) => { cfg.strata.kv_mode = e.target.value; dirty = true; });
+    q(box, ".lc-onepass")?.addEventListener("change", (e) => { cfg.strata.one_pass = e.target.checked; dirty = true; });
     q(box, ".lc-kvgrow")?.addEventListener("change", (e) => { cfg.strata.kv_grow = e.target.checked; dirty = true; });
     q(box, ".lc-args")?.addEventListener("input", (e) => { cfg.strata.extra_args = e.target.value; dirty = true; });
     q(box, ".lc-exit")?.addEventListener("change", (e) => { cfg.stopOnExit = e.target.checked; changed(false); });

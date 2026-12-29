@@ -158,6 +158,8 @@ pub struct Opts {
     pub kv_mode: String,
     /// Allocate the conversation memory as it grows (`--kv-grow`, a flag with no value).
     pub kv_grow: bool,
+    /// Lumi's own build only: short and middling prompts are read in one pass too (READ_IN_ONE_PASS).
+    pub one_pass: bool,
     /// Extra launch arguments typed in Settings -> This PC, appended to the command (for flags Lumilite has no control for).
     pub extra_args: String,
 }
@@ -205,6 +207,12 @@ pub const DEFAULT_RESERVE_MIB: u32 = 640;
 /// What the drafter is to download (RadixArk/Qwen4-35B-A3B-Dflash2, Apache-2.0; pinned and checked by Strata itself).
 const DRAFTER_BYTES: u64 = 790_000_000;
 
+/// The switch in Lumi's build of the engine that has prompts from this many tokens read in one pass over the layers, as it
+/// reads long ones anyway: 1K-4K tokens 20-70% faster on a 3060 Ti. The processor takes no share of the experts then, so
+/// answers can be worded differently; 160 texts read both ways showed no loss of quality (2026-12-29). The released engine
+/// doesn't know it and ignores it.
+const READ_IN_ONE_PASS: (&str, &str) = ("STRATA_PREFILL_ONE_PASS", "200");
+
 impl Opts {
     pub fn from_settings(st: &Value) -> Opts {
         let s = &st["local"]["strata"];
@@ -216,6 +224,7 @@ impl Opts {
             drafter: drafter_of(s),
             kv_mode: s["kv_mode"].as_str().unwrap_or("").trim().to_string(),
             kv_grow: s["kv_grow"].as_bool().unwrap_or(false),
+            one_pass: s["one_pass"].as_bool().unwrap_or(false),
             extra_args: s["extra_args"].as_str().unwrap_or("").trim().to_string(),
         }
     }
@@ -778,7 +787,7 @@ pub fn start(model_id: &str, ctx: u32, vision: Option<&str>) -> Result<(), Strin
     let _ = std::fs::write(run_file(), json!({"port": port, "model": m.id, "vision": vision.is_some()}).to_string());
     let _ = std::fs::write(launch_log(), format!("$ strata {}\n", args.join(" ")));
     log(&format!("starting: strata {}", args.join(" ")));
-    std::thread::spawn(move || run_launch(generation, args, port));
+    std::thread::spawn(move || run_launch(generation, args, port, o.one_pass));
     Ok(())
 }
 
@@ -787,7 +796,7 @@ fn last_line(text: &str) -> Option<String> {
     text.split(['\r', '\n']).map(str::trim).filter(|l| !l.is_empty()).last().map(|l| l.chars().take(160).collect())
 }
 
-fn run_launch(generation: u64, args: Vec<String>, port: u16) {
+fn run_launch(generation: u64, args: Vec<String>, port: u16, one_pass: bool) {
     let current = || GEN.load(Ordering::SeqCst) == generation;
     let on_out = |t: &str| {
         use std::io::Write;
@@ -800,7 +809,15 @@ fn run_launch(generation: u64, args: Vec<String>, port: u16) {
     };
     choose_engine();
     // the first start prepares a 16 GB copy of the model: give it time
-    let launch = || sys::run_capture_live(command(&args), Duration::from_secs(1800), &CANCEL_START, Some(&on_out));
+    let launch_command = || {
+        let mut c = command(&args);
+        c.env_remove(READ_IN_ONE_PASS.0);
+        if one_pass {
+            c.env(READ_IN_ONE_PASS.0, READ_IN_ONE_PASS.1);
+        }
+        c
+    };
+    let launch = || sys::run_capture_live(launch_command(), Duration::from_secs(1800), &CANCEL_START, Some(&on_out));
     #[allow(unused_mut)]
     let mut r = launch();
     if !current() {
@@ -1258,7 +1275,7 @@ pub fn info() -> Value {
         "download_mb": if b.is_empty() { 0 } else { download_bytes(engine_asset(&b)) / 1_048_576 },
         "install": install_status(),
         "opts": {"workers": o.workers, "vram_reserve_mib": o.vram_reserve_mib, "drafter": o.drafter,
-                 "kv_mode": o.kv_mode, "kv_grow": o.kv_grow, "extra_args": o.extra_args},
+                 "kv_mode": o.kv_mode, "kv_grow": o.kv_grow, "one_pass": o.one_pass, "extra_args": o.extra_args},
         "drafter_ready": drafter_ready(&crate::local_server::root()),
         "default_reserve_mib": DEFAULT_RESERVE_MIB,
         "cores": physical_cores(threads),
@@ -1309,7 +1326,7 @@ mod tests {
 
     #[test]
     fn launch_arguments() {
-        let o = Opts { workers: 8, vram_reserve_mib: 1024, drafter: "builtin", kv_mode: String::new(), kv_grow: false, extra_args: String::new() };
+        let o = Opts { workers: 8, vram_reserve_mib: 1024, drafter: "builtin", kv_mode: String::new(), kv_grow: false, one_pass: false, extra_args: String::new() };
         let a = launch_args(Path::new(r"C:\m\UD-IQ3_XXS"), "qwen4-35b-a3b", 131072, 8095, None, &o, 32).join(" ");
         assert!(a.starts_with(r"launch --model-path C:\m\UD-IQ3_XXS --model UD-IQ3_XXS --family qwen4-35b-a3b"), "{a}");
         assert!(a.contains("--context 128k") && a.contains("--port 8095") && a.contains("--access local"), "{a}");
@@ -1472,6 +1489,8 @@ mod tests {
         assert_eq!(o.drafter, "sidecar"); // a setup from before there was a choice
         assert_eq!(o.kv_mode, "");
         assert!(!o.kv_grow);
+        assert!(!o.one_pass); // answers stay the engine's own unless it is asked for
+        assert!(Opts::from_settings(&json!({"local": {"strata": {"one_pass": true}}})).one_pass);
         assert_eq!(o.extra_args, "");
         let d = Opts::from_settings(&json!({}));
         assert_eq!(d.workers, default_workers(sys::cpu_threads()).min(physical_cores(sys::cpu_threads()).saturating_sub(1).max(1)));

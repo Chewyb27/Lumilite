@@ -248,6 +248,9 @@ fn validate(st: &Value) -> Result<(), String> {
     if !l["strata"]["kv_grow"].is_null() && !l["strata"]["kv_grow"].is_boolean() {
         return Err("local.strata.kv_grow must be true or false".into());
     }
+    if !l["strata"]["one_pass"].is_null() && !l["strata"]["one_pass"].is_boolean() {
+        return Err("local.strata.one_pass must be true or false".into());
+    }
     if let Some(e) = l["strata"]["extra_args"].as_str() {
         if e.len() > 512 {
             return Err("local.strata.extra_args is too long (512 characters at most)".into());

@@ -1,9 +1,9 @@
 {
-    "release":  "strata-lumi-1",
+    "release":  "strata-lumi-2",
     "version":  "0.1.94",
     "cards":  [
                   "8.6"
               ],
-    "bytes":  66793472,
-    "sha256":  "3ade41d3da1401805f8bf41df82df6ab6dd49530042d9f72b9e1d2685bdc0b1e"
+    "bytes":  66837504,
+    "sha256":  "f63e38df3390809efddae0f462afdcdfbc070568adfb306316476f05d5c60f3b"
 }

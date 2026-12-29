@@ -1458,10 +1458,12 @@ fn builtin(text: &str, st: &Value, recalled: &[Value], emit: &Emit, images: &[Va
             approx_now: context_tokens + out.content.len() / 4,
             guessed_new: unread, real_total: out.prompt_total, real_new: out.prompt_new,
             server_tps: out.prompt_per_s, first_token_ms: first_token.get() });
-        // this answer's speed: the server's own measurement when it gives one (llama.cpp), else what was counted
+        // this answer's speeds. Writing: the server's own measurement when it gives one (llama.cpp), else what was
+        // counted. Reading: only when the server measured it, as the wait for a cloud model is mostly not reading.
         if let Some(tps) = out.tokens_per_s.or_else(|| speed.average()) {
             last_tps = Some((tps * 10.0).round() / 10.0);
-            emit(json!({"type": "rate", "tps": last_tps, "final": true, "exact": out.tokens_per_s.is_some()}));
+            emit(json!({"type": "rate", "tps": last_tps, "final": true, "exact": out.tokens_per_s.is_some(),
+                        "read_tps": out.prompt_per_s.map(f64::round), "read_tokens": out.prompt_new}));
         }
         if !out.model.is_empty() {
             answered = out.model.clone();

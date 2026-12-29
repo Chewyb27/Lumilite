@@ -4,6 +4,20 @@
 
 import { get, post, toast } from "./api.js";
 
+// The speeds beside the meter, in tokens per second: `write` for the answer, `read` for the last text of some size the
+// model read anew ({tps, tokens}; null: none yet). `local`: the server measures its reading, so say when it has yet to.
+export function speedText({ write, read, final, exact, local }) {
+  const num = (v) => (v >= 100 ? Math.round(v).toLocaleString("en-US") : v.toFixed(1));
+  const text = (read ? `Read ${num(read.tps)} · ` : local ? "Read – · " : "") + (read || local ? "Write " : "") + `${num(write)} tok/s`;
+  const reading = read
+    ? `Reading: ${num(read.tps)} tokens per second, the last time it read ${read.tokens.toLocaleString("en-US")} new tokens (measured by the model server).`
+    : local ? "Reading: shown once the model reads at least 256 new tokens. What it still remembers isn't read again." : "";
+  const writing = final
+    ? `Writing: the last answer came at ${num(write)} tokens per second${exact ? " (measured by the model server)" : " (estimated from what streamed in)"}.`
+    : `Writing: about ${num(write)} tokens per second right now.`;
+  return { text, title: reading ? `${reading}\n${writing}` : writing };
+}
+
 const fmt = (n) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 100000 ? 0 : 1)}K` : String(n));
 
 export function createContextMeter(root, { isBusy }) {
@@ -44,18 +58,22 @@ export function createContextMeter(root, { isBusy }) {
     draw();
   });
 
-  // How fast the model writes, in tokens per second: live while it streams, then the last answer's average
-  // (agent.rs Speed, "rate" events; exact when the local server measured it itself).
+  // How fast the model reads and writes. Writing is live while it streams, then the last answer's average; reading comes
+  // with the end of an answer (agent.rs "rate" events; exact when the local server measured it itself).
   const speedEl = root.querySelector(".ctx-speed");
-  function speed(tps, final = false, exact = false) {
-    if (!speedEl || !(tps > 0)) return;
-    const n = tps >= 100 ? Math.round(tps) : tps.toFixed(1);
+  let read = null, local = false;
+  function speed(ev) {
+    if (!speedEl || !(ev.tps > 0)) return;
+    if (ev.final) {
+      local = !!ev.exact;
+      if (ev.read_tps > 0) read = { tps: ev.read_tps, tokens: ev.read_tokens || 0 };
+      else if (!local) read = null;       // another model answered: the old one's reading speed says nothing about it
+    }
+    const t = speedText({ write: ev.tps, read, final: !!ev.final, exact: !!ev.exact, local });
     speedEl.hidden = false;
-    speedEl.textContent = `${n} tok/s`;
-    speedEl.classList.toggle("live", !final);
-    speedEl.title = final
-      ? `The last answer came at ${n} tokens per second${exact ? " (measured by the model server)" : " (estimated from what streamed in)"}.`
-      : `Writing at about ${n} tokens per second right now.`;
+    speedEl.textContent = t.text;
+    speedEl.title = t.title;
+    speedEl.classList.toggle("live", !ev.final);
   }
 
   return {

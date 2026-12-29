@@ -822,7 +822,7 @@ async function followTurn(open, { text = "", files = [], replay = false, pending
           if (!live) { live = true; voice = $(".speak").checked ? speechFeeder() : null; scrollDown(); }
           break;
         case "rate":
-          ctxMeter.speed(ev.tps, ev.final, ev.exact);
+          ctxMeter.speed(ev);
           tasks.rate(ev.tps);
           break;
         case "cmd_output":

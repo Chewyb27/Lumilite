@@ -784,10 +784,11 @@ pub fn start(model_id: &str, ctx: u32, vision: Option<&str>) -> Result<(), Strin
     let generation = GEN.fetch_add(1, Ordering::SeqCst) + 1;
     CANCEL_START.store(false, Ordering::Relaxed);
     *ST.lock().unwrap() = State { phase: "starting", port, model: m.id, progress: "Starting Strata…".into(), error: String::new(), vision: vision.is_some() };
-    let _ = std::fs::write(run_file(), json!({"port": port, "model": m.id, "vision": vision.is_some()}).to_string());
+    let stop_first = reads_otherwise(read_run().as_ref(), o.one_pass);
+    let _ = std::fs::write(run_file(), json!({"port": port, "model": m.id, "vision": vision.is_some(), "one_pass": o.one_pass}).to_string());
     let _ = std::fs::write(launch_log(), format!("$ strata {}\n", args.join(" ")));
     log(&format!("starting: strata {}", args.join(" ")));
-    std::thread::spawn(move || run_launch(generation, args, port, o.one_pass));
+    std::thread::spawn(move || run_launch(generation, args, port, o.one_pass, stop_first));
     Ok(())
 }
 
@@ -796,7 +797,13 @@ fn last_line(text: &str) -> Option<String> {
     text.split(['\r', '\n']).map(str::trim).filter(|l| !l.is_empty()).last().map(|l| l.chars().take(160).collect())
 }
 
-fn run_launch(generation: u64, args: Vec<String>, port: u16, one_pass: bool) {
+/// Whether the Strata in run.json was started with the other READ_IN_ONE_PASS (or it doesn't say). `strata launch
+/// --restart` compares only its own arguments, so it would leave that one running and the choice would do nothing.
+fn reads_otherwise(run: Option<&Value>, one_pass: bool) -> bool {
+    run.is_some_and(|v| v["one_pass"].as_bool() != Some(one_pass))
+}
+
+fn run_launch(generation: u64, args: Vec<String>, port: u16, one_pass: bool, stop_first: bool) {
     let current = || GEN.load(Ordering::SeqCst) == generation;
     let on_out = |t: &str| {
         use std::io::Write;
@@ -807,6 +814,13 @@ fn run_launch(generation: u64, args: Vec<String>, port: u16, one_pass: bool) {
             ST.lock().unwrap().progress = l;
         }
     };
+    if stop_first {
+        let o = sys::run_capture(command(&["launch".into(), "--stop".into()]), Duration::from_secs(STOP_SECS));
+        log(&format!("stopped, to change how prompts are read: {}", o.map(|o| last_line(&o.stdout).unwrap_or_default()).unwrap_or_else(|e| e.to_string())));
+        if !current() {
+            return;
+        }
+    }
     choose_engine();
     // the first start prepares a 16 GB copy of the model: give it time
     let launch_command = || {
@@ -1489,6 +1503,10 @@ mod tests {
         assert_eq!(o.drafter, "sidecar"); // a setup from before there was a choice
         assert_eq!(o.kv_mode, "");
         assert!(!o.kv_grow);
+        assert!(!reads_otherwise(None, true)); // nothing running: nothing to stop
+        assert!(reads_otherwise(Some(&json!({"port": 1, "one_pass": false})), true));
+        assert!(!reads_otherwise(Some(&json!({"port": 1, "one_pass": true})), true));
+        assert!(reads_otherwise(Some(&json!({"port": 1})), false)); // started by a Lumilite that didn't note it
         assert!(!o.one_pass); // answers stay the engine's own unless it is asked for
         assert!(Opts::from_settings(&json!({"local": {"strata": {"one_pass": true}}})).one_pass);
         assert_eq!(o.extra_args, "");

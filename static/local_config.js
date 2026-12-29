@@ -190,7 +190,8 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
           <span class="hint">Lumi's build is Strata made for this card and for how she and Lumilite use it: going back to a long
             conversation takes about a second. If it ever fails to start, the released one is used.</span></label>
         <label class="row hint lc-onepass-row" ${cfg.strata.build === "official" ? "hidden" : ""}><input type="checkbox" class="lc-onepass" ${so.one_pass ? "checked" : ""}> Read
-          shorter prompts faster: 1,000 to 4,000 tokens are read about 20 to 70% faster. Answers can be worded differently than
+          shorter prompts faster: in timed chats a new chat's first message was read about a quarter sooner and follow-ups of
+          500 to 1,500 tokens slightly sooner; longer follow-ups gained nothing. Answers can be worded differently than
           with this off; a test on 160 texts found no loss of quality</label>` : ""}
         <label class="field"><span>Graphics memory kept free</span><select class="lc-reserve">
           ${RESERVES.map(([v, t]) => `<option value="${v}" ${+so.vram_reserve_mib === v ? "selected" : ""}>${t}</option>`).join("")}</select>

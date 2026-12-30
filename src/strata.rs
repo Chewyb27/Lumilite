@@ -5,7 +5,7 @@
 //! 112K tokens in the context (2026-12-10).
 //!
 //! What gets installed: Strata's Control (its `strata` command, with a Python of its own) and one engine package,
-//! both from the project's GitHub release, pinned here by size and SHA-256, into components\strata. Nothing else of
+//! both from the project's GitHub releases, pinned here by size and SHA-256, into components\strata. Nothing else of
 //! Strata's is used: no installer, no updater (STRATA_UPDATE_CHECK=0), no downloads of its own (STRATA_NO_ACQUIRE=1).
 //! On the first start Strata writes a prepared copy of the model (about 16.4 GB) next to the model files.
 //!
@@ -26,24 +26,30 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
+/// Control's release. It runs newer engines too, so it stays behind on purpose: from v0.2.45 on it tells model files
+/// apart by a checksum of the whole file, so it would write the prepared copies (26 GB) again and read the model
+/// through at every start.
 const RELEASE: &str = "v0.2.42";
-/// The version of the engine package in that release: its folder is named after it. Only what gets downloaded: Strata
+/// The engine package's release and version: its folder is named after the version. Only what gets downloaded: Strata
 /// fetches newer ones itself at a start and removes the oldest, so what is installed is looked up (released_engine).
-const ENGINE_VERSION: &str = "0.1.94";
+/// Lumi's own build (scripts/strata_lumi.json) takes its libraries from this same version.
+const ENGINE_RELEASE: &str = "v0.2.45";
+const ENGINE_VERSION: &str = "0.1.97";
 
 struct Asset {
+    release: &'static str,
     name: &'static str,
     bytes: u64,
     sha256: &'static str,
 }
 
-const CONTROL: Asset = Asset { name: "strata-control-0.1.94-windows-x86_64.zip", bytes: 65_528_637,
+const CONTROL: Asset = Asset { release: RELEASE, name: "strata-control-0.1.94-windows-x86_64.zip", bytes: 65_528_637,
                                sha256: "2563b53eba1749e26c483614ba6e139c57328044668b54806899ec9eb6886bcd" };
 /// CUDA 13 needs an NVIDIA driver of 580.65 or newer (the package's own minimum); older ones get the CUDA 12 build.
-const ENGINE_CUDA13: Asset = Asset { name: "strata-q4-lite-0.1.94-windows-x86_64-cuda-cuda13.tar.gz", bytes: 562_298_760,
-                                     sha256: "1ddfdc56695495cb02139b012265db36c18d21075e40e9cc6b4ca95b60034451" };
-const ENGINE_CUDA12: Asset = Asset { name: "strata-q4-lite-0.1.94-windows-x86_64-cuda-cuda12.tar.gz", bytes: 897_530_248,
-                                     sha256: "4200544aaef46b9e4d78bda8d009ee45d5b27ef7a0c440228ad6e711e1bb5e3d" };
+const ENGINE_CUDA13: Asset = Asset { release: ENGINE_RELEASE, name: "strata-q4-lite-0.1.97-windows-x86_64-cuda-cuda13.tar.gz", bytes: 698_015_380,
+                                     sha256: "9f12d783314c5b22b24a09bd3399d56f12bcc6e2a28fcf00f2ff84807d131953" };
+const ENGINE_CUDA12: Asset = Asset { release: ENGINE_RELEASE, name: "strata-q4-lite-0.1.97-windows-x86_64-cuda-cuda12.tar.gz", bytes: 1_196_967_881,
+                                     sha256: "701b6703f7b18d057d29ee6666c78139088c61153a64d60634166fc9f6b14bcf" };
 /// The folder Control looks in for the q4-lite engine package (strata_control/shape_engine.py).
 const ENGINE_DIR: &str = "shapes/q4_lite/engine";
 
@@ -690,7 +696,7 @@ fn run_install(b: &str) -> Result<(), String> {
     let mut base = 0;
     for a in [&CONTROL, e] {
         log(&format!("downloading {}", a.name));
-        let url = format!("https://github.com/Niko1221/Strata/releases/download/{RELEASE}/{}", a.name);
+        let url = format!("https://github.com/Niko1221/Strata/releases/download/{}/{}", a.release, a.name);
         let info = FileInfo { name: a.name.into(), size: a.bytes, sha256: Some(a.sha256.into()) };
         let b0 = base;
         model_fetch::fetch(&url, &dl.join(a.name), &info, &|n| set(b0 + n), &|l| log(l), &CANCEL_DL)?;
@@ -710,7 +716,7 @@ fn run_install(b: &str) -> Result<(), String> {
     }
     std::fs::write(stamp(), format!("{b} {RELEASE}")).map_err(|e| e.to_string())?;
     let _ = std::fs::remove_dir_all(&dl);
-    log(&format!("Strata {RELEASE} ({b}) installed"));
+    log(&format!("Strata {RELEASE} with engine {ENGINE_VERSION} ({b}) installed"));
     // Strata works without it, only slower, so a drafter that can't be had is no failed install
     match fetch_drafter(&|n| set(base + n)) {
         Err(e) if e == "paused" => return Err(e),
@@ -1324,6 +1330,7 @@ pub fn info() -> Value {
         "cores": physical_cores(threads),
         "default_workers": default_workers(threads),
         "release": RELEASE,
+        "engine_version": ENGINE_VERSION,
         // the newest released engine here, which Strata may have fetched itself since
         "released_engine": released_engine(&components().join(ENGINE_DIR), &b).and_then(|n| n.split('-').next().map(str::to_string)),
         // Lumi's own build of the engine: null where there's none to choose (always so in the public edition)
@@ -1675,5 +1682,11 @@ mod tests {
             assert_eq!(a.sha256.len(), 64);
             assert!(a.bytes > 10_000_000);
         }
+        for a in [&ENGINE_CUDA13, &ENGINE_CUDA12] {
+            assert!(a.name.contains(&format!("-{ENGINE_VERSION}-")), "{} goes in the folder of {ENGINE_VERSION}", a.name);
+        }
+        // Lumi's own build gets its libraries from the released engine of its version, so a new install must bring that one
+        let hers: Value = serde_json::from_str(include_str!("../scripts/strata_lumi.json")).unwrap();
+        assert_eq!(hers["version"], ENGINE_VERSION);
     }
 }

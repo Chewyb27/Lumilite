@@ -312,7 +312,7 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
           <button type="button" class="lc-scancel">Pause</button></div>`;
     } else if (strata && o?.installed && !S.installed) {
       main = `<div class="row"><button type="button" class="primary lc-sdl">Download Strata (${gb(S.download_mb)} GB)</button>
-        <span class="hint">Strata ${esc(S.release || "")} from its GitHub release, checked when it arrives. On its first start it also writes a
+        <span class="hint">Strata ${esc(S.release || "")} from its GitHub releases${S.engine_version ? `, with engine ${esc(S.engine_version)}` : ""}, checked when it arrives. On its first start it also writes a
           prepared copy of the model (about 16 GB) next to the model files, which takes a few minutes.</span></div>`;
     } else if (job.state === "running") {
       const done = job.steps.reduce((a, s) => a + s.done, 0), total = job.steps.reduce((a, s) => a + s.total, 0);

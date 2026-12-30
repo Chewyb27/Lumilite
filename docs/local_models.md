@@ -59,7 +59,7 @@ the misses with the processor using its own kernels. On an RTX 3060 Ti 8 GB with
 | Strata | 72-82 tokens/s | 0.1-0.4 s (it reuses the conversation's earlier prompt) | 128K (77 tokens/s at 112K full) |
 
 **Download Strata** fetches its Control program and the engine for the card (CUDA 13, or CUDA 12 on older drivers),
-pinned to release v0.2.42 and checked against their SHA-256, into `strata` under the voice and models folder, and the
+Control from release v0.2.42 and the engine (0.1.97) from v0.2.45, checked against their SHA-256, into `strata` under the voice and models folder, and the
 DFlash2 drafter (0.8 GB, Apache-2.0, checked by Strata) into `llama\dflash2`. The
 first **Start** prepares the model (it writes about 16 GB of prepared files next to it, in `llama\models\qwen4-35b-a3b\prepared`
 and `llama\packs`) and takes several minutes; later starts take about a minute. Lumilite then talks to it like any

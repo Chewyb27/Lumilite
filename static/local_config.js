@@ -186,7 +186,7 @@ export async function localConfigForm(el, st, { setup = false } = {}) {
             default here and was as fast in practice.</span></label>
         ${S.own_build ? `<label class="field"><span>Engine build</span><select class="lc-build">
           <option value="" ${cfg.strata.build !== "official" ? "selected" : ""}>Lumi's own build (recommended)</option>
-          <option value="official" ${cfg.strata.build === "official" ? "selected" : ""}>The released Strata</option></select>
+          <option value="official" ${cfg.strata.build === "official" ? "selected" : ""}>The released Strata${S.released_engine ? ` (${esc(S.released_engine)})` : ""}</option></select>
           <span class="hint">Lumi's build is Strata made for this card and for how she and Lumilite use it: going back to a long
             conversation takes about a second. If it ever fails to start, the released one is used.</span></label>
         <label class="row hint lc-onepass-row" ${cfg.strata.build === "official" ? "hidden" : ""}><input type="checkbox" class="lc-onepass" ${so.one_pass ? "checked" : ""}> Read

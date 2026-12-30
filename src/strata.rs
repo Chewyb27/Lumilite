@@ -27,7 +27,8 @@ use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 const RELEASE: &str = "v0.2.42";
-/// The version of the engine package in that release: its folder is named after it.
+/// The version of the engine package in that release: its folder is named after it. Only what gets downloaded: Strata
+/// fetches newer ones itself at a start and removes the oldest, so what is installed is looked up (released_engine).
 const ENGINE_VERSION: &str = "0.1.94";
 
 struct Asset {
@@ -82,6 +83,23 @@ fn engine_folder(build: &str) -> PathBuf {
     let variant = if build == "cuda12" { "cuda12" } else { "cuda13" };
     components().join(ENGINE_DIR).join(format!("{ENGINE_VERSION}-windows-x86_64-cuda-{variant}"))
 }
+/// An engine package's manifest (engine-component.json), if the folder is a whole one.
+pub fn engine_manifest(dir: &Path) -> Option<Value> {
+    let v: Value = serde_json::from_str(std::fs::read_to_string(dir.join("engine-component.json")).ok()?.trim_start_matches('\u{feff}')).ok()?;
+    dir.join(v["entrypoint"].as_str().unwrap_or("strata.exe")).is_file().then_some(v)
+}
+/// The folder name of the newest released engine for `build` in `engines`, whatever its version.
+fn released_engine(engines: &Path, build: &str) -> Option<String> {
+    let version = |v: &Value| -> Vec<u32> { v["version"].as_str().unwrap_or("").split(['.', '-', '+']).map(|n| n.parse().unwrap_or(0)).collect() };
+    std::fs::read_dir(engines).ok()?.flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let v = if name.starts_with('.') { None } else { engine_manifest(&e.path()) }?;
+            (v["local"] != true && v["backend"] == "cuda" && v["variant"] == build).then(|| (version(&v), name))
+        })
+        .max()
+        .map(|(_, name)| name)
+}
 /// Whether Lumi's own build of the engine is the one in use (strata_lumi.rs; personal editions only).
 fn own_engine() -> bool {
     #[cfg(feature = "lumi")]
@@ -97,31 +115,39 @@ pub fn chosen_engine(engines: &Path) -> Option<String> {
     v["engine"]["pinned"].as_str().map(str::to_string)
 }
 /// Before a start: have Strata use Lumi's own build where there is one for this PC (personal editions), else the
-/// released one, also where the other edition or an earlier start had chosen hers. Whatever goes wrong with hers leaves
-/// the released engine in use.
+/// newest released one, also where the other edition or an earlier start had chosen hers or an older one (a choice stays
+/// until it is changed, so a version Strata fetched since would never be used). Whatever goes wrong with hers leaves the
+/// released engine in use.
 fn choose_engine() {
+    /// The exit code of `strata components use` while a model runs.
+    const ENGINE_IN_USE: i32 = 7;
     let (engines, b) = (components().join(ENGINE_DIR), build());
-    let official = engine_folder(&b).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let pick = |name: &str| -> Result<(), String> {
         let args = ["components", "use", "--family", "shape:q4_lite", name].map(String::from);
-        let o = sys::run_capture(command(&args), Duration::from_secs(60)).map_err(|e| e.to_string())?;
+        let ask = || sys::run_capture(command(&args), Duration::from_secs(60)).map_err(|e| e.to_string());
+        let mut o = ask()?;
+        if o.code == Some(ENGINE_IN_USE) {
+            // the model that is being restarted: Strata changes engines only while none runs
+            let s = sys::run_capture(command(&["launch".into(), "--stop".into()]), Duration::from_secs(STOP_SECS));
+            log(&format!("stopped, to change the engine: {}", s.map(|s| last_line(&s.stdout).unwrap_or_default()).unwrap_or_else(|e| e.to_string())));
+            o = ask()?;
+        }
         if o.code == Some(0) { Ok(()) } else { Err(last_line(&o.stderr).or_else(|| last_line(&o.stdout)).unwrap_or_default()) }
     };
     #[cfg(feature = "lumi")]
-    if crate::strata_lumi::use_now(&settings::load(), ENGINE_VERSION, &b) {
-        let r = crate::strata_lumi::add(&engines, &official).and_then(|name| if chosen_engine(&engines).as_deref() == Some(&name) { Ok(()) } else { pick(&name) });
+    if crate::strata_lumi::use_now(&settings::load(), &engines, &b) {
+        let r = crate::strata_lumi::add(&engines).and_then(|name| if chosen_engine(&engines).as_deref() == Some(&name) { Ok(()) } else { pick(&name) });
         match r {
             Ok(()) => return log("using Lumi's own build of the engine"),
             Err(e) => log(&format!("Lumi's own build can't be used: {e}")),
         }
     }
-    let hers = || chosen_engine(&engines).is_some_and(|f| f.ends_with("-lumi"));
-    if hers() {
-        // by its name: "newest" goes by the folder's name between two of one version, and that is hers
+    let Some(official) = released_engine(&engines, &b) else { return };
+    // by its name: "newest" goes by the folder's name between two of one version, and that is hers
+    if chosen_engine(&engines).is_some_and(|c| c != official) {
         match pick(&official) {
-            Ok(()) if !hers() => log("back to the released engine"),
-            Ok(()) => log("couldn't go back to the released engine: the other one is still chosen"),
-            Err(e) => log(&format!("couldn't go back to the released engine: {e}")),
+            Ok(()) => log(&format!("using the released engine {official}")),
+            Err(e) => log(&format!("couldn't change to the released engine {official}: {e}")),
         }
     }
 }
@@ -139,7 +165,7 @@ pub fn installed() -> bool {
     !b.is_empty()
         && python().is_file()
         && control_dir().join("strata.py").is_file()
-        && engine_folder(&b).join("strata.exe").is_file()
+        && released_engine(&components().join(ENGINE_DIR), &b).is_some()
         && std::fs::read_to_string(stamp()).map(|s| s.trim() == format!("{b} {RELEASE}")).unwrap_or(false)
 }
 
@@ -822,6 +848,9 @@ fn run_launch(generation: u64, args: Vec<String>, port: u16, one_pass: bool, sto
         }
     }
     choose_engine();
+    if !current() {
+        return; // stopped, or started again, meanwhile
+    }
     // the first start prepares a 16 GB copy of the model: give it time
     let launch_command = || {
         let mut c = command(&args);
@@ -1269,7 +1298,7 @@ pub fn logs() -> Value {
 /// For Settings -> This PC: whether Strata can be offered, its settings and limits on this PC.
 #[cfg(feature = "lumi")]
 fn own_build(st: &Value, b: &str) -> Value {
-    if crate::strata_lumi::available(ENGINE_VERSION, b) { json!({"picked": crate::strata_lumi::picked(st), "in_use": own_engine()}) } else { Value::Null }
+    if crate::strata_lumi::available(&components().join(ENGINE_DIR), b) { json!({"picked": crate::strata_lumi::picked(st), "in_use": own_engine()}) } else { Value::Null }
 }
 #[cfg(not(feature = "lumi"))]
 fn own_build(_: &Value, _: &str) -> Value {
@@ -1295,6 +1324,8 @@ pub fn info() -> Value {
         "cores": physical_cores(threads),
         "default_workers": default_workers(threads),
         "release": RELEASE,
+        // the newest released engine here, which Strata may have fetched itself since
+        "released_engine": released_engine(&components().join(ENGINE_DIR), &b).and_then(|n| n.split('-').next().map(str::to_string)),
         // Lumi's own build of the engine: null where there's none to choose (always so in the public edition)
         "own_build": own_build(&st, &b),
     })
@@ -1316,6 +1347,32 @@ mod tests {
         let run = json!({"port": 1, "stopping": 1000});
         assert!(being_stopped(&run, 1000) && being_stopped(&run, 1000 + STOP_SECS));
         assert!(!being_stopped(&run, 1000 + STOP_SECS + 5)); // the app that was stopping it never finished
+    }
+
+    #[test]
+    fn the_newest_released_engine_counts_whatever_its_version() {
+        let d = std::env::temp_dir().join(format!("ln-strata-engines-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let put = |name: &str, version: &str, variant: &str, local: bool| {
+            std::fs::create_dir_all(d.join(name)).unwrap();
+            std::fs::write(d.join(name).join("strata.exe"), "x").unwrap();
+            std::fs::write(d.join(name).join("engine-component.json"),
+                json!({"version": version, "backend": "cuda", "variant": variant, "local": local, "entrypoint": "strata.exe"}).to_string()).unwrap();
+        };
+        assert_eq!(released_engine(&d, "cuda13"), None);
+        put("0.1.94-lumi", "0.1.94", "lumi", true);
+        assert_eq!(released_engine(&d, "cuda13"), None, "hers is no released one");
+        // Strata fetched 0.1.97 and removed the 0.1.94 that Lumilite had installed (2026-12-31)
+        put("0.1.97-cuda13", "0.1.97", "cuda13", false);
+        assert_eq!(released_engine(&d, "cuda13").as_deref(), Some("0.1.97-cuda13"));
+        put("0.1.100-cuda13", "0.1.100", "cuda13", false);
+        put("0.1.101-cuda12", "0.1.101", "cuda12", false);
+        put(".staging", "0.1.102", "cuda13", false);
+        assert_eq!(released_engine(&d, "cuda13").as_deref(), Some("0.1.100-cuda13"), "by number, for this build only");
+        std::fs::remove_file(d.join("0.1.100-cuda13").join("strata.exe")).unwrap();
+        assert_eq!(released_engine(&d, "cuda13").as_deref(), Some("0.1.97-cuda13"), "one without its program is no engine");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

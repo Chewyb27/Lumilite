@@ -3,8 +3,9 @@
 //! It is Strata's released engine plus changes for how Lumi and Lumilite use it: it finds the part every kind of prompt
 //! has in common by itself, keeps the conversation it leaves, and hands graphics memory back when another program needs
 //! it. The installer carries it (bin/strata-lumi: strata.exe and build.json, made by scripts/strata_lumi.ps1). It is
-//! compiled for one kind of card, so it is only used there, and only beside the released engine of the same version:
-//! that one stays installed, gives it its NVIDIA libraries, and takes over whenever this one can't start.
+//! compiled for one kind of card, so it is only used there. The released engine of the same version gives it its NVIDIA
+//! libraries; once it is in place it no longer needs that one, which Strata removes after fetching newer ones. The
+//! newest released engine takes over whenever this one can't start.
 
 use crate::{paths, settings, sys};
 use serde_json::{Value, json};
@@ -36,14 +37,23 @@ fn bundle() -> Option<Bundle> {
     [base.join("bin"), base.join("vendor")].iter().find_map(|d| read_bundle(&d.join("strata-lumi")))
 }
 
-fn fits(b: &Bundle, version: &str, build: &str, card: &str) -> bool {
-    b.version == version && build == "cuda13" && b.cards.iter().any(|c| c == card)
+fn fits(b: &Bundle, build: &str, card: &str) -> bool {
+    build == "cuda13" && b.cards.iter().any(|c| c == card)
 }
 
-/// Whether this PC can use it: it came with the app, was made from the installed release, and suits the card.
-pub fn available(version: &str, build: &str) -> bool {
+/// The engine folder its other files come from: the released engine of its version, else the place it already has.
+fn source(b: &Bundle, engines: &Path) -> Option<PathBuf> {
+    let whole = |variant: &str| {
+        let dir = engines.join(format!("{}-windows-x86_64-cuda-{variant}", b.version));
+        crate::strata::engine_manifest(&dir).map(|_| dir)
+    };
+    whole("cuda13").or_else(|| whole("lumi"))
+}
+
+/// Whether this PC can use it: it came with the app, suits the card, and the files it needs beside it are here.
+pub fn available(engines: &Path, build: &str) -> bool {
     static CARD: std::sync::LazyLock<String> = std::sync::LazyLock::new(sys::compute_capability);
-    bundle().is_some_and(|b| fits(&b, version, build, &CARD))
+    bundle().is_some_and(|b| fits(&b, build, &CARD) && source(&b, engines).is_some())
 }
 
 /// Settings -> This PC: Lumi's build unless the released one was picked (local.strata.build).
@@ -55,8 +65,8 @@ pub fn failed() {
     FAILED.store(true, Ordering::Relaxed);
 }
 
-pub fn use_now(st: &Value, version: &str, build: &str) -> bool {
-    picked(st) && !FAILED.load(Ordering::Relaxed) && available(version, build)
+pub fn use_now(st: &Value, engines: &Path, build: &str) -> bool {
+    picked(st) && !FAILED.load(Ordering::Relaxed) && available(engines, build)
 }
 
 /// Whether Lumi's build is the one Strata starts from `engines`.
@@ -70,20 +80,20 @@ fn sha256_of(path: &Path) -> Result<String, String> {
     Ok(sha2::Sha256::digest(&data).iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Put it beside the released engine `official` (both under `engines`) and return its folder name. Its libraries are
-/// links to the released engine's files, so it takes no more room than its own 65 MB.
-pub fn add(engines: &Path, official: &str) -> Result<String, String> {
-    add_from(&bundle().ok_or("it isn't in this installation")?, engines, official)
+/// Put it beside the released engines in `engines` and return its folder name. Its libraries are links to the files of
+/// the released engine of its version, so it takes no more room than its own 65 MB while that one is there.
+pub fn add(engines: &Path) -> Result<String, String> {
+    add_from(&bundle().ok_or("it isn't in this installation")?, engines)
 }
 
-fn add_from(b: &Bundle, engines: &Path, official: &str) -> Result<String, String> {
+fn add_from(b: &Bundle, engines: &Path) -> Result<String, String> {
     const MANIFEST: &str = "engine-component.json";
     let read = |dir: &Path| -> Option<Value> {
         serde_json::from_str(std::fs::read_to_string(dir.join(MANIFEST)).ok()?.trim_start_matches('\u{feff}')).ok()
     };
-    let base = official.rsplit_once('-').map(|(a, _)| a).unwrap_or(official);
-    let name = format!("{base}{SUFFIX}");
-    let (from, to) = (engines.join(official), engines.join(&name));
+    let name = format!("{}-windows-x86_64-cuda{SUFFIX}", b.version);
+    let from = source(b, engines).ok_or_else(|| format!("the released engine {} it goes with is no longer here", b.version))?;
+    let to = engines.join(&name);
     let mut m = read(&from).ok_or("the released engine's manifest is missing")?;
     let entry = m["entrypoint"].as_str().unwrap_or("strata.exe").to_string();
     let has = |m: &Value| m["files"].as_array().into_iter().flatten().any(|f| f["path"] == entry.as_str() && f["sha256"] == b.sha256.as_str());
@@ -119,8 +129,18 @@ fn add_from(b: &Bundle, engines: &Path, official: &str) -> Result<String, String
     m["archs"] = json!(b.cards.iter().map(|c| format!("sm_{}", c.replace('.', ""))).collect::<Vec<_>>());
     m["notes"] = json!("Strata's source with Lumi's changes; not signed by Strata");
     std::fs::write(tmp.join(MANIFEST), serde_json::to_string_pretty(&m).unwrap_or_default()).map_err(io)?;
-    let _ = std::fs::remove_dir_all(&to); // an older build of it
-    std::fs::rename(&tmp, &to).map_err(io)?;
+    // an older build of it goes aside first, in one piece: its files may be the only ones left of this version, and
+    // Windows refuses this while it runs
+    let old = engines.join(format!(".old{SUFFIX}"));
+    let _ = std::fs::remove_dir_all(&old);
+    if to.exists() {
+        std::fs::rename(&to, &old).map_err(io)?;
+    }
+    if let Err(e) = std::fs::rename(&tmp, &to) {
+        let _ = std::fs::rename(&old, &to);
+        return Err(io(e));
+    }
+    let _ = std::fs::remove_dir_all(&old);
     Ok(name)
 }
 
@@ -148,9 +168,9 @@ mod tests {
             read_bundle(&ours).unwrap()
         };
         let b = build("one");
-        assert!(fits(&b, "0.1.94", "cuda13", "8.6"));
-        assert!(!fits(&b, "0.1.94", "cuda13", "8.9") && !fits(&b, "0.1.95", "cuda13", "8.6") && !fits(&b, "0.1.94", "cuda12", "8.6") && !fits(&b, "0.1.94", "cuda13", ""));
-        let name = add_from(&b, &engines, official).unwrap();
+        assert!(fits(&b, "cuda13", "8.6"));
+        assert!(!fits(&b, "cuda13", "8.9") && !fits(&b, "cuda12", "8.6") && !fits(&b, "cuda13", ""));
+        let name = add_from(&b, &engines).unwrap();
         assert_eq!(name, "0.1.94-windows-x86_64-cuda-lumi");
         let is = |f: &str| std::fs::read_to_string(engines.join(&name).join(f)).unwrap();
         assert_eq!((is("strata.exe").as_str(), is("cublas64_13.dll").as_str(), is("licenses/a.txt").as_str()), ("one", "nvidia", "licence"));
@@ -158,13 +178,21 @@ mod tests {
         assert!(m["local"] == true && m["signature"].is_null() && m["archs"] == json!(["sm_86"]) && m["files"][0]["sha256"] == b.sha256.as_str());
         assert_eq!(std::fs::read_to_string(engines.join(official).join("strata.exe")).unwrap(), "released", "the released one is untouched");
         // the app brought a newer one
-        add_from(&build("two"), &engines, official).unwrap();
+        add_from(&build("two"), &engines).unwrap();
         assert_eq!(is("strata.exe"), "two");
         // not the file it says it is
         let mut bad = build("three");
         bad.sha256 = "0".repeat(64);
-        assert!(add_from(&bad, &engines, official).is_err());
+        assert!(add_from(&bad, &engines).is_err());
         assert_eq!(is("strata.exe"), "two");
+        // Strata fetched a newer engine and removed the one hers was made from: hers stays, and can still be replaced
+        std::fs::remove_dir_all(engines.join(official)).unwrap();
+        assert_eq!(add_from(&build("two"), &engines).unwrap(), name);
+        add_from(&build("four"), &engines).unwrap();
+        assert_eq!((is("strata.exe").as_str(), is("cublas64_13.dll").as_str(), is("licenses/a.txt").as_str()), ("four", "nvidia", "licence"));
+        assert!(!engines.join(".old-lumi").exists() && !engines.join(".add-lumi").exists());
+        let other = Bundle { version: "0.1.95".into(), ..build("four") };
+        assert!(add_from(&other, &engines).is_err(), "none of its version's files are here");
         // which one Strata starts
         assert!(!is_chosen(&engines));
         std::fs::create_dir_all(d.join(".updates")).unwrap();

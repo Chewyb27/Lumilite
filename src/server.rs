@@ -382,11 +382,11 @@ fn route(req: &mut Request, method: &Method, parts: &[&str], q: &std::collection
         (Get, ["pc-model"]) => ok(crate::model_share::pc_status(&settings::load())),
         (Post, ["pc-model"]) => {
             let b = read_json(req)?;
-            let url = b["url"].as_str().unwrap_or("").trim().trim_end_matches('/').to_string();
-            if !url.is_empty() && !url.starts_with("https://") && !url.starts_with("http://") {
-                return Err(bad("The address must start with https://"));
+            let urls = crate::model_share::addresses(b["url"].as_str().unwrap_or(""));
+            if urls.iter().any(|u| !u.starts_with("https://") && !u.starts_with("http://")) {
+                return Err(bad("Each address must start with https://"));
             }
-            settings::update(&json!({"pc_model": {"url": url}})).map_err(bad)?;
+            settings::update(&json!({"pc_model": {"url": urls.join(" ")}})).map_err(bad)?;
             ok(crate::model_share::pc_status(&settings::load()))
         }
         (Post, ["lumi-link"]) => {

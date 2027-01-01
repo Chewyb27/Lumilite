@@ -158,6 +158,7 @@ static IMPORTMAP_HASH: LazyLock<String> = LazyLock::new(|| {
         .unwrap_or_default()
 });
 
+// 'wasm-unsafe-eval' and the blob: worker are the avatar texture decoder (KTX2Loader builds its worker from our own files)
 fn security_headers(path: &str) -> Vec<(String, String)> {
     let _ = path;
     vec![
@@ -167,7 +168,7 @@ fn security_headers(path: &str) -> Vec<(String, String)> {
         (
             "Content-Security-Policy".into(),
             format!(
-                "default-src 'self'; script-src 'self' {}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' blob:; frame-ancestors {}; object-src 'none'; base-uri 'none'; form-action 'none'",
+                "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' {}; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' blob:; frame-ancestors {}; object-src 'none'; base-uri 'none'; form-action 'none'",
                 *IMPORTMAP_HASH, *FRAME_ANCESTORS
             ),
         ),

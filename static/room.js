@@ -21,6 +21,7 @@
 
 import * as THREE from "three";
 import { createAvatarAnimator } from "./avatar_anim.js";
+import { detectCompressedTextures, readCompressedTextures, texturePixels } from "./compressed_textures.js";
 import { createFace, vowelFeatures } from "./face.js";
 import { createEyeAim, aimEyes, resetEyeAim } from "./eye_aim.js";
 import { createToonLook } from "./toon_look.js";
@@ -39,6 +40,7 @@ export function createRoom(canvas, { colors, getAnalyser }) {
   const opts = { orbit: true, autoReturn: true, fpsIdle: 30, fpsActive: 60, pixelRatio: 1.5 };
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, opts.pixelRatio));
   renderer.outputColorSpace = THREE.SRGBColorSpace;
+  detectCompressedTextures(renderer);
   // one soft shadow map, redrawn only on every other rendered frame (and not at all while nothing is drawn)
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -254,7 +256,7 @@ export function createRoom(canvas, { colors, getAnalyser }) {
     const [{ GLTFLoader }, { VRMLoaderPlugin, VRMUtils }, { bindPartMorphs }] = await Promise.all([
       import("three/addons/loaders/GLTFLoader.js"), import("@pixiv/three-vrm"), import("./face.js")]);
     disposeVRM = VRMUtils.deepDispose;
-    const loader = new GLTFLoader();
+    const loader = readCompressedTextures(new GLTFLoader());
     loader.register((parser) => new VRMLoaderPlugin(parser));
     const gltf = await loader.loadAsync(blobUrl);
     vrm = gltf.userData.vrm;
@@ -322,10 +324,8 @@ export function createRoom(canvas, { colors, getAnalyser }) {
   }
   function irisGlowColor(mat) {
     try {
-      const img = mat.map?.image; if (!img) return null;
-      const c = document.createElement("canvas"); c.width = c.height = 32;
-      const g = c.getContext("2d", { willReadFrequently: true }); g.drawImage(img, 0, 0, 32, 32);
-      const px = g.getImageData(0, 0, 32, 32).data; let r = 0, gr = 0, b = 0, n = 0;
+      if (!mat.map?.image) return null;
+      const px = texturePixels(renderer, mat.map, 32); let r = 0, gr = 0, b = 0, n = 0;
       for (let i = 0; i < px.length; i += 4) {
         if (px[i + 3] < 128) continue;
         if (Math.max(px[i], px[i + 1], px[i + 2]) < 60) continue;   // skip the pupil and the dark ring

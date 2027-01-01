@@ -28,6 +28,8 @@ Lumilite must be legally distributable in at least New Zealand, the United State
 | three.js r169 (`static/vendor/three`) | MIT | 3D rendering (mind map, room) -- LICENSE kept alongside |
 | GLTFLoader, BufferGeometryUtils (three.js examples) | MIT | Loading VRM/glTF avatars |
 | FBXLoader, NURBSCurve/NURBSUtils (three.js examples), fflate (`examples/jsm/libs`) | MIT | Reading Mixamo FBX animation clips once, to convert them |
+| KTX2Loader, WorkerPool (three.js examples), ktx-parse, zstddec (`examples/jsm/libs`) | MIT (zstddec's zstd: BSD-3-Clause) | Reading GPU-compressed avatar textures |
+| Basis Universal transcoder (`examples/jsm/libs/basis`) | Apache-2.0 -- LICENSE kept alongside | Turning those textures into the graphics card's own format. Changed to work without `eval` (see the top of the file) |
 | @pixiv/three-vrm (`static/vendor/three-vrm`) | MIT | VRM avatars -- LICENSE kept alongside |
 | marked (`static/vendor/marked`) | MIT | Markdown in chat -- LICENSE kept alongside |
 | DOMPurify (`static/vendor/dompurify`) | Apache-2.0 OR MPL-2.0 (used under Apache-2.0) | Sanitising rendered Markdown -- LICENSE kept alongside |
@@ -36,7 +38,7 @@ Lumilite must be legally distributable in at least New Zealand, the United State
 | uv (Astral, `bin/uv.exe`) | MIT OR Apache-2.0 | Sets up the optional voice engines with a private Python, so the user's PC needs none |
 | ZONOS3-Mini server and tool (Zyphra, `bin/zonos3/`), with ggml (MIT) and zyphra-textnorm (Apache-2.0, ports NVIDIA NeMo grammars) | MIT | The voice copied from a clip (src/zonos.rs). Built from a pinned commit by `scripts/build_zonos3.ps1`; ships with the Microsoft C++ runtime DLLs it needs (Visual C++ redistributable files) |
 | Preset voice samples (`assets/voices/reina.wav`, `neri.wav`, `ember.wav`) | Ours, MIT like the code | Synthetic: made from each preset's written description (`src/characters.rs`) with the Qwen3-TTS VoiceDesign model (Apache-2.0, whose outputs carry no restriction). No recording of any real person. |
-| Preset avatars (`assets/avatars/reina.vrm`, `neri.vrm`, `ember.vrm`, `rowan.vrm`) | Ours (author: Chewy); VRM 1.0 licence fields set to: anyone may use, commercial use allowed, redistribution and modification allowed, credit required; sexual, violent, political and antisocial use not allowed | Made by the author: their own VRoid Studio exports (VRoid Studio's preset parts may be used in models for any purpose, commercial included), refined and repainted with the author's own Blender tools. Packed for shipping with `scripts/pack_avatar.py`. No third-party marketplace items. |
+| Preset avatars (`assets/avatars/reina.vrm`, `neri.vrm`, `ember.vrm`, `rowan.vrm`) | Ours (author: Chewy); VRM 1.0 licence fields set to: anyone may use, commercial use allowed, redistribution and modification allowed, credit required; sexual, violent, political and antisocial use not allowed | Made by the author: their own VRoid Studio exports (VRoid Studio's preset parts may be used in models for any purpose, commercial included), refined and repainted with the author's own Blender tools. Packed for shipping with `scripts/pack_avatar.py`, then their textures compressed with Lumi's `server/process/vrm_textures.py`. No third-party marketplace items. |
 
 Build-time only: the Rust toolchain, Inno Setup (its own permissive licence; makes the installer) and winresource
 (MIT; puts the icon in the exe). A few MPL-2.0 crates appear in `Cargo.lock` (cssparser, selectors, option-ext) but

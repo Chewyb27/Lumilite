@@ -238,7 +238,7 @@ pub fn refresh_avatar(id: &str) -> Result<bool, String> {
     let have = if file.is_file() { have } else { String::new() };
     let code = passcode();
     let q: String = url::form_urlencoded::byte_serialize(have.as_bytes()).collect();
-    let mut r = net::get(net::Profile::Download, &format!("{url}/api/nite/avatar?have={q}"), &headers(&code)).map_err(|e| e.to_string())?;
+    let mut r = net::get(net::Profile::Download, &format!("{url}/api/nite/avatar?gpu=1&have={q}"), &headers(&code)).map_err(|e| e.to_string())?;
     match net::status(&r) {
         304 => return Ok(false),
         200 => {}

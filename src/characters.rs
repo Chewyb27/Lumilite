@@ -215,7 +215,8 @@ fn add_preset_files(id: &str, preset: &str, c: &mut Value) -> bool {
 
 /// Sizes of the preset avatars as earlier builds shipped them (before `preset_bytes` was recorded), so a character
 /// still wearing one gets the newer version. Anything else in her avatars folder is hers and is left alone.
-const EARLIER_AVATARS: &[(&str, u64)] = &[("reina", 35_794_256), ("neri", 31_593_832), ("ember", 67_127_184)];
+const EARLIER_AVATARS: &[(&str, u64)] =
+    &[("reina", 35_794_256), ("neri", 31_593_832), ("neri", 31_570_144), ("ember", 67_127_184), ("ember", 69_322_544), ("rowan", 42_595_176)];
 
 fn is_earlier_bundled(preset: &str, size: u64, avatar: &Value) -> bool {
     avatar["preset_bytes"].as_u64() == Some(size) || EARLIER_AVATARS.iter().any(|(p, n)| *p == preset && *n == size)

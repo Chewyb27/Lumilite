@@ -226,9 +226,9 @@ async function modelShare(el, st) {
     el.innerHTML = `
       <h4>The PC's model</h4>
       <p class="hint">While the PC shares its model and it's running, characters set to NIM use it instead; otherwise NIM, as set.</p>
-      <label class="field"><span>Its address (tailscale serve on the PC)</span><input type="text" class="p-url" value="${esc(url)}" placeholder="https://your-pc.tailnet.ts.net:7443"></label>
+      <label class="field"><span>Its address (tailscale serve on the PC). A PC with two systems has two: one on each line, and whichever is running is used.</span><textarea class="p-url" rows="2" spellcheck="false" placeholder="https://your-pc.tailnet.ts.net:7443">${esc(url.split(" ").join("\n"))}</textarea></label>
       <div class="row"><button class="primary p-save">Save</button><span class="hint p-now" role="status"></span></div>`;
-    const show = (v) => { el.querySelector(".p-now").textContent = !v.set ? "Not set: NIM only." : !v.token ? "No token yet: put the PC's in /etc/lumilite/secrets/pc_model." : v.using ? `Using the PC's ${v.using} now.` : "The PC's model isn't answering: using NIM."; };
+    const show = (v) => { el.querySelector(".p-now").textContent = !v.set ? "Not set: NIM only." : !v.token ? "No token yet: put the PC's in /etc/lumilite/secrets/pc_model, one on each line." : v.using ? `Using the PC's ${v.using} now.` : "The PC's model isn't answering: using NIM."; };
     show(s);
     el.querySelector(".p-save").addEventListener("click", async () => {
       try { show(await post("/api/pc-model", { url: el.querySelector(".p-url").value.trim() })); } catch (e) { toast(e.message); }

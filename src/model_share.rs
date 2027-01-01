@@ -8,6 +8,8 @@
 //!
 //! The Pi (settings `pc_model.url`, the token in its key store as "pc_model"): before a model call that would go to
 //! NIM, ask the PC's /health (cached briefly); while it answers, the call goes to the PC instead. Otherwise NIM, as set.
+//! A PC that starts in Windows or Linux is two addresses with a token each: `pc_model.url` may hold several, with spaces
+//! between, and the key file several tokens, a line each. Whichever system is running answers.
 
 use crate::{keystore, local_server, net, settings, sys};
 use serde_json::{Value, json};
@@ -150,7 +152,7 @@ fn pass_on(req: tiny_http::Request, r: net::Response) {
 // ---------------------------------------------------------------- the Pi's side
 
 /// The PC's model (address with /v1, its name, the token) while it answers; asked at most every 30 seconds.
-static SEEN: LazyLock<Mutex<Option<(Instant, Option<(String, String)>)>>> = LazyLock::new(|| Mutex::new(None));
+static SEEN: LazyLock<Mutex<Option<(Instant, Option<(String, String, String)>)>>> = LazyLock::new(|| Mutex::new(None));
 /// Whether the PC's model, as last asked, can see images (its /health says so; older PCs don't, so false).
 static PC_SEES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -159,41 +161,73 @@ pub fn pc_sees(st: &Value) -> bool {
     pc_model(st).is_some() && PC_SEES.load(Ordering::Relaxed)
 }
 
+/// The addresses in what was typed: spaces, commas or new lines between them.
+pub fn addresses(text: &str) -> Vec<String> {
+    let split = text.split(|c: char| c.is_whitespace() || c == ',');
+    split.map(|u| u.trim_end_matches('/').to_string()).filter(|u| !u.is_empty()).collect()
+}
+
+/// Ask one address for its model. Of several tokens, the one it takes: the others get "wrong token" (401).
+fn ask(base: &str, tokens: &[String]) -> Option<(Value, String)> {
+    for token in tokens {
+        let auth = format!("Bearer {token}");
+        let mut r = net::get(net::Profile::Probe, &format!("{base}/health"), &[("Authorization", &auth)]).ok()?;
+        match net::status(&r) {
+            200 => return Some((serde_json::from_str(&net::text(&mut r)).ok()?, token.clone())),
+            401 => continue,
+            _ => return None,
+        }
+    }
+    None
+}
+
 pub fn pc_model(st: &Value) -> Option<(String, String, String)> {
-    let base = st["pc_model"]["url"].as_str().unwrap_or("").trim().trim_end_matches('/').to_string();
-    if base.is_empty() {
+    let bases = addresses(st["pc_model"]["url"].as_str().unwrap_or(""));
+    if bases.is_empty() {
         return None;
     }
-    let token = keystore::get_secret(PI_SECRET);
-    if token.is_empty() {
+    let secret = keystore::get_secret(PI_SECRET);
+    let tokens: Vec<String> = secret.split_whitespace().map(String::from).collect();
+    if tokens.is_empty() {
         return None;
     }
     let mut seen = SEEN.lock().unwrap();
     if let Some((at, v)) = seen.as_ref() {
         if at.elapsed() < Duration::from_secs(30) {
-            return v.clone().map(|(u, m)| (u, m, token));
+            return v.clone();
         }
     }
-    let auth = format!("Bearer {token}");
-    let health = net::get(net::Profile::Probe, &format!("{base}/health"), &[("Authorization", &auth)]).ok().and_then(|mut r| {
-        (net::status(&r) == 200).then(|| serde_json::from_str::<Value>(&net::text(&mut r)).ok()).flatten()
-    });
-    PC_SEES.store(health.as_ref().is_some_and(|v| v["vision"].as_bool() == Some(true)), Ordering::Relaxed);
-    let found = health.and_then(|v| v["model"].as_str().map(|m| (format!("{base}/v1"), m.to_string())));
+    // all at once, and the first to answer: the system that isn't running only times out
+    let (tx, rx) = std::sync::mpsc::channel();
+    for base in bases {
+        let (tx, tokens) = (tx.clone(), tokens.clone());
+        std::thread::spawn(move || {
+            let found = ask(&base, &tokens).and_then(|(v, token)| {
+                let m = v["model"].as_str()?.to_string();
+                Some((v["vision"].as_bool() == Some(true), (format!("{base}/v1"), m, token)))
+            });
+            let _ = tx.send(found);
+        });
+    }
+    drop(tx);
+    let health = rx.iter().flatten().next();
+    PC_SEES.store(health.as_ref().is_some_and(|h| h.0), Ordering::Relaxed);
+    let found = health.map(|h| h.1);
     let was = seen.as_ref().map(|(_, v)| v.is_some());
     if was != Some(found.is_some()) {
         sys::log(&match &found {
-            Some((_, m)) => format!("model: the PC's {m} is there, using it"),
+            Some((_, m, _)) => format!("model: the PC's {m} is there, using it"),
             None => "model: the PC's model isn't answering, using NIM".into(),
         });
     }
     *seen = Some((Instant::now(), found.clone()));
-    found.map(|(u, m)| (u, m, token))
+    found
 }
 
 /// Settings' view on the Pi: is the PC's model in use right now?
 pub fn pc_status(st: &Value) -> Value {
     let set = !st["pc_model"]["url"].as_str().unwrap_or("").is_empty();
+    *SEEN.lock().unwrap() = None; // someone is looking: ask now, not as it was half a minute ago
     let now = pc_model(st);
     json!({"set": set, "token": !keystore::get_secret(PI_SECRET).is_empty(), "using": now.as_ref().map(|(_, m, _)| m.clone())})
 }
@@ -208,6 +242,33 @@ mod tests {
         assert!(!same(b"abc", b"abd"));
         assert!(!same(b"abc", b"abcd"));
         assert!(!same(b"", b"a"));
+    }
+
+    /// Two systems of one PC, each with its own token: the one running is used, with the token it takes.
+    #[test]
+    fn whichever_system_answers() {
+        let serve = |token: &'static str, model: &'static str| {
+            let s = std::sync::Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
+            let (at, run) = (format!("http://{}", s.server_addr()), s.clone());
+            std::thread::spawn(move || {
+                for req in run.incoming_requests() {
+                    let ok = req.headers().iter().any(|h| h.field.equiv("Authorization") && h.value.as_str() == format!("Bearer {token}"));
+                    reply(req, if ok { 200 } else { 401 }, json!({"ok": ok, "model": model, "vision": false}));
+                }
+            });
+            (at, s)
+        };
+        let (win, s1) = serve("token-w", "on-windows");
+        let (lin, s2) = serve("token-l", "on-linux");
+        let tokens: Vec<String> = ["token-w", "token-l"].map(String::from).to_vec();
+        assert_eq!(ask(&win, &tokens).map(|(v, t)| (v["model"].clone(), t)), Some((json!("on-windows"), "token-w".into())));
+        assert_eq!(ask(&lin, &tokens).map(|(v, t)| (v["model"].clone(), t)), Some((json!("on-linux"), "token-l".into())));
+        assert!(ask(&lin, &tokens[..1].to_vec()).is_none());
+        assert!(ask("http://127.0.0.1:1", &tokens).is_none());
+        s1.unblock();
+        s2.unblock();
+        assert_eq!(addresses(" https://a:7443/ https://b:7443\n,"), ["https://a:7443", "https://b:7443"]);
+        assert!(addresses("  ").is_empty());
     }
 
     #[test]
